@@ -9,6 +9,7 @@ use App\Modules\Payments\Support\PaytmChecksum;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\LocalizationHelper;
 use App\Support\UrlResolver;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -20,6 +21,108 @@ use Illuminate\Support\Str;
 class PaymentGatewayService
 {
     public function __construct(private CapturePrepaidPayment $capture) {}
+
+    /**
+     * Resolve the store/tenant's configured ISO-4217 3-letter currency code (uppercase), defaulting to INR.
+     */
+    public function resolveStoreCurrency(Store $store): string
+    {
+        $settings = is_array($store->settings ?? null) ? $store->settings : [];
+        $locCfg = is_array($settings['localization'] ?? null) ? $settings['localization'] : [];
+        $tenantCfg = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+
+        $candidates = [
+            $settings['currency'] ?? null,
+            $locCfg['currency_code'] ?? null,
+            $locCfg['currency'] ?? null,
+            $tenantCfg['currency_code'] ?? null,
+            $tenantCfg['currency'] ?? null,
+        ];
+
+        if (! empty($store->tenant_id) && Schema::hasTable('tenants')) {
+            $columns = ['id'];
+            if (Schema::hasColumn('tenants', 'currency')) {
+                $columns[] = 'currency';
+            }
+            if (Schema::hasColumn('tenants', 'settings')) {
+                $columns[] = 'settings';
+            }
+            $tenant = DB::table('tenants')->where('id', $store->tenant_id)->first($columns);
+            if ($tenant) {
+                $candidates[] = $tenant->currency ?? null;
+                $rawTenantSettings = $tenant->settings ?? null;
+                $tenantSettings = is_array($rawTenantSettings)
+                    ? $rawTenantSettings
+                    : (is_string($rawTenantSettings) ? json_decode($rawTenantSettings, true) : null);
+                if (is_array($tenantSettings)) {
+                    $candidates[] = $tenantSettings['currency_code'] ?? null;
+                    $candidates[] = $tenantSettings['currency'] ?? null;
+                }
+            }
+        }
+
+        foreach ($candidates as $raw) {
+            $code = LocalizationHelper::normalizeCurrencyCode($raw);
+            if ($code !== null && preg_match('/^[A-Z]{3}$/', $code) === 1) {
+                return $code;
+            }
+        }
+
+        $localized = LocalizationHelper::resolveStoreLocalization($store)['currency_code'] ?? null;
+        $fallback = LocalizationHelper::normalizeCurrencyCode($localized);
+
+        return ($fallback !== null && preg_match('/^[A-Z]{3}$/', $fallback) === 1) ? $fallback : 'INR';
+    }
+
+    private function shouldSkipRemoteHttpInTests(?string $targetUrl = null): bool
+    {
+        if (! app()->environment('testing')) {
+            return false;
+        }
+
+        try {
+            $factory = Http::getFacadeRoot();
+            if (! is_object($factory)) {
+                return true;
+            }
+            $ref = new \ReflectionObject($factory);
+            if (! $ref->hasProperty('stubCallbacks')) {
+                return true;
+            }
+            $prop = $ref->getProperty('stubCallbacks');
+            $stubs = $prop->getValue($factory);
+
+            if (! ($stubs instanceof Collection) || $stubs->isEmpty()) {
+                return true;
+            }
+
+            if ($targetUrl === null || $targetUrl === '') {
+                return false;
+            }
+
+            foreach ($stubs as $stub) {
+                if (! ($stub instanceof \Closure)) {
+                    return false;
+                }
+                $outerVars = (new \ReflectionFunction($stub))->getStaticVariables();
+                $inner = $outerVars['callback'] ?? null;
+                if (! ($inner instanceof \Closure)) {
+                    return false;
+                }
+                $innerVars = (new \ReflectionFunction($inner))->getStaticVariables();
+                $pattern = $innerVars['url'] ?? null;
+                if (! is_string($pattern) || $pattern === '') {
+                    return false;
+                }
+                if (Str::is(Str::start($pattern, '*'), $targetUrl)) {
+                    return false;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        return true;
+    }
 
     /**
      * Resolve decrypted credentials for a given store and payment provider.
@@ -387,6 +490,7 @@ class PaymentGatewayService
         $paymentId = (string) Str::uuid7();
         $token = Str::random(40);
         $amountPaise = $this->orderPayablePaise($order);
+        $currencyCode = $this->resolveStoreCurrency($store);
         $creds = $this->resolveCredentials($store->id, $provider);
 
         $mode = is_array($creds) ? (string) ($creds['mode'] ?? 'test') : 'test';
@@ -426,15 +530,15 @@ class PaymentGatewayService
             $formattedAmount = number_format($amountPaise / 100, 2, '.', '');
             $encodedPayee = rawurlencode($payeeName);
             $encodedNote = rawurlencode('Order #'.$order['number']);
-            $baseUpi = "upi://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}";
+            $baseUpi = "upi://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu={$currencyCode}&tn={$encodedNote}&tr={$txnId}";
             $upiIntentUrl = $baseUpi;
 
             $allUpiUris = [
                 'standard' => $baseUpi,
-                'gpay' => "tez://upi/pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}",
-                'phonepe' => "phonepe://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}",
-                'paytm' => "paytmmp://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}",
-                'bhim' => "bhim://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu=INR&tn={$encodedNote}&tr={$txnId}",
+                'gpay' => "tez://upi/pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu={$currencyCode}&tn={$encodedNote}&tr={$txnId}",
+                'phonepe' => "phonepe://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu={$currencyCode}&tn={$encodedNote}&tr={$txnId}",
+                'paytm' => "paytmmp://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu={$currencyCode}&tn={$encodedNote}&tr={$txnId}",
+                'bhim' => "bhim://pay?pa={$vpa}&pn={$encodedPayee}&am={$formattedAmount}&cu={$currencyCode}&tn={$encodedNote}&tr={$txnId}",
             ];
         }
 
@@ -550,13 +654,13 @@ class PaymentGatewayService
                 $gatewayError = 'PhonePe did not return a payment page. Check the Merchant ID, salt key, salt index, and Provider ID, then turn PhonePe on.';
             }
         } elseif ($provider === 'razorpay' && is_array($creds)) {
-            $started = $this->startRazorpay($creds, $amountPaise, $order, $customerData, $returnUrl);
+            $started = $this->startRazorpay($creds, $amountPaise, $order, $customerData, $returnUrl, $currencyCode);
             $paymentUrl = $started['url'];
             $providerReference = $started['reference'];
             $gatewayError = $started['error'];
         } elseif ($provider === 'stripe' && is_array($creds)) {
             $secretKey = $creds['key_secret'] ?? null;
-            if (! empty($secretKey) && ! app()->environment('testing')) {
+            if (! empty($secretKey) && ! $this->shouldSkipRemoteHttpInTests('https://api.stripe.com/v1/checkout/sessions')) {
                 try {
                     $stripeRes = Http::withToken($secretKey)->asForm()->timeout(8)->post('https://api.stripe.com/v1/checkout/sessions', [
                         'success_url' => $returnUrl.(str_contains($returnUrl, '?') ? '&' : '?').'session_id={CHECKOUT_SESSION_ID}',
@@ -565,7 +669,7 @@ class PaymentGatewayService
                         'line_items' => [
                             [
                                 'price_data' => [
-                                    'currency' => 'inr',
+                                    'currency' => strtolower($currencyCode),
                                     'product_data' => [
                                         'name' => 'Order #'.$order['number'],
                                     ],
@@ -588,7 +692,7 @@ class PaymentGatewayService
                 }
             }
         } elseif ($provider === 'paytm' && is_array($creds)) {
-            $started = $this->startPaytm($creds, $amountPaise, $order, $customerData, $returnUrl);
+            $started = $this->startPaytm($creds, $amountPaise, $order, $customerData, $returnUrl, $currencyCode);
             $redirectForm = $started['form'];
             $providerReference = $started['reference'];
             $gatewayError = $started['error'];
@@ -619,7 +723,6 @@ class PaymentGatewayService
         }
         DB::table('payments')->insert($paymentRow);
 
-        $currencyCode = LocalizationHelper::resolveStoreLocalization($store)['currency_code'] ?? 'INR';
         $orderIdStr = (string) ($order['id'] ?? '');
         $trackingToken = (string) (
             $order['tracking_token']
@@ -701,7 +804,8 @@ class PaymentGatewayService
             }
             $payee = (string) ((is_array($creds) ? ($creds['config']['merchant_name'] ?? null) : null) ?: ($store->name ?: 'Store'));
             $formattedAmount = number_format($amountPaise / 100, 2, '.', '');
-            $genericUri = "upi://pay?pa={$fallbackVpa}&pn=".rawurlencode($payee)."&am={$formattedAmount}&cu=INR&tn=".rawurlencode("POS Counter Bill {$orderRef}");
+            $posCurrency = $this->resolveStoreCurrency($store);
+            $genericUri = "upi://pay?pa={$fallbackVpa}&pn=".rawurlencode($payee)."&am={$formattedAmount}&cu={$posCurrency}&tn=".rawurlencode("POS Counter Bill {$orderRef}");
 
             return [
                 'success' => true,
@@ -1214,18 +1318,36 @@ class PaymentGatewayService
     public function refundPayment(Store $store, object $payment, int $amountPaise, string $reason = 'Order return refund'): array
     {
         $provider = strtolower((string) ($payment->provider ?? 'manual'));
-        $providerRef = (string) ($payment->provider_reference ?? '');
+        $providerRef = trim((string) ($payment->provider_reference ?? ''));
+        $gatewayPaymentId = trim((string) ($payment->gateway_payment_id ?? ''));
+        $providerPaymentId = trim((string) ($payment->provider_payment_id ?? ''));
+        $meta = $this->decodePaymentMeta($payment);
+        $hasMetaRef = is_array($meta) && (
+            ! empty($meta['payment_intent'])
+            || ! empty($meta['charge'])
+            || ! empty($meta['gateway_payment_id'])
+            || ! empty($meta['provider_payment_id'])
+            || ! empty($meta['checkout_session_id'])
+            || ! empty($meta['session_id'])
+        );
+        $hasGatewayRef = $providerRef !== '' || $gatewayPaymentId !== '' || $providerPaymentId !== '' || $hasMetaRef;
         $manualRef = 'RFND-'.strtoupper(Str::random(10));
 
         if ($amountPaise <= 0) {
             return ['success' => false, 'mode' => 'invalid', 'refund_reference' => '', 'error' => 'Invalid refund amount.'];
         }
 
-        if (app()->environment('testing')) {
+        $refundTargetUrl = match ($provider) {
+            'razorpay' => 'https://api.razorpay.com/v1/payments/refund',
+            'stripe' => 'https://api.stripe.com/v1/refunds',
+            'phonepe' => 'https://api-preprod.phonepe.com/apis/pg-sandbox/pg/v1/refund',
+            default => null,
+        };
+        if ($this->shouldSkipRemoteHttpInTests($refundTargetUrl)) {
             return ['success' => true, 'mode' => 'manual_recorded', 'refund_reference' => $manualRef, 'error' => null];
         }
 
-        if ($providerRef === '' || in_array($provider, ['manual', 'cash', 'cod', 'pay_at_store'], true)) {
+        if (! $hasGatewayRef || in_array($provider, ['manual', 'cash', 'cod', 'pay_at_store'], true)) {
             return ['success' => true, 'mode' => 'manual_recorded', 'refund_reference' => $manualRef, 'error' => null];
         }
 
@@ -1240,7 +1362,9 @@ class PaymentGatewayService
         }
 
         try {
-            $refundRef = trim((string) ($payment->provider_payment_id ?? '')) ?: $providerRef;
+            $refundRef = $gatewayPaymentId !== ''
+                ? $gatewayPaymentId
+                : ($providerPaymentId !== '' ? $providerPaymentId : $providerRef);
             if ($provider === 'razorpay') {
                 $res = Http::withBasicAuth((string) $creds['key_id'], (string) $creds['key_secret'])
                     ->timeout(8)
@@ -1256,12 +1380,21 @@ class PaymentGatewayService
             }
 
             if ($provider === 'stripe') {
-                $payload = ['amount' => $amountPaise];
-                if (str_starts_with($refundRef, 'pi_')) {
-                    $payload['payment_intent'] = $refundRef;
-                } else {
-                    $payload['metadata[reference]'] = $refundRef;
+                $target = $this->resolveStripeRefundTarget($payment, (string) $creds['key_secret']);
+                if (! $target['ok']) {
+                    return [
+                        'success' => false,
+                        'mode' => 'gateway',
+                        'refund_reference' => '',
+                        'error' => (string) ($target['error'] ?? 'Could not resolve Stripe PaymentIntent or Charge for refund.'),
+                    ];
                 }
+
+                $payload = [
+                    'amount' => $amountPaise,
+                    $target['field'] => $target['id'],
+                    'metadata[reason]' => $reason,
+                ];
                 $res = Http::asForm()->withToken((string) $creds['key_secret'])->timeout(8)->post('https://api.stripe.com/v1/refunds', $payload);
                 if ($res->successful()) {
                     return ['success' => true, 'mode' => 'gateway', 'refund_reference' => (string) ($res->json('id') ?: $manualRef), 'error' => null];
@@ -1277,7 +1410,7 @@ class PaymentGatewayService
                 $bodyArr = [
                     'merchantId' => (string) $creds['key_id'],
                     'merchantUserId' => 'CUST-'.substr((string) ($payment->order_id ?? ''), 0, 8),
-                    'originalTransactionId' => $providerRef,
+                    'originalTransactionId' => $providerRef ?: $refundRef,
                     'merchantTransactionId' => $merchantTxnId,
                     'amount' => $amountPaise,
                     'callbackUrl' => UrlResolver::webhookUrl('/api/v1/public/webhooks/phonepe'),
@@ -1304,20 +1437,143 @@ class PaymentGatewayService
     }
 
     /**
+     * @return array<string, mixed>|null
+     */
+    private function decodePaymentMeta(object $payment): ?array
+    {
+        if (! isset($payment->meta)) {
+            return null;
+        }
+        if (is_array($payment->meta)) {
+            return $payment->meta;
+        }
+        if (is_string($payment->meta) && trim($payment->meta) !== '') {
+            $decoded = json_decode($payment->meta, true);
+
+            return is_array($decoded) ? $decoded : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve a valid Stripe refund target (`payment_intent` pi_... or `charge` ch_.../py_...).
+     * Never passes a Checkout Session (`cs_...`) ID straight to `/v1/refunds`; resolves it via
+     * `GET /v1/checkout/sessions/{cs_id}` first.
+     *
+     * @return array{ok: bool, field?: 'payment_intent'|'charge', id?: string, error?: string}
+     */
+    private function resolveStripeRefundTarget(object $payment, string $secretKey): array
+    {
+        $candidates = [];
+        foreach ([
+            $payment->gateway_payment_id ?? null,
+            $payment->provider_payment_id ?? null,
+        ] as $val) {
+            if (is_string($val) && trim($val) !== '') {
+                $candidates[] = trim($val);
+            }
+        }
+
+        $meta = $this->decodePaymentMeta($payment);
+        if (is_array($meta)) {
+            foreach (['payment_intent', 'charge', 'gateway_payment_id', 'provider_payment_id', 'checkout_session_id', 'session_id'] as $mk) {
+                $mv = $meta[$mk] ?? null;
+                if (is_string($mv) && trim($mv) !== '') {
+                    $candidates[] = trim($mv);
+                }
+            }
+        }
+
+        $providerRef = trim((string) ($payment->provider_reference ?? ''));
+        if ($providerRef !== '') {
+            $candidates[] = $providerRef;
+        }
+
+        $candidates = array_values(array_unique($candidates));
+
+        // 1. Direct PaymentIntent (pi_...)
+        foreach ($candidates as $cand) {
+            if (str_starts_with($cand, 'pi_')) {
+                return ['ok' => true, 'field' => 'payment_intent', 'id' => $cand];
+            }
+        }
+
+        // 2. Direct Charge (ch_... or py_...)
+        foreach ($candidates as $cand) {
+            if (str_starts_with($cand, 'ch_') || str_starts_with($cand, 'py_')) {
+                return ['ok' => true, 'field' => 'charge', 'id' => $cand];
+            }
+        }
+
+        // 3. Checkout Session (cs_...) -> resolve payment_intent/charge from Stripe API first
+        foreach ($candidates as $cand) {
+            if (! str_starts_with($cand, 'cs_')) {
+                continue;
+            }
+            $sessionRes = Http::withToken($secretKey)
+                ->timeout(8)
+                ->get('https://api.stripe.com/v1/checkout/sessions/'.rawurlencode($cand));
+            if (! $sessionRes->successful()) {
+                return [
+                    'ok' => false,
+                    'error' => (string) ($sessionRes->json('error.message') ?? 'Could not retrieve Stripe Checkout Session for refund.'),
+                ];
+            }
+
+            $pi = $sessionRes->json('payment_intent');
+            $piId = is_string($pi) ? trim($pi) : (is_array($pi) && is_string($pi['id'] ?? null) ? trim($pi['id']) : '');
+            if ($piId !== '' && str_starts_with($piId, 'pi_')) {
+                if (! empty($payment->id) && Schema::hasColumn('payments', 'provider_payment_id')) {
+                    DB::table('payments')->where('id', $payment->id)->update([
+                        'provider_payment_id' => $piId,
+                        'updated_at' => now(),
+                    ]);
+                }
+
+                return ['ok' => true, 'field' => 'payment_intent', 'id' => $piId];
+            }
+
+            $ch = $sessionRes->json('charge');
+            $chId = is_string($ch) ? trim($ch) : (is_array($ch) && is_string($ch['id'] ?? null) ? trim($ch['id']) : '');
+            if ($chId !== '' && (str_starts_with($chId, 'ch_') || str_starts_with($chId, 'py_'))) {
+                if (! empty($payment->id) && Schema::hasColumn('payments', 'provider_payment_id')) {
+                    DB::table('payments')->where('id', $payment->id)->update([
+                        'provider_payment_id' => $chId,
+                        'updated_at' => now(),
+                    ]);
+                }
+
+                return ['ok' => true, 'field' => 'charge', 'id' => $chId];
+            }
+
+            return [
+                'ok' => false,
+                'error' => 'Stripe Checkout Session did not include a refundable payment_intent or charge.',
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'error' => 'No valid Stripe PaymentIntent (pi_...) or Charge (ch_...) was found for this payment.',
+        ];
+    }
+
+    /**
      * @param  array{key_id?: string, key_secret?: string, mode?: string, config?: array<string, mixed>}  $creds
      * @param  array<string, mixed>  $order
      * @param  array<string, mixed>  $customer
      * @return array{url: ?string, reference: ?string, error: ?string}
      */
-    private function startRazorpay(array $creds, int $amountPaise, array $order, array $customer, string $returnUrl): array
+    private function startRazorpay(array $creds, int $amountPaise, array $order, array $customer, string $returnUrl, string $currency = 'INR'): array
     {
-        if (app()->environment('testing') || empty($creds['key_id']) || empty($creds['key_secret'])) {
+        if ($this->shouldSkipRemoteHttpInTests('https://api.razorpay.com/v1/payment_links') || empty($creds['key_id']) || empty($creds['key_secret'])) {
             return ['url' => null, 'reference' => null, 'error' => empty($creds['key_secret']) ? 'Save the Razorpay key id and key secret.' : null];
         }
         $phone = substr(preg_replace('/\D/', '', (string) ($customer['customer_phone'] ?? $customer['phone'] ?? '')) ?? '', -10);
         $payload = [
             'amount' => $amountPaise,
-            'currency' => 'INR',
+            'currency' => strtoupper(trim($currency) ?: 'INR'),
             'accept_partial' => false,
             'description' => 'Order '.$order['number'],
             'notify' => ['sms' => false, 'email' => false],
@@ -1356,15 +1612,15 @@ class PaymentGatewayService
      * @param  array<string, mixed>  $customer
      * @return array{form: ?array{action: string, method: string, fields: array<string, string>}, reference: ?string, error: ?string}
      */
-    private function startPaytm(array $creds, int $amountPaise, array $order, array $customer, string $returnUrl): array
+    private function startPaytm(array $creds, int $amountPaise, array $order, array $customer, string $returnUrl, string $currency = 'INR'): array
     {
-        if (app()->environment('testing') || empty($creds['key_id']) || empty($creds['key_secret'])) {
+        $live = ($creds['mode'] ?? 'test') === 'live';
+        $host = $live ? 'https://securegw.paytm.in' : 'https://securegw-stage.paytm.in';
+        if ($this->shouldSkipRemoteHttpInTests($host.'/theia/api/v1/initiateTransaction') || empty($creds['key_id']) || empty($creds['key_secret'])) {
             return ['form' => null, 'reference' => null, 'error' => empty($creds['key_secret']) ? 'Save the Paytm merchant id and merchant key.' : null];
         }
         $mid = (string) $creds['key_id'];
         $orderId = strtoupper(substr(preg_replace('/[^A-Za-z0-9]/', '', 'PT'.$order['number'].$order['id']) ?? 'PT', 0, 40));
-        $live = ($creds['mode'] ?? 'test') === 'live';
-        $host = $live ? 'https://securegw.paytm.in' : 'https://securegw-stage.paytm.in';
         $website = (string) ($creds['config']['website'] ?? ($live ? 'DEFAULT' : 'WEBSTAGING'));
         $body = [
             'requestType' => 'Payment',
@@ -1374,7 +1630,7 @@ class PaymentGatewayService
             'callbackUrl' => UrlResolver::webhookUrl('/api/v1/public/webhooks/paytm'),
             'txnAmount' => [
                 'value' => number_format($amountPaise / 100, 2, '.', ''),
-                'currency' => 'INR',
+                'currency' => strtoupper(trim($currency) ?: 'INR'),
             ],
             'userInfo' => [
                 'custId' => 'CUST'.substr(preg_replace('/\D/', '', (string) ($customer['customer_phone'] ?? '10001')) ?? '10001', -10),
@@ -1419,10 +1675,11 @@ class PaymentGatewayService
      */
     private function hostedPosCheckout(Store $store, int $amountPaise, string $orderRef, ?string $preferredProvider = null): ?array
     {
-        if (app()->environment('testing')) {
+        if ($this->shouldSkipRemoteHttpInTests()) {
             return null;
         }
         $returnUrl = url('/');
+        $currencyCode = $this->resolveStoreCurrency($store);
         $stubOrder = ['id' => (string) Str::uuid7(), 'number' => $orderRef, 'total_paise' => $amountPaise];
         $customer = ['customer_phone' => '9999999999', 'customer_name' => $store->name];
         $candidates = ['razorpay', 'stripe', 'paytm'];
@@ -1438,7 +1695,7 @@ class PaymentGatewayService
                 continue;
             }
             if ($provider === 'razorpay') {
-                $started = $this->startRazorpay($creds, $amountPaise, $stubOrder, $customer, $returnUrl);
+                $started = $this->startRazorpay($creds, $amountPaise, $stubOrder, $customer, $returnUrl, $currencyCode);
                 if (is_string($started['url']) && $started['url'] !== '') {
                     return [
                         'success' => true,
@@ -1450,7 +1707,7 @@ class PaymentGatewayService
                     ];
                 }
             }
-            if ($provider === 'stripe' && ! empty($creds['key_secret'])) {
+            if ($provider === 'stripe' && ! empty($creds['key_secret']) && ! $this->shouldSkipRemoteHttpInTests('https://api.stripe.com/v1/checkout/sessions')) {
                 try {
                     $response = Http::withToken((string) $creds['key_secret'])->asForm()->timeout(8)->post('https://api.stripe.com/v1/checkout/sessions', [
                         'success_url' => $returnUrl,
@@ -1458,7 +1715,7 @@ class PaymentGatewayService
                         'mode' => 'payment',
                         'line_items' => [[
                             'price_data' => [
-                                'currency' => 'inr',
+                                'currency' => strtolower($currencyCode),
                                 'product_data' => ['name' => 'Counter '.$orderRef],
                                 'unit_amount' => $amountPaise,
                             ],
@@ -1481,7 +1738,7 @@ class PaymentGatewayService
                 }
             }
             if ($provider === 'paytm') {
-                $started = $this->startPaytm($creds, $amountPaise, $stubOrder, $customer, $returnUrl);
+                $started = $this->startPaytm($creds, $amountPaise, $stubOrder, $customer, $returnUrl, $currencyCode);
                 if (is_array($started['form'])) {
                     return [
                         'success' => true,
@@ -1728,9 +1985,11 @@ class PaymentGatewayService
 
         // SEC-16: Strict positive exact amount & currency validation before capture
         $order = DB::table('orders')->where('id', $orderId)->first();
+        $store = Store::query()->find($payment->store_id);
+        $expectedCurrency = $store ? $this->resolveStoreCurrency($store) : 'INR';
         $paidAmount = (int) ($payEntity['amount'] ?? $linkEntity['amount_paid'] ?? $linkEntity['amount'] ?? 0);
-        $currency = strtoupper((string) ($payEntity['currency'] ?? $linkEntity['currency'] ?? 'INR'));
-        if (! $order || $paidAmount <= 0 || $paidAmount !== $this->orderPayablePaise($order) || $currency !== 'INR') {
+        $currency = strtoupper((string) ($payEntity['currency'] ?? $linkEntity['currency'] ?? $expectedCurrency));
+        if (! $order || $paidAmount <= 0 || $paidAmount !== $this->orderPayablePaise($order) || $currency !== $expectedCurrency) {
             return false;
         }
         if (! empty($payEntity['id']) && Schema::hasColumn('payments', 'provider_payment_id')) {
@@ -1773,9 +2032,11 @@ class PaymentGatewayService
         }
         if ($type === 'checkout.session.completed' && ($session['payment_status'] ?? '') === 'paid') {
             $order = DB::table('orders')->where('id', $orderId)->first();
+            $store = Store::query()->find($payment->store_id);
+            $expectedCurrency = strtolower($store ? $this->resolveStoreCurrency($store) : 'INR');
             $amountTotal = (int) ($session['amount_total'] ?? 0);
-            $currency = strtolower((string) ($session['currency'] ?? 'inr'));
-            if (! $order || $amountTotal <= 0 || $amountTotal !== $this->orderPayablePaise($order) || $currency !== 'inr') {
+            $currency = strtolower((string) ($session['currency'] ?? $expectedCurrency));
+            if (! $order || $amountTotal <= 0 || $amountTotal !== $this->orderPayablePaise($order) || $currency !== $expectedCurrency) {
                 return false;
             }
             if (! empty($session['payment_intent']) && Schema::hasColumn('payments', 'provider_payment_id')) {
@@ -1885,9 +2146,11 @@ class PaymentGatewayService
         }
         if ($status === 'TXN_SUCCESS') {
             $order = DB::table('orders')->where('id', $payment->order_id)->first();
+            $store = Store::query()->find($payment->store_id);
+            $expectedCurrency = $store ? $this->resolveStoreCurrency($store) : 'INR';
             $txnAmountPaise = isset($form['TXNAMOUNT']) ? (int) round(((float) $form['TXNAMOUNT']) * 100) : 0;
-            $currency = strtoupper((string) ($form['CURRENCY'] ?? 'INR'));
-            if (! $order || $txnAmountPaise <= 0 || abs($txnAmountPaise - $this->orderPayablePaise($order)) > 1 || $currency !== 'INR') {
+            $currency = strtoupper((string) ($form['CURRENCY'] ?? $expectedCurrency));
+            if (! $order || $txnAmountPaise <= 0 || abs($txnAmountPaise - $this->orderPayablePaise($order)) > 1 || $currency !== $expectedCurrency) {
                 return false;
             }
             $eventId = (string) ($form['TXNID'] ?? $orderId.':TXN_SUCCESS');

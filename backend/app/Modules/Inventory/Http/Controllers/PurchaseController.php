@@ -2866,17 +2866,19 @@ class PurchaseController
         $opts = ['store_id' => (string) $po->store_id, 'event_key' => 'po.manual_notify', 'reference_id' => (string) $po->id];
 
         if ($data['channel'] === 'whatsapp') {
-            $phone = (string) ($supplier->whatsapp_number ?: $supplier->phone ?? '');
+            $phone = trim((string) ($supplier->whatsapp_number ?: $supplier->phone ?? ''));
             $res = $notifier->sendWhatsAppText($tenantId, $phone, $msg, $opts);
         } elseif ($data['channel'] === 'email') {
-            $email = (string) ($supplier->email ?? '');
-            $res = $notifier->sendEmail($tenantId, $email, "Purchase Order {$po->number}", "<p>{$msg}</p>", $opts);
+            $email = trim((string) ($supplier->email ?? ''));
+            $htmlMsg = '<p>'.htmlspecialchars($msg, ENT_QUOTES, 'UTF-8').'</p>';
+            $res = $notifier->sendEmail($tenantId, $email, "Purchase Order {$po->number}", $htmlMsg, $opts);
         } else {
-            $phone = (string) ($supplier->phone ?? '');
-            $res = $notifier->sendSms($tenantId, $phone, $msg, $opts);
+            $phone = trim((string) ($supplier->phone ?: ($supplier->whatsapp_number ?? '')));
+            $res = $notifier->sendTenantSmsOrFallback($tenantId, $phone, $msg, $opts);
         }
 
-        if (($res['status'] ?? '') !== 'sent') {
+        $sent = (bool) ($res['sent'] ?? in_array($res['status'] ?? '', ['sent', 'logged'], true));
+        if (! $sent) {
             return ApiResponse::error('notification.failed', (string) ($res['detail'] ?? 'Notification not sent.'), 422);
         }
 

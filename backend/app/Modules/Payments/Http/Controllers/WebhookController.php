@@ -2,6 +2,7 @@
 
 namespace App\Modules\Payments\Http\Controllers;
 
+use App\Modules\Billing\Services\SaasBillingService;
 use App\Modules\Payments\Actions\CapturePrepaidPayment;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Support\ApiResponse;
@@ -13,6 +14,11 @@ use RuntimeException;
 class WebhookController
 {
     public function __construct(private CapturePrepaidPayment $capture) {}
+
+    public function saasWebhook(Request $request, string $provider): JsonResponse
+    {
+        return app(SaasBillingService::class)->handleSaasWebhook($request, $provider);
+    }
 
     public function store(Request $request, string $provider): JsonResponse|RedirectResponse
     {

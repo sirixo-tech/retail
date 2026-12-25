@@ -34,7 +34,10 @@ class GoogleRoutesDistanceProvider implements DistanceProviderInterface
             return [];
         }
 
-        $apiKey = PlatformConfig::mapsKey();
+        $apiKey = PlatformConfig::mapsServerKey();
+        if ($apiKey === null || $apiKey === '') {
+            $apiKey = PlatformConfig::mapsKey();
+        }
         $canUseGoogle = $apiKey !== null && $apiKey !== '' && (! app()->runningUnitTests() || $this->isHttpFaked());
         if (! $canUseGoogle) {
             return $this->fallback->measureMany($originLat, $originLng, $destinations);

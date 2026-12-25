@@ -23,6 +23,22 @@ const EMAIL_PRESETS = [
   { id: "sendgrid", label: "SendGrid", host: "smtp.sendgrid.net", port: "587", encryption: "tls" },
 ] as const;
 
+interface DeliveryLogRow {
+  id: string;
+  recipient?: string | null;
+  template?: string | null;
+  status?: string | null;
+  delivery_status?: string | null;
+  error_message?: string | null;
+  created_at: string;
+}
+
+interface SuppressionRow {
+  id: string;
+  email: string;
+  reason: string;
+}
+
 function csrf(): string {
   if (typeof document === "undefined") return "";
   return decodeURIComponent(
@@ -41,19 +57,20 @@ export function EmailIntegrationView() {
   const [status, setStatus] = useState("not_configured");
   const [preset, setPreset] = useState("smtp");
   const [fields, setFields] = useState({
+    driver: "smtp",
     host: "",
     port: "587",
     encryption: "tls",
     username: "",
     from_name: "",
-    from_address: "",
+    from_email: "",
     reply_to: "",
   });
   const [password, setPassword] = useState("");
   const [hasPassword, setHasPassword] = useState(false);
   const [testTo, setTestTo] = useState("");
-  const [logs, setLogs] = useState<any[]>([]);
-  const [suppressions, setSuppressions] = useState<any[]>([]);
+  const [logs, setLogs] = useState<DeliveryLogRow[]>([]);
+  const [suppressions, setSuppressions] = useState<SuppressionRow[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -64,15 +81,38 @@ export function EmailIntegrationView() {
         fetch("/api/v1/integrations/email/suppressions", { credentials: "include" }),
       ]);
       if (cfgRes.ok) {
-        const d = (await cfgRes.json()).data;
-        setEnabled(Boolean(d.enabled));
-        setStatus(d.status || "not_configured");
-        setFields((f) => ({ ...f, ...(d.fields || {}) }));
-        setPreset(d.fields?.provider_preset || "smtp");
-        setHasPassword(Array.isArray(d.secret_keys) && d.secret_keys.includes("password"));
-        if (Array.isArray(d.secret_keys) && d.secret_keys.includes("password")) {
-          setPassword("••••••••••••••••");
-        }
+        const payload = (await cfgRes.json()).data;
+        const cfg = payload?.integration ?? payload ?? {};
+        const cfgFields = (cfg.fields && typeof cfg.fields === "object" ? cfg.fields : {}) as Record<string, unknown>;
+        const resolvedEnabled =
+          cfg.enabled === false
+            ? false
+            : typeof cfgFields.enabled === "boolean"
+              ? cfgFields.enabled
+              : typeof cfg.enabled === "boolean"
+                ? cfg.enabled
+                : typeof payload?.enabled === "boolean"
+                  ? payload.enabled
+                  : cfg.status === "connected" || cfg.status === "configured";
+
+        setEnabled(resolvedEnabled);
+        setStatus(String(cfg.status || "not_configured"));
+        setFields((f) => ({
+          ...f,
+          driver: String(cfgFields.driver ?? cfgFields.provider ?? f.driver ?? "smtp"),
+          host: String(cfgFields.host ?? ""),
+          port: String(cfgFields.port ?? "587"),
+          encryption: String(cfgFields.encryption ?? "tls"),
+          username: String(cfgFields.username ?? ""),
+          from_name: String(cfgFields.from_name ?? ""),
+          from_email: String(cfgFields.from_email ?? cfgFields.from_address ?? ""),
+          reply_to: String(cfgFields.reply_to ?? ""),
+        }));
+        setPreset(String(cfgFields.provider_preset || "smtp"));
+        const secretKeys = Array.isArray(cfg.secret_keys) ? (cfg.secret_keys as string[]) : [];
+        const storedPass = secretKeys.includes("password") || secretKeys.includes("api_key");
+        setHasPassword(storedPass);
+        setPassword(storedPass ? "••••••••••••••••" : "");
       }
       if (logRes.ok) setLogs((await logRes.json()).data || []);
       if (supRes.ok) setSuppressions((await supRes.json()).data || []);
@@ -97,18 +137,31 @@ export function EmailIntegrationView() {
     e.preventDefault();
     setSaving(true);
     try {
+      const cleanFromEmail = fields.from_email.trim();
       const res = await fetch("/api/v1/integrations/email", {
         method: "PUT",
         credentials: "include",
         headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": csrf() },
         body: JSON.stringify({
           enabled,
-          fields: { ...fields, provider_preset: preset },
+          fields: {
+            driver: fields.driver || "smtp",
+            host: fields.host.trim(),
+            port: String(fields.port || "587").trim(),
+            encryption: fields.encryption || "tls",
+            username: fields.username.trim(),
+            from_name: fields.from_name.trim(),
+            from_email: cleanFromEmail,
+            reply_to: fields.reply_to.trim(),
+            provider_preset: preset,
+            enabled,
+          },
           secrets: password && !password.includes("••") ? { password } : {},
         }),
       });
+      const b = await res.json().catch(() => null);
       if (!res.ok) {
-        notify.error("Failed to save Email configuration.");
+        notify.error(b?.error?.message ?? "Failed to save Email configuration.");
         return;
       }
       notify.success("Email (SMTP / Transactional) settings saved & credentials encrypted.");
@@ -130,7 +183,7 @@ export function EmailIntegrationView() {
       });
       const b = await res.json().catch(() => null);
       if (!res.ok) {
-        notify.error(b?.error?.message ?? "Test email failed.");
+        notify.error(b?.error?.message ?? "Test email failed. Verify your SMTP host, port, and credentials.");
       } else {
         notify.success(b?.data?.message ?? "Test email sent!");
         void load();
@@ -140,11 +193,11 @@ export function EmailIntegrationView() {
     }
   }
 
-  const domain = fields.from_address.includes("@") ? fields.from_address.split("@")[1] : "yourdomain.com";
+  const domain = fields.from_email.includes("@") ? fields.from_email.split("@")[1] : "yourdomain.com";
   const checklist = [
     { label: "SMTP Host & Port configured", done: Boolean(fields.host && fields.port) },
     { label: "Authentication credentials saved (encrypted)", done: Boolean(fields.username && (hasPassword || (password && !password.includes("••")))) },
-    { label: "Sender From Name & Address set", done: Boolean(fields.from_name && fields.from_address) },
+    { label: "Sender From Name & Email set", done: Boolean(fields.from_name && fields.from_email) },
     { label: "Integration enabled for invoices, POs & storefront", done: enabled },
   ];
 
@@ -167,7 +220,7 @@ export function EmailIntegrationView() {
         </div>
         <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${enabled ? "bg-emerald-50 text-emerald-700" : "bg-surface-muted text-muted"}`}>
           <span className={`size-2 rounded-full ${enabled ? "bg-emerald-500" : "bg-slate-400"}`} />
-          {enabled ? "Connected" : status.replace(/_/g, " ")}
+          {enabled ? (status === "connected" ? "Connected" : "Enabled") : "Inactive"}
         </span>
       </div>
 
@@ -233,14 +286,18 @@ export function EmailIntegrationView() {
             </label>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <label className="block text-xs font-semibold text-ink">
               From Name
               <input required value={fields.from_name} onChange={(e) => setFields({ ...fields, from_name: e.target.value })} placeholder="Mehta Retail Store" className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal" />
             </label>
             <label className="block text-xs font-semibold text-ink">
-              From Address
-              <input type="email" required value={fields.from_address} onChange={(e) => setFields({ ...fields, from_address: e.target.value })} placeholder="orders@yourdomain.com" className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal" />
+              From Email
+              <input type="email" required value={fields.from_email} onChange={(e) => setFields({ ...fields, from_email: e.target.value })} placeholder="orders@yourdomain.com" className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal" />
+            </label>
+            <label className="block text-xs font-semibold text-ink">
+              Reply-To Email (Optional)
+              <input type="email" value={fields.reply_to} onChange={(e) => setFields({ ...fields, reply_to: e.target.value })} placeholder="support@yourdomain.com" className="mt-1 h-10 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal" />
             </label>
           </div>
 
@@ -311,18 +368,22 @@ export function EmailIntegrationView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
-                {logs.map((l) => (
-                  <tr key={l.id}>
-                    <td className="py-2 text-muted">{new Date(l.created_at).toLocaleString("en-IN")}</td>
-                    <td className="py-2 font-medium text-ink">{l.recipient || "—"}</td>
-                    <td className="py-2">{l.template}</td>
-                    <td className="py-2">
-                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${l.delivery_status === "failed" ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>
-                        {l.delivery_status || l.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
+                {logs.map((l) => {
+                  const st = l.delivery_status || l.status || "sent";
+                  const failed = st === "failed" || st === "not_configured" || st === "suppressed";
+                  return (
+                    <tr key={l.id}>
+                      <td className="py-2 text-muted">{new Date(l.created_at).toLocaleString("en-IN")}</td>
+                      <td className="py-2 font-medium text-ink">{l.recipient || "—"}</td>
+                      <td className="py-2">{l.template || "—"}</td>
+                      <td className="py-2">
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${failed ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>
+                          {st}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {logs.length === 0 ? <tr><td colSpan={4} className="py-6 text-center text-muted">No email logs yet.</td></tr> : null}
               </tbody>
             </table>

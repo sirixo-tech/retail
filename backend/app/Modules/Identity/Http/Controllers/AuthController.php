@@ -1040,6 +1040,7 @@ class AuthController
         $methods = PlatformConfig::authMethods();
         $signup = PlatformConfig::signup();
         $general = PlatformConfig::all()['general'] ?? [];
+        $gateway = app(SmsGateway::class);
 
         return ApiResponse::ok([
             'email_password' => $methods['email_password'],
@@ -1047,7 +1048,9 @@ class AuthController
             'allow_registration' => ($general['allow_self_registration'] ?? true) !== false,
             'require_email_verification' => $signup['require_email_verification'],
             'require_admin_approval' => $signup['require_admin_approval'],
-            'firebase' => app(SmsGateway::class)->publicFirebase(),
+            'sms_gateway_active' => $gateway->canSendArbitrary(),
+            'firebase_phone_auth_enabled' => $gateway->isFirebasePhoneAuthEnabled(),
+            'firebase' => $gateway->publicFirebase(),
         ]);
     }
 
@@ -1073,6 +1076,7 @@ class AuthController
             'phone' => ['required', 'string', 'max:20'],
             'purpose' => ['required', 'in:staff,platform,register,customer'],
             'slug' => ['nullable', 'string', 'max:80'],
+            'supports_firebase_auth' => ['nullable', 'boolean'],
         ]);
         $phone = PhoneNumber::digits($data['phone']);
         if (strlen($phone) !== 10) {
@@ -1083,8 +1087,17 @@ class AuthController
         }
         RateLimiter::hit('phone-otp:'.$phone, 600);
 
+        $gateway = app(SmsGateway::class);
         $user = $this->userByPhone($phone, $data['purpose']);
         if (in_array($data['purpose'], ['staff', 'platform'], true) && ! $user) {
+            if (! $gateway->canSendArbitrary() && ! $gateway->isFirebasePhoneAuthEnabled() && ! app()->environment(['local', 'testing'])) {
+                return ApiResponse::error(
+                    'sms.not_configured',
+                    'Mobile OTP sign-in is unavailable because no transactional SMS gateway is configured. Please sign in with Email & Password.',
+                    503
+                );
+            }
+
             // Uniform 200 prevents phone number account-enumeration oracle (AUTH-05)
             return ApiResponse::ok([
                 'status' => 'sent',
@@ -1104,9 +1117,18 @@ class AuthController
             }
         }
 
-        $gateway = app(SmsGateway::class);
-        $active = $gateway->active();
-        if ($active && $active['key'] === 'firebase' && $gateway->credentialsReady('firebase', $active['config'])) {
+        // Decoupled Firebase Phone Auth vs Super Admin Transactional SMS (CRIT-21 / D2):
+        // - Platform <-> Tenant/Admin OTPs (register, staff, platform) use Super Admin transactional DLT SMS first.
+        // - Customer web flows (or web clients when no transactional SMS carrier is active) can use Firebase Phone Auth
+        //   when enabled under Super Admin -> Authentication and backed by platform_push_settings.
+        $clientAllowsFirebase = ! $request->has('supports_firebase_auth') || (bool) $data['supports_firebase_auth'];
+        $shouldUseFirebase = $clientAllowsFirebase
+            && $gateway->isFirebasePhoneAuthEnabled()
+            && (
+                $data['purpose'] === 'customer'
+                || ($data['purpose'] !== 'platform' && ! $gateway->canSendArbitrary())
+            );
+        if ($shouldUseFirebase) {
             return ApiResponse::ok([
                 'status' => 'firebase',
                 'firebase' => $gateway->publicFirebase(),
@@ -1114,6 +1136,22 @@ class AuthController
         }
 
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $sent = $gateway->send($phone, 'Your SelfX sign-in code is '.$code.'. It expires in 10 minutes.');
+
+        if ($sent['status'] === 'quota_exceeded') {
+            return ApiResponse::error('sms.quota_exceeded', $sent['detail'], 429);
+        }
+        if ($sent['status'] === 'failed') {
+            return ApiResponse::error('sms.failed', $sent['detail'], 502);
+        }
+        if ($sent['status'] === 'not_configured' && ! app()->environment(['local', 'testing'])) {
+            return ApiResponse::error(
+                'sms.not_configured',
+                'Mobile OTP sign-in is unavailable because no transactional SMS gateway is configured. Configure MSG91, Fast2SMS, Twilio, or Amazon SNS in Super Admin SMS Settings.',
+                503
+            );
+        }
+
         DB::table('phone_otps')->insert([
             'id' => (string) Str::uuid7(),
             'phone' => $phone,
@@ -1124,13 +1162,10 @@ class AuthController
             'expires_at' => now()->addMinutes(10),
             'created_at' => now(),
         ]);
-        $sent = $gateway->send($phone, 'Your SelfX sign-in code is '.$code.'. It expires in 10 minutes.');
+
         $payload = ['status' => $sent['status']];
         if (app()->environment('local', 'testing') && in_array($sent['status'], ['not_configured', 'logged'], true)) {
             $payload['code'] = $code;
-        }
-        if ($sent['status'] === 'failed') {
-            return ApiResponse::error('sms.failed', $sent['detail'], 502);
         }
 
         return ApiResponse::ok($payload);
@@ -1204,7 +1239,7 @@ class AuthController
         ]);
         $firebase = app(SmsGateway::class)->publicFirebase();
         if (empty($firebase['active'])) {
-            return ApiResponse::error('sms.not_configured', 'Firebase Phone Auth is not the active provider.', 422);
+            return ApiResponse::error('sms.not_configured', 'Firebase Phone Auth is not enabled or Firebase Web Config is incomplete.', 422);
         }
         // SEC-11: Cache consumed Firebase ID token hash for 1 hour to prevent replay attacks
         $tokenHash = hash('sha256', (string) $data['id_token']);

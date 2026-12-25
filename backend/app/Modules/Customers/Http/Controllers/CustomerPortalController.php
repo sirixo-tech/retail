@@ -87,6 +87,42 @@ class CustomerPortalController
 
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
         $otpTenantId = $tenantIdHint ?: (string) ($eligibleAccounts[0]['tenant_id'] ?? 'default');
+        $smsResult = $this->sms->sendForTenantOrPlatform(
+            $otpTenantId !== 'default' ? $otpTenantId : null,
+            $e164,
+            "Your SelfX Customer Portal OTP is {$code}. Valid for 10 minutes.",
+            ['event_key' => 'customer_portal.otp']
+        );
+        $smsDelivered = in_array($smsResult['status'], ['sent', 'logged'], true);
+
+        if (! $smsDelivered) {
+            if ($smsResult['status'] === 'quota_exceeded') {
+                return ApiResponse::error(
+                    'sms.quota_exceeded',
+                    $smsResult['detail'] ?: 'Monthly SMS limit reached for this store.',
+                    429
+                );
+            }
+            if ($smsResult['status'] === 'failed') {
+                Cache::forget("customer_portal_otp_cd:{$last10}");
+
+                return ApiResponse::error(
+                    'sms.failed',
+                    $smsResult['detail'] ?: 'Failed to send verification code via SMS carrier. Please try again.',
+                    502
+                );
+            }
+            if (! app()->environment(['local', 'testing'])) {
+                Cache::forget("customer_portal_otp_cd:{$last10}");
+
+                return ApiResponse::error(
+                    'sms.not_configured',
+                    'Mobile OTP login is currently unavailable because no transactional SMS gateway is configured. Please sign in with Email & Password or contact the store.',
+                    503
+                );
+            }
+        }
+
         // ARCH-008: Tenant-scope Customer Portal OTP cache key
         $otpCacheKey = "customer_portal_otp:{$otpTenantId}:{$last10}";
         Cache::put($otpCacheKey, [
@@ -96,17 +132,13 @@ class CustomerPortalController
             'expires_at' => now()->addMinutes(10)->timestamp,
         ], now()->addMinutes(12));
 
-        $activeSms = $this->sms->active();
-        if ($activeSms && $this->sms->canSendArbitrary()) {
-            $this->sms->send($e164, "Your SelfX Customer Portal OTP is {$code}. Valid for 10 minutes.");
-        }
-
         $payload = [
             'sent' => true,
             'phone_masked' => '******'.substr($last10, -4),
             'tenant_id' => $otpTenantId,
             'accounts_found' => count($eligibleAccounts),
-            'sms_gateway_active' => $activeSms !== null,
+            'sms_gateway_active' => $smsDelivered || $this->sms->canSendArbitrary(),
+            'via' => $smsResult['via'],
         ];
         if (app()->environment('local', 'testing')) {
             $payload['dev_otp'] = $code;

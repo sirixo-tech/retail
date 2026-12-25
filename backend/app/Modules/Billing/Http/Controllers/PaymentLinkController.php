@@ -15,7 +15,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
 class PaymentLinkController
@@ -473,6 +472,14 @@ class PaymentLinkController
         ]);
 
         $chosenGateway = strtolower(trim((string) $data['gateway']));
+        if ($this->billingService->isComingSoonGateway($chosenGateway)) {
+            return ApiResponse::error(
+                SaasBillingService::COMING_SOON_ERROR_CODE,
+                SaasBillingService::COMING_SOON_MESSAGE,
+                422
+            );
+        }
+
         $gatewaysCfg = is_array(PlatformConfig::all()['gateways'] ?? null) ? PlatformConfig::all()['gateways'] : [];
         $activeOnlineGateways = $this->billingService->resolveActivePlatformGateways($gatewaysCfg, false);
 
@@ -488,61 +495,34 @@ class PaymentLinkController
         $referenceId = 'PLK-'.strtoupper(Str::random(10));
         $amountPaise = (int) $link->amount_paise;
         $currency = strtoupper((string) ($link->currency ?: LocalizationHelper::defaultCurrency()['code']));
-        $gatewayOrderId = null;
-        $clientSecret = null;
+        $tenantPhone = (string) (DB::table('tenants')->where('id', $link->tenant_id)->value('phone_e164') ?? '');
 
-        if ($chosenGateway === 'razorpay') {
-            try {
-                $resp = Http::timeout(10)
-                    ->withBasicAuth((string) $gwConfig['key_id'], (string) $gwConfig['key_secret'])
-                    ->post('https://api.razorpay.com/v1/orders', [
-                        'amount' => $amountPaise,
-                        'currency' => $currency,
-                        'receipt' => $referenceId,
-                        'notes' => [
-                            'payment_link_id' => (string) $link->id,
-                            'payment_link_code' => (string) $link->code,
-                            'tenant_id' => (string) $link->tenant_id,
-                            'reference_id' => $referenceId,
-                        ],
-                    ]);
-                if (! $resp->successful() || ! $resp->json('id')) {
-                    return ApiResponse::error(
-                        'gateway.order_failed',
-                        'Could not create Razorpay order: '.($resp->json('error.description') ?? 'HTTP '.$resp->status()),
-                        502
-                    );
-                }
-                $gatewayOrderId = (string) $resp->json('id');
-            } catch (\Throwable $e) {
-                return ApiResponse::error('gateway.unreachable', 'Could not reach Razorpay API: '.$e->getMessage(), 502);
-            }
-        } elseif ($chosenGateway === 'stripe') {
-            try {
-                $resp = Http::timeout(10)
-                    ->asForm()
-                    ->withToken((string) $gwConfig['secret_key'])
-                    ->post('https://api.stripe.com/v1/payment_intents', [
-                        'amount' => $amountPaise,
-                        'currency' => strtolower($currency),
-                        'metadata[payment_link_id]' => (string) $link->id,
-                        'metadata[payment_link_code]' => (string) $link->code,
-                        'metadata[tenant_id]' => (string) $link->tenant_id,
-                        'metadata[reference_id]' => $referenceId,
-                    ]);
-                if (! $resp->successful() || ! $resp->json('id')) {
-                    return ApiResponse::error(
-                        'gateway.order_failed',
-                        'Could not create Stripe PaymentIntent: '.($resp->json('error.message') ?? 'HTTP '.$resp->status()),
-                        502
-                    );
-                }
-                $gatewayOrderId = (string) $resp->json('id');
-                $clientSecret = (string) $resp->json('client_secret', '');
-            } catch (\Throwable $e) {
-                return ApiResponse::error('gateway.unreachable', 'Could not reach Stripe API: '.$e->getMessage(), 502);
-            }
+        $initiated = $this->billingService->initiateGatewayCheckout($chosenGateway, $gwConfig, [
+            'reference_id' => $referenceId,
+            'amount_paise' => $amountPaise,
+            'currency' => $currency,
+            'tenant_id' => (string) $link->tenant_id,
+            'customer_phone' => $tenantPhone,
+            'return_url' => UrlResolver::paymentLinkUrl((string) $link->token, (string) $link->tenant_id),
+            'callback_url' => UrlResolver::webhookUrl('/api/v1/public/webhooks/billing/'.$chosenGateway),
+            'notes' => [
+                'payment_link_id' => (string) $link->id,
+                'payment_link_code' => (string) $link->code,
+                'tenant_id' => (string) $link->tenant_id,
+                'reference_id' => $referenceId,
+            ],
+        ]);
+
+        if (! ($initiated['ok'] ?? false)) {
+            return ApiResponse::error(
+                (string) ($initiated['code'] ?? 'gateway.order_failed'),
+                (string) ($initiated['error'] ?? 'Could not initialize payment link checkout.'),
+                (int) ($initiated['status'] ?? 502)
+            );
         }
+
+        $gatewayOrderId = $initiated['gateway_order_id'] ?? null;
+        $clientSecret = $initiated['client_secret'] ?? null;
 
         Cache::put('platform_paylink_'.$referenceId, [
             'reference_id' => $referenceId,
@@ -561,14 +541,22 @@ class PaymentLinkController
             'gateway' => $chosenGateway,
             'gateway_order_id' => $gatewayOrderId,
             'client_secret' => $clientSecret,
-            'key_id' => $gwConfig['key_id'] ?? ($gwConfig['publishable_key'] ?? ($gwConfig['merchant_id'] ?? ($gwConfig['mid'] ?? null))),
-            'publishable_key' => $gwConfig['publishable_key'] ?? null,
-            'mode' => (string) ($gwConfig['mode'] ?? 'test'),
+            'payment_url' => $initiated['payment_url'] ?? null,
+            'redirect_form' => $initiated['redirect_form'] ?? null,
+            'txn_token' => $initiated['txn_token'] ?? null,
+            'key_id' => $initiated['key_id'] ?? ($gwConfig['key_id'] ?? ($gwConfig['publishable_key'] ?? ($gwConfig['merchant_id'] ?? ($gwConfig['mid'] ?? null)))),
+            'publishable_key' => $initiated['publishable_key'] ?? ($gwConfig['publishable_key'] ?? null),
+            'mode' => (string) ($initiated['mode'] ?? ($gwConfig['mode'] ?? 'test')),
             'amount_paise' => $amountPaise,
-            'currency' => $currency,
+            'currency' => (string) ($initiated['currency'] ?? $currency),
             'payment_link_code' => (string) $link->code,
             'title' => (string) $link->title,
         ]);
+    }
+
+    public function handleWebhook(Request $request, string $provider): JsonResponse
+    {
+        return $this->billingService->handleSaasWebhook($request, $provider);
     }
 
     public function publicConfirm(Request $request, string $token): JsonResponse
@@ -624,9 +612,9 @@ class PaymentLinkController
             );
             if (! $verification['ok']) {
                 return ApiResponse::error(
-                    'payment.verification_failed',
+                    (string) ($verification['code'] ?? 'payment.verification_failed'),
                     $verification['error'] ?? 'Server-side payment verification failed.',
-                    422
+                    (int) ($verification['status'] ?? 422)
                 );
             }
 

@@ -315,7 +315,8 @@ class PurchaseLifecycleStateMachine
 
             if ($notifySupplier && $supplier) {
                 $targetEmail = trim((string) ($supplier->email ?? ''));
-                $targetPhone = trim((string) ($supplier->whatsapp_number ?: ($supplier->phone ?? '')));
+                $targetSmsPhone = trim((string) ($supplier->phone ?: ($supplier->whatsapp_number ?? '')));
+                $targetWhatsappPhone = trim((string) ($supplier->whatsapp_number ?: ($supplier->phone ?? '')));
                 $targetUserId = ! empty($supplier->user_id) ? (string) $supplier->user_id : null;
             } else {
                 $owner = DB::table('users as u')
@@ -324,7 +325,8 @@ class PurchaseLifecycleStateMachine
                     ->orderBy('sp.created_at')
                     ->first(['u.id', 'u.email', 'u.phone_e164']);
                 $targetEmail = trim((string) ($store->email ?? ($owner->email ?? '')));
-                $targetPhone = trim((string) ($store->phone ?? ($owner->phone_e164 ?? '')));
+                $targetSmsPhone = trim((string) ($store->phone ?? ($owner->phone_e164 ?? '')));
+                $targetWhatsappPhone = $targetSmsPhone;
                 $targetUserId = $owner ? (string) $owner->id : null;
             }
 
@@ -346,11 +348,11 @@ class PurchaseLifecycleStateMachine
             if ($toggles['email'] && $targetEmail !== '' && filter_var($targetEmail, FILTER_VALIDATE_EMAIL)) {
                 $notifier->sendEmail($tenantId, $targetEmail, $subject, $html, $opts);
             }
-            if ($toggles['sms'] && $targetPhone !== '') {
-                $notifier->sendSms($tenantId, $targetPhone, $text, $opts);
+            if ($toggles['sms'] && $targetSmsPhone !== '') {
+                $notifier->sendTenantSmsOrFallback($tenantId, $targetSmsPhone, $text, $opts);
             }
-            if ($toggles['whatsapp'] && $targetPhone !== '') {
-                $notifier->sendWhatsAppText($tenantId, $targetPhone, $text, $opts);
+            if ($toggles['whatsapp'] && $targetWhatsappPhone !== '') {
+                $notifier->sendWhatsAppText($tenantId, $targetWhatsappPhone, $text, $opts);
             }
         } catch (\Throwable) {
             // Notifications never abort state transitions

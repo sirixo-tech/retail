@@ -245,6 +245,41 @@ final class StaffQrController
         }
 
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $smsResult = $this->sms->sendForTenantOrPlatform(
+            $tenantId,
+            $phone['e164'],
+            "Your {$store->name} Staff Check-In OTP is {$code}. Valid for 10 minutes.",
+            [
+                'event_key' => 'staff_qr.otp',
+                'store_id' => (string) $store->id,
+            ]
+        );
+        $smsDelivered = in_array($smsResult['status'], ['sent', 'logged'], true);
+
+        if (! $smsDelivered) {
+            if ($smsResult['status'] === 'quota_exceeded') {
+                return ApiResponse::error(
+                    'sms.quota_exceeded',
+                    $smsResult['detail'] ?: 'Monthly SMS limit reached for this store.',
+                    429
+                );
+            }
+            if ($smsResult['status'] === 'failed') {
+                return ApiResponse::error(
+                    'sms.failed',
+                    $smsResult['detail'] ?: 'Failed to send Staff Check-In OTP via SMS carrier. Please try again.',
+                    502
+                );
+            }
+            if (! app()->environment(['local', 'testing'])) {
+                return ApiResponse::error(
+                    'sms.not_configured',
+                    'Staff Mobile OTP check-in is unavailable because no transactional SMS gateway is configured. Please sign in with Email & Password or ask your administrator to configure an SMS carrier.',
+                    503
+                );
+            }
+        }
+
         $cacheKey = $this->otpCacheKey((string) $store->id, $phone['last10']);
         Cache::put($cacheKey, [
             'hash' => hash_hmac('sha256', $code, $this->signingKey()),
@@ -253,16 +288,10 @@ final class StaffQrController
             'expires_at' => now()->addMinutes(10)->timestamp,
         ], now()->addMinutes(12));
 
-        $channel = 'none';
-        $activeSms = $this->sms->active();
-        if ($activeSms && $this->sms->canSendArbitrary()) {
-            $this->sms->send($phone['e164'], "Your {$store->name} Staff Check-In OTP is {$code}. Valid for 10 minutes.");
-            $channel = 'sms';
-        }
-
         $payload = [
             'sent' => true,
-            'channel' => $channel,
+            'channel' => $smsDelivered ? 'sms' : 'dev_log',
+            'via' => $smsResult['via'],
             'masked_phone' => '******'.substr($phone['last10'], -4),
         ];
         if (app()->environment('local', 'testing')) {

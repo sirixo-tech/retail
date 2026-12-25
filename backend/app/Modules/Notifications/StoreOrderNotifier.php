@@ -82,6 +82,39 @@ class StoreOrderNotifier
             );
         }
 
+        // 1b. Customer order confirmation SMS & WhatsApp (Tenant SMS first, Super Admin fallback if off)
+        $tenantProfile = TenantSettings::forTenant((string) $store->tenant_id);
+        $orderEvents = is_array($tenantProfile['order_events'] ?? null) ? $tenantProfile['order_events'] : [];
+        $placedToggles = is_array($orderEvents['placed'] ?? null) ? $orderEvents['placed'] : [];
+        $cleanPhone = trim($phone);
+        if ($cleanPhone !== '') {
+            $placedMsg = "{$store->name}: Order #{$orderNumber} ({$formattedTotal}) is placed. Track: {$trackingUrl}";
+            if (($placedToggles['sms'] ?? false) === true) {
+                $alreadySent = Schema::hasTable('notification_logs') && DB::table('notification_logs')
+                    ->where('tenant_id', (string) $store->tenant_id)
+                    ->where('channel', 'sms')
+                    ->where('template', 'order.placed')
+                    ->where('reference_id', (string) $order->id)
+                    ->whereIn('status', ['sent', 'logged'])
+                    ->exists();
+                if (! $alreadySent) {
+                    app(TenantNotificationService::class)->sendTenantSmsOrFallback(
+                        (string) $store->tenant_id,
+                        $cleanPhone,
+                        $placedMsg,
+                        [
+                            'store_id' => (string) $store->id,
+                            'event_key' => 'order.placed',
+                            'reference_id' => (string) $order->id,
+                        ]
+                    );
+                }
+            }
+            if (($placedToggles['whatsapp'] ?? false) === true) {
+                $this->dispatchWhatsAppStatus($store, (string) $store->tenant_id, $cleanPhone, $placedMsg, 'order.placed', (string) $order->id);
+            }
+        }
+
         // 2. Store team alert emails (tenant managed recipient list)
         $staffAlertEnabled = (bool) ($storeEmails['enabled'] ?? false);
         $recipients = is_array($storeEmails['recipients'] ?? null) ? $storeEmails['recipients'] : [];
@@ -517,17 +550,26 @@ class StoreOrderNotifier
             );
         }
 
-        // SMS channel check (uses Tenant SMS Integration)
+        // SMS channel check (Tenant SMS Integration first, Super Admin SMS fallback when tenant SMS is off)
         if ($smsToggleOn && $customerPhone !== '') {
-            app(TenantNotificationService::class)->sendSms(
+            $hasOtp = $otpCode !== null && trim($otpCode) !== '';
+            $smsBody = $hasOtp
+                ? "{$store->name}: Order #{$order->number} ({$formattedTotal}) is now {$friendlyStatus}. Delivery OTP: {$otpCode}. Track: {$trackingUrl}"
+                : $shortMsg;
+            $smsOpts = [
+                'store_id' => (string) $store->id,
+                'event_key' => "order_status_{$toStatus}",
+                'reference_id' => (string) $order->id,
+            ];
+            if ($hasOtp) {
+                $smsOpts['is_otp'] = true;
+                $smsOpts['otp_code'] = trim((string) $otpCode);
+            }
+            app(TenantNotificationService::class)->sendTenantSmsOrFallback(
                 $tenantId,
                 $customerPhone,
-                $shortMsg,
-                [
-                    'store_id' => (string) $store->id,
-                    'event_key' => "order_status_{$toStatus}",
-                    'reference_id' => (string) $order->id,
-                ]
+                $smsBody,
+                $smsOpts
             );
         }
 

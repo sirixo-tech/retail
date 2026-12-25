@@ -238,7 +238,14 @@ class BillingController
         $gateways = is_array($platformConfig['gateways'] ?? null) ? $platformConfig['gateways'] : [];
         $activeGateways = $this->resolveActivePlatformGateways($gateways, false);
 
-        $chosenGateway = $data['gateway'] ?? ($activeGateways[0] ?? '');
+        $chosenGateway = strtolower(trim((string) ($data['gateway'] ?? ($activeGateways[0] ?? ''))));
+        if ($chosenGateway !== '' && $this->billingService->isComingSoonGateway($chosenGateway)) {
+            return ApiResponse::error(
+                SaasBillingService::COMING_SOON_ERROR_CODE,
+                SaasBillingService::COMING_SOON_MESSAGE,
+                422
+            );
+        }
         if ($chosenGateway === '' || ! in_array($chosenGateway, $activeGateways, true)) {
             return ApiResponse::error(
                 'gateway.not_configured',
@@ -266,58 +273,36 @@ class BillingController
         $totalPaise = $tax['total_paise'];
         $amountRupees = $totalPaise / 100;
 
-        $gatewayOrderId = null;
-        $clientSecret = null;
-
-        if ($chosenGateway === 'razorpay') {
-            if (empty($gwConfig['key_id']) || empty($gwConfig['key_secret'])) {
-                return ApiResponse::error('gateway.credentials_incomplete', 'Razorpay key_id and key_secret must be configured.', 422);
-            }
-            try {
-                $resp = Http::timeout(10)
-                    ->withBasicAuth((string) $gwConfig['key_id'], (string) $gwConfig['key_secret'])
-                    ->post('https://api.razorpay.com/v1/orders', [
-                        'amount' => $totalPaise,
-                        'currency' => 'INR',
-                        'receipt' => $referenceId,
-                        'notes' => ['tenant_id' => $tenantId, 'plan_code' => $plan->code, 'reference_id' => $referenceId],
-                    ]);
-                if (! $resp->successful() || ! $resp->json('id')) {
-                    return ApiResponse::error('gateway.order_failed', 'Could not create Razorpay order: '.($resp->json('error.description') ?? 'HTTP '.$resp->status()), 502);
-                }
-                $gatewayOrderId = (string) $resp->json('id');
-            } catch (\Throwable $e) {
-                return ApiResponse::error('gateway.unreachable', 'Could not reach Razorpay API: '.$e->getMessage(), 502);
-            }
-        } elseif ($chosenGateway === 'stripe') {
-            if (empty($gwConfig['secret_key'])) {
-                return ApiResponse::error('gateway.credentials_incomplete', 'Stripe secret key must be configured.', 422);
-            }
-            try {
-                $resp = Http::timeout(10)
-                    ->asForm()
-                    ->withToken((string) $gwConfig['secret_key'])
-                    ->post('https://api.stripe.com/v1/payment_intents', [
-                        'amount' => $totalPaise,
-                        'currency' => strtolower((string) ($gwConfig['currency'] ?? 'inr')),
-                        'metadata[tenant_id]' => $tenantId,
-                        'metadata[plan_code]' => $plan->code,
-                        'metadata[reference_id]' => $referenceId,
-                    ]);
-                if (! $resp->successful() || ! $resp->json('id')) {
-                    return ApiResponse::error('gateway.order_failed', 'Could not create Stripe PaymentIntent.', 502);
-                }
-                $gatewayOrderId = (string) $resp->json('id');
-                $clientSecret = (string) $resp->json('client_secret', '');
-            } catch (\Throwable $e) {
-                return ApiResponse::error('gateway.unreachable', 'Could not reach Stripe API: '.$e->getMessage(), 502);
-            }
+        $initRes = $this->billingService->initiateGatewayCheckout($chosenGateway, $gwConfig, [
+            'reference_id' => $referenceId,
+            'amount_paise' => $totalPaise,
+            'currency' => (string) ($gwConfig['currency'] ?? 'INR'),
+            'tenant_id' => $tenantId,
+            'redirect_url' => UrlResolver::consoleUrl('/billing?ref='.$referenceId, $tenantId),
+            'notes' => [
+                'tenant_id' => $tenantId,
+                'plan_code' => $plan->code,
+                'reference_id' => $referenceId,
+            ],
+        ]);
+        if (empty($initRes['ok'])) {
+            return ApiResponse::error(
+                (string) ($initRes['code'] ?? 'gateway.order_failed'),
+                (string) ($initRes['error'] ?? 'Could not initialize payment gateway checkout.'),
+                (int) ($initRes['status'] ?? 502)
+            );
         }
+
+        $gatewayOrderId = $initRes['gateway_order_id'] ?? null;
+        $clientSecret = $initRes['client_secret'] ?? null;
 
         $checkoutData = [
             'reference_id' => $referenceId,
             'gateway_order_id' => $gatewayOrderId,
             'client_secret' => $clientSecret,
+            'payment_url' => $initRes['payment_url'] ?? null,
+            'redirect_form' => $initRes['redirect_form'] ?? null,
+            'txn_token' => $initRes['txn_token'] ?? null,
             'plan_code' => $plan->code,
             'plan_name' => $plan->name,
             'cycle' => $wantedCycle,
@@ -332,8 +317,8 @@ class BillingController
             'amount_rupees' => $amountRupees,
             'gateway' => $chosenGateway,
             'mode' => $gwConfig['mode'] ?? 'test',
-            'key_id' => $gwConfig['key_id'] ?? ($gwConfig['client_id'] ?? ($gwConfig['merchant_id'] ?? ($gwConfig['publishable_key'] ?? null))),
-            'currency' => 'INR',
+            'key_id' => $initRes['key_id'] ?? ($gwConfig['key_id'] ?? ($gwConfig['client_id'] ?? ($gwConfig['merchant_id'] ?? ($gwConfig['publishable_key'] ?? null)))),
+            'currency' => strtoupper((string) ($gwConfig['currency'] ?? 'INR')) ?: 'INR',
         ];
 
         Cache::put('platform_sub_checkout_'.$referenceId, [
@@ -1544,160 +1529,7 @@ class BillingController
 
     public function saasWebhook(Request $request, string $provider): JsonResponse
     {
-        $rawBody = $request->getContent();
-        $platformConfig = PlatformConfig::all();
-        $gwConfig = is_array($platformConfig['gateways'][$provider] ?? null) ? $platformConfig['gateways'][$provider] : [];
-        $webhookSecret = trim((string) ($gwConfig['webhook_secret'] ?? ''));
-
-        if ($webhookSecret === '') {
-            return ApiResponse::error('webhook.not_configured', "Webhook secret is not configured for {$provider}.", 422);
-        }
-
-        if ($provider === 'razorpay') {
-            $sig = (string) $request->header('X-Razorpay-Signature', '');
-            $expected = hash_hmac('sha256', $rawBody, $webhookSecret);
-            if ($sig === '' || ! hash_equals($expected, $sig)) {
-                return ApiResponse::error('webhook.invalid_signature', 'Invalid Razorpay webhook signature.', 401);
-            }
-            $payload = json_decode($rawBody, true) ?: [];
-            $eventId = (string) ($request->header('X-Razorpay-Event-Id') ?: ($payload['event'] ?? 'evt').':'.data_get($payload, 'payload.payment.entity.id', md5($rawBody)));
-            $eventType = (string) ($payload['event'] ?? '');
-            $paymentEntity = data_get($payload, 'payload.payment.entity', []);
-            $referenceId = (string) data_get($paymentEntity, 'notes.reference_id', '');
-            $paymentId = (string) data_get($paymentEntity, 'id', '');
-        } elseif ($provider === 'stripe') {
-            $sigHeader = (string) $request->header('Stripe-Signature', '');
-            $parts = [];
-            foreach (explode(',', $sigHeader) as $kv) {
-                $pair = explode('=', trim($kv), 2);
-                if (count($pair) === 2) {
-                    $parts[$pair[0]] = $pair[1];
-                }
-            }
-            $ts = $parts['t'] ?? '';
-            $v1 = $parts['v1'] ?? '';
-            if ($ts === '' || ! ctype_digit($ts) || abs(time() - (int) $ts) > 300) {
-                return ApiResponse::error('webhook.expired_timestamp', 'Stripe webhook timestamp is outside tolerance.', 401);
-            }
-            $expected = hash_hmac('sha256', $ts.'.'.$rawBody, $webhookSecret);
-            if ($v1 === '' || ! hash_equals($expected, $v1)) {
-                return ApiResponse::error('webhook.invalid_signature', 'Invalid Stripe webhook signature.', 401);
-            }
-            $payload = json_decode($rawBody, true) ?: [];
-            $eventId = (string) ($payload['id'] ?? md5($rawBody));
-            $eventType = (string) ($payload['type'] ?? '');
-            $referenceId = (string) data_get($payload, 'data.object.metadata.reference_id', '');
-            $paymentId = (string) data_get($payload, 'data.object.id', '');
-        } else {
-            return ApiResponse::error('webhook.unsupported_provider', "SaaS billing webhook not supported for {$provider}.", 422);
-        }
-
-        // Strict idempotency check
-        if (DB::table('billing_webhook_events')->where('provider', $provider)->where('event_id', $eventId)->exists()) {
-            return ApiResponse::ok(['received' => true, 'duplicate' => true]);
-        }
-
-        $status = 'ignored';
-        if (in_array($eventType, ['payment.captured', 'order.paid', 'payment_intent.succeeded'], true) && $referenceId !== '') {
-            // SEC-09 + FLOW-11: Share lock with confirmCheckout() to prevent double-invoicing race
-            $lock = Cache::lock('billing_checkout_confirm_'.$referenceId, 15);
-            $acquired = $lock->get();
-            if ($acquired) {
-                try {
-                    $pending = Cache::get('platform_sub_checkout_'.$referenceId);
-                    if (is_array($pending) && ! empty($pending['tenant_id'])) {
-                        $webhookAmount = $provider === 'stripe'
-                            ? (int) data_get($payload, 'data.object.amount_received', data_get($payload, 'data.object.amount', 0))
-                            : (int) data_get($payload, 'payload.payment.entity.amount', 0);
-                        $expectedAmount = (int) ($pending['amount_paise'] ?? 0);
-                        $amountOk = $webhookAmount <= 0
-                            ? ($expectedAmount <= 0)
-                            : ($webhookAmount >= $expectedAmount);
-
-                        $resolvedPaymentRef = $paymentId ?: $referenceId;
-                        if ($amountOk && ! $this->billingService->isGatewayPaymentAlreadyRedeemed($provider, $resolvedPaymentRef)) {
-                            $now = now();
-                            $periodEnd = ($pending['cycle'] ?? 'monthly') === 'annual' ? $now->copy()->addYear() : $now->copy()->addMonth();
-                            $targetTenantId = (string) $pending['tenant_id'];
-
-                            DB::transaction(function () use ($targetTenantId, $pending, $provider, $resolvedPaymentRef, $now, $periodEnd): void {
-                                if ($this->billingService->isGatewayPaymentAlreadyRedeemed($provider, $resolvedPaymentRef)) {
-                                    return;
-                                }
-                                $existing = DB::table('subscriptions')->where('tenant_id', $targetTenantId)->lockForUpdate()->first();
-                                $subId = $existing ? (string) $existing->id : (string) Str::uuid7();
-                                $subFields = [
-                                    'plan_id' => $pending['plan_id'],
-                                    'plan_price_id' => $pending['plan_price_id'],
-                                    'status' => 'active',
-                                    'cancel_at_period_end' => false,
-                                    'cancelled_at' => null,
-                                    'trial_ends_at' => null,
-                                    'dunning_attempts' => 0,
-                                    'current_period_start' => $now,
-                                    'current_period_end' => $periodEnd,
-                                    'updated_at' => $now,
-                                ];
-                                if (Schema::hasColumn('subscriptions', 'grace_ends_at')) {
-                                    $subFields['grace_ends_at'] = null;
-                                }
-                                if ($existing) {
-                                    DB::table('subscriptions')->where('id', $existing->id)->update($subFields);
-                                } else {
-                                    DB::table('subscriptions')->insert(array_merge([
-                                        'id' => $subId,
-                                        'tenant_id' => $targetTenantId,
-                                        'created_at' => $now,
-                                    ], $subFields));
-                                }
-
-                                DB::table('tenants')
-                                    ->where('id', $targetTenantId)
-                                    ->whereIn('status', ['suspended', 'past_due', 'inactive'])
-                                    ->update([
-                                        'status' => 'active',
-                                        'updated_at' => $now,
-                                    ]);
-
-                                $this->billingService->createInvoice(
-                                    $targetTenantId,
-                                    $subId,
-                                    (int) ($pending['raw_subtotal_paise'] ?? $pending['subtotal_paise'] ?? $pending['amount_paise']),
-                                    $now,
-                                    $periodEnd,
-                                    'paid',
-                                    [
-                                        'credit_applied_paise' => (int) ($pending['proration_credit_paise'] ?? 0),
-                                        'payment_gateway' => $provider,
-                                        'payment_reference' => $resolvedPaymentRef,
-                                        'paid_at' => $now,
-                                    ]
-                                );
-                            });
-
-                            Cache::forget('platform_sub_checkout_'.$referenceId);
-                            $status = 'processed';
-                        }
-                    }
-                } finally {
-                    $lock->release();
-                }
-            }
-        }
-
-        DB::table('billing_webhook_events')->insert([
-            'id' => (string) Str::uuid7(),
-            'provider' => $provider,
-            'event_id' => $eventId,
-            'event_type' => $eventType,
-            'status' => $status,
-            'payload' => json_encode($payload),
-            'processed_at' => now(),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        return ApiResponse::ok(['received' => true, 'status' => $status]);
+        return $this->billingService->handleSaasWebhook($request, $provider);
     }
 
     public function platformLogs(Request $request): JsonResponse
@@ -1868,11 +1700,22 @@ class BillingController
             ]);
         }
 
+        // Non-destructive backwards compatibility: reflect legacy sms_providers.firebase toggle until auth.firebase_phone_auth_enabled is explicitly saved
+        $storedAuth = is_array($stored['auth'] ?? null) ? $stored['auth'] : [];
+        if (! array_key_exists('firebase_phone_auth_enabled', $storedAuth)) {
+            $legacyFb = is_array($stored['sms_providers']['firebase'] ?? null) ? $stored['sms_providers']['firebase'] : [];
+            $merged['auth']['firebase_phone_auth_enabled'] = ! empty($legacyFb['enabled']) && ! empty($legacyFb['active']);
+        } else {
+            $merged['auth']['firebase_phone_auth_enabled'] = (bool) $storedAuth['firebase_phone_auth_enabled'];
+        }
+
         $masked = PlatformConfig::maskSecrets($merged);
+        $firebaseStatus = $this->firebasePhoneAuthStatus($merged);
 
         return ApiResponse::ok(array_merge($masked, [
             'legal' => $legal,
             'pages' => $pages,
+            'firebase_phone_auth_status' => $firebaseStatus,
             'config' => $masked,
         ]));
     }
@@ -1900,6 +1743,12 @@ class BillingController
             $merged['landing_cms'] = $incoming['landing_cms'];
         }
         $merged = $this->keepStoredSecrets(is_array($existing) ? $existing : [], $incoming, $merged);
+        $merged['auth'] = is_array($merged['auth'] ?? null) ? $merged['auth'] : [];
+        $merged['auth']['firebase_phone_auth_enabled'] = ! empty($merged['auth']['firebase_phone_auth_enabled']);
+        // Decouple Firebase out of transactional sms_providers active slot without destroying legacy fields
+        if (isset($merged['sms_providers']['firebase']) && is_array($merged['sms_providers']['firebase'])) {
+            $merged['sms_providers']['firebase']['active'] = false;
+        }
         if (
             isset($incoming['whatsapp'])
             && is_array($incoming['whatsapp'])
@@ -1957,11 +1806,39 @@ class BillingController
 
         AuditLog::write(null, $request->user()?->id, 'platform.settings_updated', implode(',', array_keys($incoming)));
         $masked = PlatformConfig::maskSecrets($merged);
+        $firebaseStatus = $this->firebasePhoneAuthStatus($merged);
 
         return ApiResponse::ok(array_merge($masked, [
+            'firebase_phone_auth_status' => $firebaseStatus,
             'config' => $masked,
             'saved' => true,
         ]));
+    }
+
+    /**
+     * Live Firebase Phone Auth status derived from the single-source-of-truth `platform_push_settings`
+     * table (shared with Push Notifications / FCM) and `auth.firebase_phone_auth_enabled`.
+     *
+     * @param  array<string, mixed>  $merged
+     * @return array<string, mixed>
+     */
+    private function firebasePhoneAuthStatus(array $merged): array
+    {
+        $gateway = app(SmsGateway::class);
+        $web = $gateway->firebaseWebConfig();
+        $enabled = ! empty($merged['auth']['firebase_phone_auth_enabled']);
+
+        return [
+            'enabled' => $enabled,
+            'ready' => $enabled && $web['configured'],
+            'web_config_configured' => $web['configured'],
+            'source' => $web['source'],
+            'project_id' => $web['project_id'],
+            'auth_domain' => $web['auth_domain'],
+            'has_api_key' => $web['api_key'] !== '',
+            'has_app_id' => $web['app_id'] !== '',
+            'has_messaging_sender_id' => $web['messaging_sender_id'] !== '',
+        ];
     }
 
     public function publicLandingCms(): JsonResponse
@@ -2167,42 +2044,25 @@ class BillingController
         $gateway = app(SmsGateway::class);
         $active = $gateway->active();
 
-        if ($active && $active['key'] === 'firebase') {
-            $firebase = $gateway->publicFirebase();
-            if (empty($firebase['active']) || empty($firebase['api_key'])) {
-                return ApiResponse::error('sms.not_configured', 'Firebase credentials are incomplete. Please provide API Key, Project ID, and App ID.', 422);
-            }
-            // Validate Firebase Web API Key with Google Identity Toolkit API probe
-            try {
-                $authDomain = trim((string) ($firebase['auth_domain'] ?? ''));
-                $continueUri = $authDomain !== ''
-                    ? 'https://'.UrlResolver::normalizeHost($authDomain)
-                    : UrlResolver::primaryOrigin();
-                $probe = Http::timeout(8)->post(
-                    'https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key='.urlencode((string) $firebase['api_key']),
-                    ['continueUri' => $continueUri]
-                );
-                $err = $probe->json('error.message');
-                if ($err && str_contains($err, 'API_KEY_INVALID')) {
-                    return ApiResponse::error('sms.failed', 'Invalid Firebase Web API Key. Please verify the Web API Key in Firebase Project Settings.', 422);
-                }
-            } catch (\Throwable $e) {
-                // Ignore transient network errors on probe
-            }
-
-            return ApiResponse::ok([
-                'status' => 'firebase',
-                'detail' => 'Firebase Web API Key & credentials verified! Live SMS OTPs are dispatched with invisible reCAPTCHA directly on sign-in and checkout pages.',
-                'firebase' => $firebase,
-            ]);
+        if (! $active) {
+            return ApiResponse::error(
+                'sms.not_configured',
+                'No active transactional SMS gateway is configured. Enable and set a default carrier (MSG91, Fast2SMS, Twilio, Amazon SNS, or Local Sandbox) and save settings first.',
+                422
+            );
         }
 
-        $result = $gateway->send($data['phone'], 'SelfX SMS test. Your gateway is connected.');
+        $result = $gateway->send($data['phone'], 'Your verification OTP is: 123456. Valid for 10 minutes.');
+        if ($result['status'] === 'not_configured') {
+            return ApiResponse::error('sms.not_configured', $result['detail'], 422);
+        }
         if (! in_array($result['status'], ['sent', 'logged'], true)) {
             return ApiResponse::error('sms.failed', $result['detail'], 422);
         }
 
-        return ApiResponse::ok($result);
+        return ApiResponse::ok(array_merge($result, [
+            'provider' => $active['key'],
+        ]));
     }
 
     public function testWhatsapp(Request $request): JsonResponse
@@ -2494,10 +2354,12 @@ class BillingController
             'sms_providers' => [
                 'log' => ['enabled' => false, 'active' => false],
                 'twilio' => ['enabled' => false, 'active' => false, 'account_sid' => '', 'auth_token' => '', 'from' => ''],
-                'firebase' => ['enabled' => false, 'active' => false, 'api_key' => '', 'auth_domain' => '', 'project_id' => '', 'app_id' => '', 'messaging_sender_id' => ''],
                 'msg91' => ['enabled' => false, 'active' => false, 'auth_key' => '', 'sender_id' => '', 'template_id' => '', 'dlt_entity_id' => '', 'route' => '4'],
-                'fast2sms' => ['enabled' => false, 'active' => false, 'api_key' => '', 'sender_id' => '', 'template_id' => '', 'route' => 'q'],
-                'sns' => ['enabled' => false, 'active' => false, 'access_key' => '', 'secret' => '', 'region' => 'ap-south-1', 'sender_id' => ''],
+                'fast2sms' => ['enabled' => false, 'active' => false, 'api_key' => '', 'sender_id' => '', 'template_id' => '', 'dlt_entity_id' => '', 'route' => 'q'],
+                'sns' => ['enabled' => false, 'active' => false, 'access_key' => '', 'secret' => '', 'region' => 'ap-south-1', 'sender_id' => '', 'dlt_entity_id' => '', 'template_id' => ''],
+            ],
+            'auth' => [
+                'firebase_phone_auth_enabled' => false,
             ],
             'auth_methods' => [
                 'email_password' => true,

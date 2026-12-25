@@ -90,6 +90,18 @@ type GatewayConfig = {
   [key: string]: any;
 };
 
+type FirebasePhoneAuthStatus = {
+  enabled: boolean;
+  ready: boolean;
+  web_config_configured: boolean;
+  source: string;
+  project_id: string;
+  auth_domain: string;
+  has_api_key: boolean;
+  has_app_id: boolean;
+  has_messaging_sender_id: boolean;
+};
+
 type PlatformSettingsData = {
   branding: {
     logo_url: string;
@@ -181,6 +193,7 @@ type PlatformSettingsData = {
     webhook_url?: string;
   };
   sms_providers: Record<string, Record<string, string | boolean>>;
+  auth: { firebase_phone_auth_enabled: boolean };
   auth_methods: { email_password: boolean; phone_otp: boolean };
   signup: {
     require_email_verification: boolean;
@@ -1054,11 +1067,11 @@ const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsData = {
   sms_providers: {
     log: { enabled: false, active: false },
     twilio: { enabled: false, active: false, account_sid: "", auth_token: "", from: "" },
-    firebase: { enabled: false, active: false, api_key: "", auth_domain: "", project_id: "", app_id: "", messaging_sender_id: "" },
     msg91: { enabled: false, active: false, auth_key: "", sender_id: "", template_id: "", dlt_entity_id: "", route: "4" },
-    fast2sms: { enabled: false, active: false, api_key: "", sender_id: "", template_id: "", route: "q" },
-    sns: { enabled: false, active: false, access_key: "", secret: "", region: "ap-south-1", sender_id: "" },
+    fast2sms: { enabled: false, active: false, api_key: "", sender_id: "", template_id: "", dlt_entity_id: "", route: "q" },
+    sns: { enabled: false, active: false, access_key: "", secret: "", region: "ap-south-1", sender_id: "", dlt_entity_id: "", template_id: "" },
   },
+  auth: { firebase_phone_auth_enabled: false },
   auth_methods: { email_password: true, phone_otp: true },
   signup: {
     require_email_verification: false,
@@ -1179,6 +1192,7 @@ function normalizePlatformSettings(raw?: Partial<PlatformSettingsData> | null): 
     mail: { ...DEFAULT_PLATFORM_SETTINGS.mail, ...(raw?.mail ?? {}) },
     sms: { ...DEFAULT_PLATFORM_SETTINGS.sms, ...(raw?.sms ?? {}) },
     sms_providers: { ...DEFAULT_PLATFORM_SETTINGS.sms_providers, ...(raw?.sms_providers ?? {}) },
+    auth: { ...DEFAULT_PLATFORM_SETTINGS.auth, ...(raw?.auth ?? {}) },
     auth_methods: { ...DEFAULT_PLATFORM_SETTINGS.auth_methods, ...(raw?.auth_methods ?? {}) },
     signup: { ...DEFAULT_PLATFORM_SETTINGS.signup, ...(raw?.signup ?? {}) },
     maps: { ...DEFAULT_PLATFORM_SETTINGS.maps, ...(raw?.maps ?? {}) },
@@ -1282,6 +1296,22 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
   const [generalTab, setGeneralTab] = useState<
     "general" | "date_time" | "languages" | "maintenance" | "theme" | "security" | "storage"
   >("general");
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tabParam = new URLSearchParams(window.location.search).get("tab");
+    if (
+      tabParam === "general" ||
+      tabParam === "date_time" ||
+      tabParam === "languages" ||
+      tabParam === "maintenance" ||
+      tabParam === "theme" ||
+      tabParam === "security" ||
+      tabParam === "storage"
+    ) {
+      setGeneralTab(tabParam);
+    }
+  }, []);
 
   // Profile Password Reset state
   const [currentPassword, setCurrentPassword] = useState("");
@@ -1388,14 +1418,21 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
 
   const [settingsLoadError, setSettingsLoadError] = useState<string | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(true);
+  const [firebaseAuthStatus, setFirebaseAuthStatus] = useState<FirebasePhoneAuthStatus | null>(null);
 
   const loadPlatformSettings = useCallback(async () => {
     setSettingsLoading(true);
     setSettingsLoadError(null);
     try {
-      const res = await api<{ data: Partial<PlatformSettingsData> & { config?: Partial<PlatformSettingsData> } }>("/api/v1/platform/settings");
+      const res = await api<{
+        data: Partial<PlatformSettingsData> & {
+          config?: Partial<PlatformSettingsData>;
+          firebase_phone_auth_status?: FirebasePhoneAuthStatus;
+        };
+      }>("/api/v1/platform/settings");
       const payload = res.data?.general ? res.data : (res.data?.config ?? res.data);
       setSettings(normalizePlatformSettings(payload));
+      setFirebaseAuthStatus(res.data?.firebase_phone_auth_status ?? null);
     } catch (err: unknown) {
       const msg = extractApiError(
         err,
@@ -1511,13 +1548,21 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
     setSaving(true);
     try {
       await warmCsrf();
-      const res = await api<{ data: Partial<PlatformSettingsData> & { config?: Partial<PlatformSettingsData> } }>("/api/v1/platform/settings", {
+      const res = await api<{
+        data: Partial<PlatformSettingsData> & {
+          config?: Partial<PlatformSettingsData>;
+          firebase_phone_auth_status?: FirebasePhoneAuthStatus;
+        };
+      }>("/api/v1/platform/settings", {
         method: "PUT",
         body: JSON.stringify({ settings: updated, config: updated }),
       });
       const payload = res.data?.general ? res.data : (res.data?.config ?? updated);
       const normalized = normalizePlatformSettings(payload);
       setSettings(normalized);
+      if (res.data?.firebase_phone_auth_status) {
+        setFirebaseAuthStatus(res.data.firebase_phone_auth_status);
+      }
 
       if (normalized.branding?.logo_url) {
         window.localStorage.setItem("selfx.logo", normalized.branding.logo_url);
@@ -2618,6 +2663,76 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                       />
                     </div>
                   </div>
+
+                  {/* Firebase Phone Auth (Customer OTP) — Unified with Push Notifications (FCM) */}
+                  <div className="rounded-xl border border-line bg-surface p-5 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-accent-soft text-accent">
+                          <Smartphone className="h-5 w-5" />
+                        </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="text-sm font-semibold text-ink">Firebase Phone Auth (Customer OTP)</h2>
+                            {firebaseAuthStatus?.web_config_configured ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Firebase Web Config Ready
+                                {firebaseAuthStatus.project_id ? ` · ${firebaseAuthStatus.project_id}` : ""}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                <AlertTriangle className="h-3 w-3" />
+                                Web Config Not Configured
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-muted">
+                            Decoupled from Super Admin SMS Gateways so platform DLT SMS (MSG91 / Fast2SMS / Twilio / SNS) always stays independent and operational.
+                          </p>
+                        </div>
+                      </div>
+
+                      <Link
+                        href="/push-notifications"
+                        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-xs font-semibold text-ink transition hover:bg-surface-muted"
+                      >
+                        <span>Configure in Push Notifications</span>
+                        <ExternalLink className="h-3.5 w-3.5 text-muted" />
+                      </Link>
+                    </div>
+
+                    <SettingsToggleRow
+                      title="Enable Firebase Phone Auth"
+                      description="Allow web storefronts to verify customer phone numbers via Firebase Authentication. Shares Firebase Web Config with Push Notifications (FCM); mobile apps & POS automatically fall back to DLT SMS."
+                      checked={Boolean(settings.auth.firebase_phone_auth_enabled)}
+                      onChange={(checked) =>
+                        setSettings({
+                          ...settings,
+                          auth: { ...settings.auth, firebase_phone_auth_enabled: checked },
+                        })
+                      }
+                    />
+
+                    {settings.auth.firebase_phone_auth_enabled && !firebaseAuthStatus?.web_config_configured ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                          <span>
+                            Firebase Web Config (Web API Key, Auth Domain, Project ID, and App ID) is missing in Push Notifications. Storefront OTPs will stay on DLT SMS until those fields are saved.
+                          </span>
+                        </div>
+                        <Link
+                          href="/push-notifications"
+                          className="inline-flex shrink-0 items-center gap-1 font-semibold text-amber-900 underline underline-offset-2 hover:opacity-80"
+                        >
+                          <span>Open /superadmin/push-notifications</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      </div>
+                    ) : null}
+                  </div>
+
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div className="rounded-xl border border-slate-200 bg-white p-4">
                       <div className="flex items-center justify-between">

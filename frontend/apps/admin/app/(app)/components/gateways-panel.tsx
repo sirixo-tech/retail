@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Copy,
   CreditCard,
   ExternalLink,
@@ -40,6 +41,7 @@ interface GatewayMeta {
   fields: GatewayFieldSpec[];
   steps: string[];
   docUrl: string;
+  comingSoon?: boolean;
 }
 
 const GATEWAYS: GatewayMeta[] = [
@@ -129,6 +131,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/payu.svg",
     desc: "Enterprise payment suite with 100+ payment options, EMI, and international card processing.",
     currencies: ["INR"],
+    comingSoon: true,
     fields: [
       { key: "merchant_key", label: "Merchant Key", placeholder: "PAYU_SELFX_KEY" },
       { key: "merchant_salt", label: "Merchant Salt", placeholder: "payu_salt_live_...", secret: true },
@@ -147,6 +150,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/paypal.svg",
     desc: "Global cross-border digital payments with PayPal wallet balances and international credit cards.",
     currencies: ["USD", "EUR", "GBP", "AUD", "CAD", "SGD"],
+    comingSoon: true,
     fields: [
       { key: "client_id", label: "Client ID", placeholder: "AY_SELFX_PAYPAL_CLIENT" },
       { key: "client_secret", label: "Client Secret", placeholder: "PayPal Secret...", secret: true },
@@ -165,6 +169,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/paystack.svg",
     desc: "Modern payments across Africa (Nigeria, Ghana, Kenya, South Africa) with local cards and mobile money.",
     currencies: ["NGN", "GHS", "KES", "ZAR", "USD"],
+    comingSoon: true,
     fields: [
       { key: "public_key", label: "Public Key", placeholder: "pk_live_paystack_selfx" },
       { key: "secret_key", label: "Secret Key", placeholder: "sk_live_paystack_selfx...", secret: true },
@@ -183,6 +188,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/flutterwave.svg",
     desc: "Pan-African and global multi-currency checkout, mobile money, and cross-border bank settlements.",
     currencies: ["USD", "NGN", "KES", "GHS", "ZAR", "EUR", "GBP"],
+    comingSoon: true,
     fields: [
       { key: "public_key", label: "Public Key", placeholder: "FLWPUBK-selfx-live" },
       { key: "secret_key", label: "Secret Key", placeholder: "FLWSECK-selfx-live...", secret: true },
@@ -202,6 +208,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/mollie.svg",
     desc: "European localized payment processing: iDEAL, Bancontact, SEPA Direct Debit, and cards.",
     currencies: ["EUR", "GBP", "USD"],
+    comingSoon: true,
     fields: [
       { key: "api_key", label: "Live / Test API Key", placeholder: "live_mollie_selfx_platform...", secret: true },
     ],
@@ -219,6 +226,7 @@ const GATEWAYS: GatewayMeta[] = [
     logo: "/superadmin/logos/dodopayments.svg",
     desc: "Modern merchant-of-record payments built for digital platforms and automated subscription billing.",
     currencies: ["USD", "EUR", "GBP", "INR"],
+    comingSoon: true,
     fields: [
       { key: "api_key", label: "API Key", placeholder: "dodo_live_selfx_key...", secret: true },
       { key: "webhook_secret", label: "Webhook Secret", placeholder: "whsec_dodo_platform...", secret: true },
@@ -289,11 +297,18 @@ export function GatewaysPanel({
   }, [modalGwId]);
 
   const gatewaysMap: Record<string, any> = settings?.gateways ?? {};
-  const enabledCount = GATEWAYS.filter((g) => Boolean(gatewaysMap[g.id]?.enabled)).length;
-  const readyCount = GATEWAYS.filter((g) => Boolean(gatewaysMap[g.id]?.enabled) && isGatewayReady(g, gatewaysMap[g.id])).length;
-  const liveCount = GATEWAYS.filter((g) => Boolean(gatewaysMap[g.id]?.enabled) && gatewaysMap[g.id]?.mode === "live").length;
+  const supportedGateways = GATEWAYS.filter((g) => !g.comingSoon);
+  const enabledCount = supportedGateways.filter((g) => Boolean(gatewaysMap[g.id]?.enabled)).length;
+  const readyCount = supportedGateways.filter(
+    (g) => Boolean(gatewaysMap[g.id]?.enabled) && isGatewayReady(g, gatewaysMap[g.id]),
+  ).length;
+  const liveCount = supportedGateways.filter(
+    (g) => Boolean(gatewaysMap[g.id]?.enabled) && gatewaysMap[g.id]?.mode === "live",
+  ).length;
 
   function patchGateway(gwId: string, patch: Record<string, any>) {
+    const meta = GATEWAYS.find((g) => g.id === gwId);
+    if (meta?.comingSoon) return;
     const prevCfg = gatewaysMap[gwId] ?? { enabled: false, mode: "test" };
     setSettings({
       ...settings,
@@ -311,7 +326,7 @@ export function GatewaysPanel({
     setTimeout(() => setCopiedKey(null), 1800);
   }
 
-  const activeModalGw = GATEWAYS.find((g) => g.id === modalGwId) ?? null;
+  const activeModalGw = GATEWAYS.find((g) => g.id === modalGwId && !g.comingSoon) ?? null;
   const activeModalCfg = activeModalGw ? (gatewaysMap[activeModalGw.id] ?? { enabled: false, mode: "test" }) : null;
   const activeWebhookUrl = activeModalGw
     ? `${resolveBrandOrigin(brand) || "https://retail.sirixo.com"}/api/v1/public/webhooks/billing/${activeModalGw.id}`
@@ -324,11 +339,11 @@ export function GatewaysPanel({
         icon={CreditCard}
         iconClass="bg-emerald-600 text-white"
         title="Payment methods"
-        subtitle="Choose which payment gateways your platform and tenants can use to collect payments."
+        subtitle="Choose which payment gateways your platform uses for SaaS subscription billing and payment links."
         pills={
           <HeaderKpiChips
             chips={[
-              { label: `of ${GATEWAYS.length} on`, value: enabledCount, icon: <Power size={12} /> },
+              { label: `of ${supportedGateways.length} on`, value: enabledCount, icon: <Power size={12} /> },
               { label: "ready", value: readyCount, tone: "ok", icon: <CheckCircle2 size={12} /> },
               { label: "live", value: liveCount, tone: "ok", icon: <Radio size={12} /> },
             ]}
@@ -339,43 +354,58 @@ export function GatewaysPanel({
       {/* 3-Column Provider Card Grid matching Image 4 */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {GATEWAYS.map((gw) => {
+          const isComingSoon = Boolean(gw.comingSoon);
           const cfg = gatewaysMap[gw.id] ?? { enabled: false, mode: "test" };
-          const enabled = Boolean(cfg.enabled);
-          const ready = isGatewayReady(gw, cfg);
+          const enabled = !isComingSoon && Boolean(cfg.enabled);
+          const ready = !isComingSoon && isGatewayReady(gw, cfg);
           const isLive = enabled && cfg.mode === "live";
           const needsSetup = enabled && !ready;
 
-          const cardBorder = !enabled
-            ? "border border-dashed border-line bg-surface"
-            : needsSetup
-              ? "border-2 border-amber-300/90 bg-surface dark:border-amber-700/80"
-              : "border-2 border-emerald-300/90 bg-surface dark:border-emerald-700/80";
+          const cardBorder = isComingSoon
+            ? "border border-dashed border-line bg-surface-muted/40 opacity-80"
+            : !enabled
+              ? "border border-dashed border-line bg-surface"
+              : needsSetup
+                ? "border-2 border-amber-300/90 bg-surface dark:border-amber-700/80"
+                : "border-2 border-emerald-300/90 bg-surface dark:border-emerald-700/80";
 
           return (
             <article
               key={gw.id}
+              data-coming-soon={isComingSoon ? "true" : undefined}
               className={`flex flex-col justify-between rounded-2xl p-4 shadow-2xs transition ${cardBorder}`}
             >
               <div>
-                {/* Top row: Brand tile + Title + Live pill + Master toggle */}
+                {/* Top row: Brand tile + Title + Status pill + Master toggle */}
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0">
-                    <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-line bg-white p-1.5 shadow-2xs">
+                    <div
+                      className={`flex size-11 shrink-0 items-center justify-center rounded-xl border border-line bg-white p-1.5 shadow-2xs ${
+                        isComingSoon ? "grayscale opacity-75" : ""
+                      }`}
+                    >
                       <img src={gw.logo} alt={gw.name} className="max-h-7 max-w-full object-contain" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="truncate text-[14.5px] font-semibold text-ink">{gw.name}</h3>
-                        {enabled && (
-                          <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
-                              isLive
-                                ? "bg-emerald-600 text-white"
-                                : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                            }`}
-                          >
-                            {isLive ? "LIVE" : "TEST"}
+                        {isComingSoon ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-line bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                            <Clock size={10} />
+                            Coming Soon
                           </span>
+                        ) : (
+                          enabled && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                                isLive
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                              }`}
+                            >
+                              {isLive ? "LIVE" : "TEST"}
+                            </span>
+                          )
                         )}
                       </div>
                       <p className="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-muted">
@@ -387,11 +417,21 @@ export function GatewaysPanel({
                   <button
                     type="button"
                     role="switch"
+                    disabled={isComingSoon}
+                    aria-disabled={isComingSoon}
                     aria-checked={enabled}
-                    aria-label={`Toggle ${gw.name}`}
-                    onClick={() => patchGateway(gw.id, { enabled: !enabled })}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                      enabled ? "bg-emerald-600" : "bg-slate-200 dark:bg-slate-700"
+                    aria-label={isComingSoon ? `${gw.name} coming soon` : `Toggle ${gw.name}`}
+                    onClick={() => {
+                      if (!isComingSoon) {
+                        patchGateway(gw.id, { enabled: !enabled });
+                      }
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                      isComingSoon
+                        ? "cursor-not-allowed bg-surface-muted opacity-50"
+                        : enabled
+                          ? "cursor-pointer bg-emerald-600"
+                          : "cursor-pointer bg-slate-200 dark:bg-slate-700"
                     }`}
                   >
                     <span
@@ -414,7 +454,15 @@ export function GatewaysPanel({
               {/* Footer: Status indicator + Set up button */}
               <div className="mt-4 flex items-center justify-between gap-2 border-t border-line/70 pt-3">
                 <div className="min-w-0">
-                  {!enabled ? (
+                  {isComingSoon ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-muted">
+                        <Clock size={10.5} />
+                        Coming Soon
+                      </span>
+                      <p className="mt-0.5 truncate text-[11px] text-faint">Not yet available for live checkout.</p>
+                    </>
+                  ) : !enabled ? (
                     <>
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-muted">
                         <span className="size-1.5 rounded-full bg-slate-400" />
@@ -441,21 +489,33 @@ export function GatewaysPanel({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGuideOpen(false);
-                    setModalGwId(gw.id);
-                  }}
-                  className={`inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition ${
-                    needsSetup
-                      ? "bg-accent text-accent-ink shadow-2xs hover:opacity-95"
-                      : "border border-line bg-surface text-ink hover:bg-surface-muted"
-                  }`}
-                >
-                  <Settings size={13.5} />
-                  <span>Set up</span>
-                </button>
+                {isComingSoon ? (
+                  <button
+                    type="button"
+                    disabled
+                    aria-disabled="true"
+                    className="inline-flex h-8.5 shrink-0 cursor-not-allowed items-center gap-1.5 rounded-xl border border-line bg-surface-muted px-3 text-[12.5px] font-semibold text-muted opacity-70"
+                  >
+                    <Clock size={13.5} />
+                    <span>Coming Soon</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGuideOpen(false);
+                      setModalGwId(gw.id);
+                    }}
+                    className={`inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-3 text-[12.5px] font-semibold transition ${
+                      needsSetup
+                        ? "bg-accent text-accent-ink shadow-2xs hover:opacity-95"
+                        : "border border-line bg-surface text-ink hover:bg-surface-muted"
+                    }`}
+                  >
+                    <Settings size={13.5} />
+                    <span>Set up</span>
+                  </button>
+                )}
               </div>
             </article>
           );
@@ -502,7 +562,7 @@ export function GatewaysPanel({
                   <div>
                     <p className="text-[13px] font-semibold text-ink">Turn on</p>
                     <p className="text-[11.5px] text-muted">
-                      Allow SaaS billing and tenant checkouts to use this gateway.
+                      Allow SaaS subscription billing and platform payment links to use this gateway.
                     </p>
                   </div>
                   <button

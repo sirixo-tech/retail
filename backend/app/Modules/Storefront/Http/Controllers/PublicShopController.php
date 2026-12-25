@@ -5,6 +5,7 @@ namespace App\Modules\Storefront\Http\Controllers;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
+use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
@@ -1099,22 +1100,36 @@ class PublicShopController
         }
         RateLimiter::hit($rateKey, 600);
 
+        $tenantNotifier = app(TenantNotificationService::class);
+        $hasTenantSms = $tenantNotifier->hasEnabledSms((string) $store->tenant_id, (string) $store->id);
+
         $gateway = app(SmsGateway::class);
-        $activeSms = $gateway->active();
-        if (! $activeSms && ! app()->environment('local', 'testing')) {
+        $firebase = $gateway->publicFirebase();
+        $hasPlatformArbitrary = $gateway->canSendArbitrary();
+
+        // Keep Firebase Phone Auth intact when Tenant has not enabled their own SMS gateway
+        if (! $hasTenantSms && ! empty($firebase['active'])) {
+            return ApiResponse::ok([
+                'status' => 'firebase',
+                'firebase' => $firebase,
+                'sms_gateway_active' => true,
+                'sms_source' => 'firebase',
+            ]);
+        }
+
+        $hasAnyGateway = $hasTenantSms || $hasPlatformArbitrary;
+        if (! $hasAnyGateway && ! app()->environment('local', 'testing')) {
             return ApiResponse::error(
                 'sms.not_configured',
-                'SMS OTP sign-in is unavailable until Super Admin integrates an active SMS gateway. Please continue with Guest Checkout.',
+                'SMS OTP sign-in is unavailable until this store or platform configures an active SMS gateway. Please continue with Guest Checkout.',
                 422
             );
         }
-        $firebase = $gateway->publicFirebase();
-        if (! empty($firebase['active'])) {
-            return ApiResponse::ok(['status' => 'firebase', 'firebase' => $firebase, 'sms_gateway_active' => true]);
-        }
+
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $otpId = (string) Str::uuid7();
         DB::table('customer_otps')->insert([
-            'id' => (string) Str::uuid7(),
+            'id' => $otpId,
             'store_id' => $store->id,
             'phone' => $phone,
             'code_hash' => hash_hmac('sha256', $code, (string) config('app.key')),
@@ -1122,18 +1137,40 @@ class PublicShopController
             'expires_at' => now()->addMinutes(10),
             'created_at' => now(),
         ]);
-        $sent = $gateway->record(
-            $store->tenant_id,
-            'customer.otp',
-            'SMS is not configured. The code was not sent.',
+
+        $dispatch = $tenantNotifier->sendTenantSmsOrFallback(
+            (string) $store->tenant_id,
             $phone,
-            'Your SelfX code is '.$code.'. It expires in 10 minutes.',
+            'Your '.$store->name.' verification code is '.$code.'. It expires in 10 minutes.',
+            [
+                'store_id' => (string) $store->id,
+                'event_key' => 'customer.otp',
+                'reference_id' => $otpId,
+                'is_otp' => true,
+                'otp_code' => $code,
+            ]
         );
+
+        // NEVER silently return 200 {sent: true} when a configured SMS carrier failed
+        if ($hasAnyGateway && ! ($dispatch['sent'] ?? false)) {
+            DB::table('customer_otps')->where('id', $otpId)->delete();
+            $errorCode = (string) ($dispatch['error'] ?: 'sms.failed');
+            $httpStatus = $errorCode === 'sms.quota_exceeded' ? 429 : 502;
+
+            return ApiResponse::error(
+                $errorCode,
+                (string) ($dispatch['detail'] ?: 'Failed to deliver verification OTP via SMS.'),
+                $httpStatus
+            );
+        }
+
         $payload = [
-            'status' => $sent,
-            'sms_gateway_active' => $activeSms !== null,
+            'sent' => (bool) ($dispatch['sent'] ?? false),
+            'status' => (string) ($dispatch['status'] ?? 'not_configured'),
+            'sms_gateway_active' => $hasAnyGateway,
+            'sms_source' => (string) ($dispatch['source'] ?? 'none'),
         ];
-        if (app()->environment('local', 'testing') || ! $activeSms) {
+        if (app()->environment('local', 'testing')) {
             $payload['code'] = $code;
             $payload['dev_otp'] = $code;
         }

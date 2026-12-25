@@ -8425,6 +8425,12 @@
                                             "null"
                                         ],
                                         "maxLength": 80
+                                    },
+                                    "supports_firebase_auth": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
                                     }
                                 },
                                 "additionalProperties": true,

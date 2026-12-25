@@ -18,6 +18,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class IntegrationController
@@ -519,7 +520,22 @@ class IntegrationController
         }
 
         // Default: Pull products / stock from WooCommerce or Shopify
-        $rows = $provider === 'woocommerce' ? $this->wooProducts($record) : $this->shopifyProducts($record);
+        $errors = [];
+        try {
+            $rows = $provider === 'woocommerce' ? $this->wooProducts($record) : $this->shopifyProducts($record);
+        } catch (\Throwable $e) {
+            Log::warning('Integration product pull failed', [
+                'provider' => $provider,
+                'store_id' => $store->id,
+                'error' => $e->getMessage(),
+            ]);
+            $rows = [];
+            $errors[] = [
+                'scope' => $scope,
+                'provider' => $provider,
+                'error' => $e->getMessage(),
+            ];
+        }
         $linked = 0;
         $created = 0;
         $unmatched = 0;
@@ -536,12 +552,32 @@ class IntegrationController
                 ->whereNull('deleted_at')
                 ->first();
 
+            $mappingMeta = array_filter([
+                'remote_id' => (string) ($row['remote_id'] ?? $sku),
+                'remote_product_id' => ! empty($row['remote_product_id']) ? (string) $row['remote_product_id'] : null,
+                'remote_variant_id' => ! empty($row['remote_variant_id']) ? (string) $row['remote_variant_id'] : null,
+                'inventory_item_id' => ! empty($row['inventory_item_id']) ? (string) $row['inventory_item_id'] : null,
+            ], static fn ($v): bool => $v !== null && $v !== '');
+
             if (! $item) {
                 if ($createMissing && $scope !== 'stock') {
                     if (! $dry) {
                         try {
                             $catId = ! empty($row['category']) ? $this->ensureCategory($store->tenant_id, (string) $row['category']) : null;
                             $brandId = ! empty($row['brand']) ? $this->ensureBrand($store->tenant_id, (string) $row['brand']) : null;
+                            $detailsPayload = [
+                                $provider.'_id' => (string) ($row['remote_id'] ?? $sku),
+                                $provider.'_synced_at' => now()->toIso8601String(),
+                            ];
+                            if (! empty($row['remote_product_id'])) {
+                                $detailsPayload[$provider.'_product_id'] = (string) $row['remote_product_id'];
+                            }
+                            if (! empty($row['remote_variant_id'])) {
+                                $detailsPayload[$provider.'_variant_id'] = (string) $row['remote_variant_id'];
+                            }
+                            if (! empty($row['inventory_item_id'])) {
+                                $detailsPayload[$provider.'_inventory_item_id'] = (string) $row['inventory_item_id'];
+                            }
                             $newItem = $this->addStoreItems->manual($store, [
                                 'name' => (string) ($row['name'] ?? $sku),
                                 'sku' => $sku,
@@ -552,20 +588,27 @@ class IntegrationController
                                 'brand_id' => $brandId,
                                 'online_visible' => true,
                                 'image' => $row['image'] ?? null,
-                                'details' => [
-                                    $provider.'_id' => (string) ($row['remote_id'] ?? $sku),
-                                    $provider.'_synced_at' => now()->toIso8601String(),
-                                ],
+                                'details' => $detailsPayload,
                             ]);
-                            $productMappings[$sku] = [
-                                'remote_id' => (string) ($row['remote_id'] ?? $sku),
+                            $productMappings[$sku] = array_merge($mappingMeta, [
                                 'store_item_id' => $newItem['id'] ?? null,
                                 'synced_at' => now()->toIso8601String(),
                                 'direction' => 'inbound',
-                            ];
+                            ]);
                             $created++;
                             $linked++;
-                        } catch (\Throwable) {
+                        } catch (\Throwable $e) {
+                            Log::warning('Integration product import failed for SKU', [
+                                'provider' => $provider,
+                                'store_id' => $store->id,
+                                'sku' => $sku,
+                                'error' => $e->getMessage(),
+                            ]);
+                            $errors[] = [
+                                'sku' => $sku,
+                                'provider' => $provider,
+                                'error' => $e->getMessage(),
+                            ];
                             $unmatched++;
                         }
                     } else {
@@ -603,12 +646,11 @@ class IntegrationController
                     );
                 }
 
-                $productMappings[$sku] = [
-                    'remote_id' => (string) ($row['remote_id'] ?? $sku),
+                $productMappings[$sku] = array_merge($mappingMeta, [
                     'store_item_id' => $item->id,
                     'synced_at' => now()->toIso8601String(),
                     'direction' => 'inbound',
-                ];
+                ]);
             }
         }
 
@@ -616,10 +658,8 @@ class IntegrationController
             $mappings['products'] = $productMappings;
             $record['mappings'] = $mappings;
             $record['last_synced_at'] = now()->toIso8601String();
-            $bundle[$provider] = $record;
-            $settings['integrations'] = $bundle;
-            $store->settings = $settings;
-            $store->save();
+            $record['last_error'] = $errors !== [] ? (string) ($errors[0]['error'] ?? 'Product pull completed with errors.') : null;
+            $this->saveProviderRecord($store, $provider, $record);
         }
 
         $message = ($dry ? 'Dry run. ' : '')
@@ -633,7 +673,7 @@ class IntegrationController
             $store->id,
             $provider,
             $dry ? 'sync.dry_run' : ($scope === 'stock' ? 'sync.stock' : 'sync'),
-            'ok',
+            ($errors !== [] && $linked === 0) ? 'error' : 'ok',
             $message,
             'inbound'
         );
@@ -643,6 +683,7 @@ class IntegrationController
             'linked' => $linked,
             'created' => $created,
             'unmatched' => $unmatched,
+            'errors' => $errors,
             'message' => $message,
         ]);
     }
@@ -685,6 +726,7 @@ class IntegrationController
                 'store_items.sku',
                 'store_items.name_override',
                 'store_items.image',
+                'store_items.details',
                 'store_item_prices.selling_price_paise',
                 'store_item_prices.mrp_paise',
                 'stock_balances.on_hand',
@@ -695,6 +737,7 @@ class IntegrationController
 
         $pushed = 0;
         $skipped = 0;
+        $errors = [];
 
         foreach ($items as $item) {
             $sku = (string) $item->sku;
@@ -714,107 +757,256 @@ class IntegrationController
             $mrpRupees = number_format(((int) ($item->mrp_paise ?? $item->selling_price_paise ?? 0)) / 100, 2, '.', '');
             $stockQty = (int) round((float) ($item->on_hand ?? 0));
             $name = (string) ($item->name_override ?: $sku);
+            $details = is_string($item->details ?? null)
+                ? (json_decode($item->details, true) ?: [])
+                : (is_array($item->details ?? null) ? $item->details : []);
+            $existingMap = is_array($productMappings[$sku] ?? null) ? $productMappings[$sku] : [];
 
             try {
                 if ($provider === 'woocommerce') {
                     $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
-                    if ($url !== '' && ($secret['consumer_key'] ?? '') !== '') {
-                        $payload = $scope === 'stock'
-                            ? ['manage_stock' => true, 'stock_quantity' => $stockQty]
-                            : [
-                                'name' => $name,
+                    $consumerKey = trim((string) ($secret['consumer_key'] ?? ''));
+                    if ($url === '' || $consumerKey === '') {
+                        $errMsg = 'WooCommerce store URL or consumer key is missing.';
+                        Log::warning('WooCommerce push skipped: missing credentials', [
+                            'store_id' => $store->id,
+                            'sku' => $sku,
+                        ]);
+                        $errors[] = [
+                            'sku' => $sku,
+                            'store_item_id' => (string) $item->id,
+                            'provider' => 'woocommerce',
+                            'status' => null,
+                            'error' => $errMsg,
+                        ];
+                        $skipped++;
+
+                        continue;
+                    }
+
+                    $payload = $scope === 'stock'
+                        ? ['manage_stock' => true, 'stock_quantity' => $stockQty]
+                        : [
+                            'name' => $name,
+                            'sku' => $sku,
+                            'type' => 'simple',
+                            'regular_price' => $mrpRupees,
+                            'sale_price' => $priceRupees,
+                            'manage_stock' => true,
+                            'stock_quantity' => $stockQty,
+                        ];
+
+                    $rawRemoteId = trim((string) ($existingMap['remote_id'] ?? ($details['woocommerce_id'] ?? '')));
+                    $existingRemoteId = ($rawRemoteId !== '' && ctype_digit($rawRemoteId)) ? $rawRemoteId : '';
+                    $endpoint = $existingRemoteId !== ''
+                        ? $url.'/wp-json/wc/v3/products/'.$existingRemoteId
+                        : $url.'/wp-json/wc/v3/products';
+                    $client = SafeHttpClient::client($endpoint, 15)
+                        ->withBasicAuth($consumerKey, (string) ($secret['consumer_secret'] ?? ''));
+                    $res = $existingRemoteId !== ''
+                        ? $client->put($endpoint, $payload)
+                        : $client->post($endpoint, $payload);
+
+                    if ($res->successful()) {
+                        $resolvedRemoteId = trim((string) ($res->json('id') ?? $existingRemoteId));
+                        if ($resolvedRemoteId === '') {
+                            $errMsg = 'WooCommerce succeeded without returning a remote product ID.';
+                            Log::warning($errMsg, ['store_id' => $store->id, 'sku' => $sku]);
+                            $errors[] = [
                                 'sku' => $sku,
-                                'type' => 'simple',
-                                'regular_price' => $mrpRupees,
-                                'sale_price' => $priceRupees,
-                                'manage_stock' => true,
-                                'stock_quantity' => $stockQty,
+                                'store_item_id' => (string) $item->id,
+                                'provider' => 'woocommerce',
+                                'status' => $res->status(),
+                                'error' => $errMsg,
                             ];
-                        $remoteId = $productMappings[$sku]['remote_id'] ?? null;
-                        $endpoint = $remoteId && is_numeric($remoteId)
-                            ? $url.'/wp-json/wc/v3/products/'.$remoteId
-                            : $url.'/wp-json/wc/v3/products';
-                        $res = SafeHttpClient::client($endpoint, 15)
-                            ->withBasicAuth((string) $secret['consumer_key'], (string) ($secret['consumer_secret'] ?? ''))
-                            ->post($endpoint, $payload);
-                        if ($res->successful()) {
-                            $productMappings[$sku] = [
-                                'remote_id' => (string) ($res->json('id') ?? $remoteId ?? $sku),
-                                'store_item_id' => $item->id,
-                                'synced_at' => now()->toIso8601String(),
-                                'direction' => 'outbound',
-                            ];
-                            $pushed++;
-                        } else {
                             $skipped++;
+
+                            continue;
                         }
+                        $productMappings[$sku] = [
+                            'remote_id' => $resolvedRemoteId,
+                            'store_item_id' => $item->id,
+                            'synced_at' => now()->toIso8601String(),
+                            'direction' => 'outbound',
+                        ];
+                        $pushed++;
                     } else {
+                        $errMsg = (string) ($res->json('message') ?? $res->json('error') ?? ('WooCommerce returned HTTP '.$res->status()));
+                        Log::warning('WooCommerce product push failed', [
+                            'store_id' => $store->id,
+                            'sku' => $sku,
+                            'status' => $res->status(),
+                            'error' => $errMsg,
+                        ]);
+                        $errors[] = [
+                            'sku' => $sku,
+                            'store_item_id' => (string) $item->id,
+                            'provider' => 'woocommerce',
+                            'status' => $res->status(),
+                            'error' => $errMsg,
+                        ];
                         $skipped++;
                     }
                 } elseif ($provider === 'shopify') {
                     $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
                     $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
-                    if ($this->isValidShopifyHost($shop)) {
-                        $token = $this->resolveShopifyToken($shop, $secret);
-                    } else {
-                        $token = '';
+                    $token = $this->isValidShopifyHost($shop) ? $this->resolveShopifyToken($shop, $secret) : '';
+
+                    if (! $this->isValidShopifyHost($shop) || $token === '') {
+                        $errMsg = ! $this->isValidShopifyHost($shop)
+                            ? 'Shopify shop_domain is missing or invalid.'
+                            : 'Shopify access token is missing or could not be issued.';
+                        Log::warning('Shopify push skipped: missing/invalid credentials', [
+                            'store_id' => $store->id,
+                            'sku' => $sku,
+                            'error' => $errMsg,
+                        ]);
+                        $errors[] = [
+                            'sku' => $sku,
+                            'store_item_id' => (string) $item->id,
+                            'provider' => 'shopify',
+                            'status' => null,
+                            'error' => $errMsg,
+                        ];
+                        $skipped++;
+
+                        continue;
                     }
-                    if ($this->isValidShopifyHost($shop) && $token !== '') {
-                        if ($existingRemoteId !== '') {
-                            $targetUrl = "https://{$shop}/admin/api/{$version}/products/{$existingRemoteId}.json";
-                            $res = SafeHttpClient::client($targetUrl, 15, true)
-                                ->withHeaders(['X-Shopify-Access-Token' => $token])
-                                ->put($targetUrl, [
-                                    'product' => [
-                                        'id' => (int) $existingRemoteId,
-                                        'title' => $name,
-                                        'variants' => [
-                                            [
-                                                'sku' => $sku,
-                                                'price' => $priceRupees,
-                                                'compare_at_price' => $mrpRupees,
-                                                'inventory_management' => 'shopify',
-                                                'inventory_quantity' => $stockQty,
-                                            ],
-                                        ],
-                                    ],
-                                ]);
-                        } else {
-                            $targetUrl = "https://{$shop}/admin/api/{$version}/products.json";
-                            $res = SafeHttpClient::client($targetUrl, 15, true)
-                                ->withHeaders(['X-Shopify-Access-Token' => $token])
-                                ->post($targetUrl, [
-                                    'product' => [
-                                        'title' => $name,
-                                        'status' => 'active',
-                                        'variants' => [
-                                            [
-                                                'sku' => $sku,
-                                                'price' => $priceRupees,
-                                                'compare_at_price' => $mrpRupees,
-                                                'inventory_management' => 'shopify',
-                                                'inventory_quantity' => $stockQty,
-                                            ],
-                                        ],
-                                    ],
-                                ]);
+
+                    $rawProductId = trim((string) (
+                        $existingMap['remote_product_id']
+                        ?? $existingMap['remote_id']
+                        ?? ($details['shopify_product_id'] ?? ($details['shopify_id'] ?? ''))
+                    ));
+                    $existingRemoteId = ($rawProductId !== '' && ctype_digit($rawProductId)) ? $rawProductId : '';
+                    $rawVariantId = trim((string) ($existingMap['remote_variant_id'] ?? ($details['shopify_variant_id'] ?? '')));
+                    $existingVariantId = ($rawVariantId !== '' && ctype_digit($rawVariantId)) ? $rawVariantId : '';
+                    $rawInventoryItemId = trim((string) ($existingMap['inventory_item_id'] ?? ($details['shopify_inventory_item_id'] ?? '')));
+                    $existingInventoryItemId = ($rawInventoryItemId !== '' && ctype_digit($rawInventoryItemId)) ? $rawInventoryItemId : '';
+                    $rawLocationId = trim((string) ($fields['location_id'] ?? ($existingMap['location_id'] ?? '')));
+                    $locationId = ($rawLocationId !== '' && ctype_digit($rawLocationId)) ? $rawLocationId : '';
+
+                    if ($scope === 'stock' && $existingInventoryItemId !== '' && $locationId !== '') {
+                        $targetUrl = "https://{$shop}/admin/api/{$version}/inventory_levels/set.json";
+                        $res = SafeHttpClient::client($targetUrl, 15, true)
+                            ->withHeaders(['X-Shopify-Access-Token' => $token])
+                            ->post($targetUrl, [
+                                'location_id' => (int) $locationId,
+                                'inventory_item_id' => (int) $existingInventoryItemId,
+                                'available' => $stockQty,
+                            ]);
+                    } elseif ($existingRemoteId !== '') {
+                        $variantPayload = [
+                            'sku' => $sku,
+                            'price' => $priceRupees,
+                            'compare_at_price' => $mrpRupees,
+                            'inventory_management' => 'shopify',
+                            'inventory_quantity' => $stockQty,
+                        ];
+                        if ($existingVariantId !== '') {
+                            $variantPayload['id'] = (int) $existingVariantId;
                         }
-                        if ($res->successful()) {
-                            $productMappings[$sku] = [
-                                'remote_id' => (string) ($res->json('product.id') ?? $sku),
-                                'store_item_id' => $item->id,
-                                'synced_at' => now()->toIso8601String(),
-                                'direction' => 'outbound',
-                            ];
-                            $pushed++;
-                        } else {
-                            $skipped++;
-                        }
+                        $targetUrl = "https://{$shop}/admin/api/{$version}/products/{$existingRemoteId}.json";
+                        $res = SafeHttpClient::client($targetUrl, 15, true)
+                            ->withHeaders(['X-Shopify-Access-Token' => $token])
+                            ->put($targetUrl, [
+                                'product' => [
+                                    'id' => (int) $existingRemoteId,
+                                    'title' => $name,
+                                    'variants' => [$variantPayload],
+                                ],
+                            ]);
                     } else {
+                        $targetUrl = "https://{$shop}/admin/api/{$version}/products.json";
+                        $res = SafeHttpClient::client($targetUrl, 15, true)
+                            ->withHeaders(['X-Shopify-Access-Token' => $token])
+                            ->post($targetUrl, [
+                                'product' => [
+                                    'title' => $name,
+                                    'status' => 'active',
+                                    'variants' => [
+                                        [
+                                            'sku' => $sku,
+                                            'price' => $priceRupees,
+                                            'compare_at_price' => $mrpRupees,
+                                            'inventory_management' => 'shopify',
+                                            'inventory_quantity' => $stockQty,
+                                        ],
+                                    ],
+                                ],
+                            ]);
+                    }
+
+                    if ($res->successful()) {
+                        $resolvedProductId = trim((string) ($res->json('product.id') ?? $existingRemoteId));
+                        $resolvedVariantId = trim((string) ($res->json('product.variants.0.id') ?? $existingVariantId));
+                        $resolvedInventoryItemId = trim((string) (
+                            $res->json('product.variants.0.inventory_item_id')
+                            ?? $res->json('inventory_level.inventory_item_id')
+                            ?? $existingInventoryItemId
+                        ));
+                        $primaryRemoteId = $resolvedProductId !== '' ? $resolvedProductId : $resolvedInventoryItemId;
+                        if ($primaryRemoteId === '') {
+                            $errMsg = 'Shopify succeeded without returning a remote product or inventory ID.';
+                            Log::warning($errMsg, ['store_id' => $store->id, 'sku' => $sku]);
+                            $errors[] = [
+                                'sku' => $sku,
+                                'store_item_id' => (string) $item->id,
+                                'provider' => 'shopify',
+                                'status' => $res->status(),
+                                'error' => $errMsg,
+                            ];
+                            $skipped++;
+
+                            continue;
+                        }
+                        $productMappings[$sku] = array_filter([
+                            'remote_id' => $primaryRemoteId,
+                            'remote_product_id' => $resolvedProductId !== '' ? $resolvedProductId : null,
+                            'remote_variant_id' => $resolvedVariantId !== '' ? $resolvedVariantId : null,
+                            'inventory_item_id' => $resolvedInventoryItemId !== '' ? $resolvedInventoryItemId : null,
+                            'store_item_id' => $item->id,
+                            'synced_at' => now()->toIso8601String(),
+                            'direction' => 'outbound',
+                        ], static fn ($v): bool => $v !== null && $v !== '');
+                        $pushed++;
+                    } else {
+                        $rawErr = $res->json('errors') ?? $res->json('error');
+                        $errMsg = is_string($rawErr)
+                            ? $rawErr
+                            : (is_array($rawErr) ? (json_encode($rawErr) ?: ('Shopify returned HTTP '.$res->status())) : ('Shopify returned HTTP '.$res->status()));
+                        Log::warning('Shopify product/stock push failed', [
+                            'store_id' => $store->id,
+                            'sku' => $sku,
+                            'scope' => $scope,
+                            'status' => $res->status(),
+                            'error' => $errMsg,
+                        ]);
+                        $errors[] = [
+                            'sku' => $sku,
+                            'store_item_id' => (string) $item->id,
+                            'provider' => 'shopify',
+                            'status' => $res->status(),
+                            'error' => $errMsg,
+                        ];
                         $skipped++;
                     }
                 }
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
+                Log::warning('Integration product/stock push threw exception', [
+                    'provider' => $provider,
+                    'store_id' => $store->id,
+                    'sku' => $sku,
+                    'scope' => $scope,
+                    'error' => $e->getMessage(),
+                ]);
+                $errors[] = [
+                    'sku' => $sku,
+                    'store_item_id' => (string) $item->id,
+                    'provider' => $provider,
+                    'status' => null,
+                    'error' => $e->getMessage(),
+                ];
                 $skipped++;
             }
         }
@@ -823,21 +1015,29 @@ class IntegrationController
             $mappings['products'] = $productMappings;
             $record['mappings'] = $mappings;
             $record['last_synced_at'] = now()->toIso8601String();
-            $settings = is_array($store->settings) ? $store->settings : [];
-            $bundle = $this->bundle($store);
-            $bundle[$provider] = $record;
-            $settings['integrations'] = $bundle;
-            $store->settings = $settings;
-            $store->save();
+            $record['last_error'] = $errors !== [] ? (string) ($errors[0]['error'] ?? 'Push completed with errors.') : null;
+            $this->saveProviderRecord($store, $provider, $record);
         }
 
-        $msg = ($dry ? 'Dry run: ' : '')."Pushed {$pushed} ".($scope === 'stock' ? 'stock records' : 'products').' to '.ucfirst($provider).($skipped > 0 ? " ({$skipped} skipped)." : '.');
-        $this->notifier->log($store->tenant_id, $store->id, $provider, 'push.'.$scope, 'ok', $msg, 'outbound');
+        $msg = ($dry ? 'Dry run: ' : '')."Pushed {$pushed} ".($scope === 'stock' ? 'stock records' : 'products').' to '.ucfirst($provider)
+            .($skipped > 0 ? " ({$skipped} skipped" : '')
+            .($errors !== [] ? ', '.count($errors).' failed' : '')
+            .($skipped > 0 ? ').' : '.');
+        $this->notifier->log(
+            $store->tenant_id,
+            $store->id,
+            $provider,
+            'push.'.$scope,
+            ($errors !== [] && $pushed === 0) ? 'error' : 'ok',
+            $msg,
+            'outbound'
+        );
 
         return ApiResponse::ok([
             'pushed' => $pushed,
             'skipped' => $skipped,
             'linked' => count($productMappings),
+            'errors' => $errors,
             'message' => $msg,
         ]);
     }
@@ -850,6 +1050,8 @@ class IntegrationController
         $mappings = is_array($record['mappings'] ?? null) ? $record['mappings'] : [];
         $catMappings = is_array($mappings['categories'] ?? null) ? $mappings['categories'] : [];
         $synced = 0;
+        $skipped = 0;
+        $errors = [];
 
         if ($direction === 'pull') {
             $remoteCategories = [];
@@ -860,9 +1062,15 @@ class IntegrationController
                     $res = SafeHttpClient::client($endpoint, 15)
                         ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
                         ->get($endpoint, ['per_page' => 50]);
-                    foreach ($res->json() ?? [] as $c) {
-                        if (is_array($c) && ! empty($c['name'])) {
-                            $remoteCategories[] = ['id' => (string) ($c['id'] ?? ''), 'name' => (string) $c['name']];
+                    if (! $res->successful()) {
+                        $errMsg = (string) ($res->json('message') ?? ('WooCommerce categories pull returned HTTP '.$res->status()));
+                        Log::warning($errMsg, ['store_id' => $store->id]);
+                        $errors[] = ['provider' => 'woocommerce', 'status' => $res->status(), 'error' => $errMsg];
+                    } else {
+                        foreach ($res->json() ?? [] as $c) {
+                            if (is_array($c) && ! empty($c['name']) && ! empty($c['id'])) {
+                                $remoteCategories[] = ['id' => (string) $c['id'], 'name' => (string) $c['name']];
+                            }
                         }
                     }
                 } else {
@@ -873,13 +1081,25 @@ class IntegrationController
                     $res = SafeHttpClient::client($endpoint, 15, true)
                         ->withHeaders(['X-Shopify-Access-Token' => $token])
                         ->get($endpoint, ['limit' => 50]);
-                    foreach ($res->json('custom_collections') ?? [] as $c) {
-                        if (is_array($c) && ! empty($c['title'])) {
-                            $remoteCategories[] = ['id' => (string) ($c['id'] ?? ''), 'name' => (string) $c['title']];
+                    if (! $res->successful()) {
+                        $errMsg = 'Shopify collections pull returned HTTP '.$res->status();
+                        Log::warning($errMsg, ['store_id' => $store->id]);
+                        $errors[] = ['provider' => 'shopify', 'status' => $res->status(), 'error' => $errMsg];
+                    } else {
+                        foreach ($res->json('custom_collections') ?? [] as $c) {
+                            if (is_array($c) && ! empty($c['title']) && ! empty($c['id'])) {
+                                $remoteCategories[] = ['id' => (string) $c['id'], 'name' => (string) $c['title']];
+                            }
                         }
                     }
                 }
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
+                Log::warning('Integration category pull exception', [
+                    'provider' => $provider,
+                    'store_id' => $store->id,
+                    'error' => $e->getMessage(),
+                ]);
+                $errors[] = ['provider' => $provider, 'status' => null, 'error' => $e->getMessage()];
             }
 
             foreach ($remoteCategories as $rc) {
@@ -898,14 +1118,98 @@ class IntegrationController
         } else {
             $localCats = DB::table('tenant_categories')->where('tenant_id', $store->tenant_id)->get();
             foreach ($localCats as $cat) {
-                if (! $dry) {
-                    $catMappings[$cat->id] = [
-                        'remote_id' => $catMappings[$cat->id]['remote_id'] ?? ('ext-'.substr($cat->id, 0, 8)),
-                        'name' => $cat->name,
-                        'synced_at' => now()->toIso8601String(),
-                    ];
+                if ($dry) {
+                    $synced++;
+
+                    continue;
                 }
-                $synced++;
+
+                $rawExistingCatId = trim((string) ($catMappings[$cat->id]['remote_id'] ?? ''));
+                $existingCatId = ($rawExistingCatId !== '' && ctype_digit($rawExistingCatId)) ? $rawExistingCatId : '';
+
+                try {
+                    if ($provider === 'woocommerce') {
+                        $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
+                        $consumerKey = trim((string) ($secret['consumer_key'] ?? ''));
+                        if ($url === '' || $consumerKey === '') {
+                            $errMsg = 'WooCommerce store URL or consumer key is missing.';
+                            Log::warning('WooCommerce category push skipped: missing credentials', ['store_id' => $store->id, 'category_id' => $cat->id]);
+                            $errors[] = ['category_id' => (string) $cat->id, 'name' => (string) $cat->name, 'status' => null, 'error' => $errMsg];
+                            $skipped++;
+
+                            continue;
+                        }
+                        $endpoint = $existingCatId !== ''
+                            ? $url.'/wp-json/wc/v3/products/categories/'.$existingCatId
+                            : $url.'/wp-json/wc/v3/products/categories';
+                        $client = SafeHttpClient::client($endpoint, 15)
+                            ->withBasicAuth($consumerKey, (string) ($secret['consumer_secret'] ?? ''));
+                        $res = $existingCatId !== ''
+                            ? $client->put($endpoint, ['name' => (string) $cat->name])
+                            : $client->post($endpoint, ['name' => (string) $cat->name]);
+                        $remoteId = trim((string) ($res->json('id') ?? $existingCatId));
+                        if ($res->successful() && $remoteId !== '') {
+                            $catMappings[$cat->id] = [
+                                'remote_id' => $remoteId,
+                                'name' => $cat->name,
+                                'synced_at' => now()->toIso8601String(),
+                            ];
+                            $synced++;
+                        } else {
+                            $errMsg = (string) ($res->json('message') ?? ('WooCommerce category push returned HTTP '.$res->status()));
+                            Log::warning('WooCommerce category push failed', ['store_id' => $store->id, 'category_id' => $cat->id, 'status' => $res->status(), 'error' => $errMsg]);
+                            $errors[] = ['category_id' => (string) $cat->id, 'name' => (string) $cat->name, 'status' => $res->status(), 'error' => $errMsg];
+                            $skipped++;
+                        }
+                    } else {
+                        $shop = $this->shopHost((string) ($fields['shop_domain'] ?? ''));
+                        $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
+                        $token = $this->isValidShopifyHost($shop) ? $this->resolveShopifyToken($shop, $secret) : '';
+                        if (! $this->isValidShopifyHost($shop) || $token === '') {
+                            $errMsg = 'Shopify shop domain or access token is missing.';
+                            Log::warning('Shopify collection push skipped: missing credentials', ['store_id' => $store->id, 'category_id' => $cat->id]);
+                            $errors[] = ['category_id' => (string) $cat->id, 'name' => (string) $cat->name, 'status' => null, 'error' => $errMsg];
+                            $skipped++;
+
+                            continue;
+                        }
+                        if ($existingCatId !== '') {
+                            $endpoint = "https://{$shop}/admin/api/{$version}/custom_collections/{$existingCatId}.json";
+                            $res = SafeHttpClient::client($endpoint, 15, true)
+                                ->withHeaders(['X-Shopify-Access-Token' => $token])
+                                ->put($endpoint, ['custom_collection' => ['id' => (int) $existingCatId, 'title' => (string) $cat->name]]);
+                        } else {
+                            $endpoint = "https://{$shop}/admin/api/{$version}/custom_collections.json";
+                            $res = SafeHttpClient::client($endpoint, 15, true)
+                                ->withHeaders(['X-Shopify-Access-Token' => $token])
+                                ->post($endpoint, ['custom_collection' => ['title' => (string) $cat->name]]);
+                        }
+                        $remoteId = trim((string) ($res->json('custom_collection.id') ?? $existingCatId));
+                        if ($res->successful() && $remoteId !== '') {
+                            $catMappings[$cat->id] = [
+                                'remote_id' => $remoteId,
+                                'name' => $cat->name,
+                                'synced_at' => now()->toIso8601String(),
+                            ];
+                            $synced++;
+                        } else {
+                            $rawErr = $res->json('errors') ?? $res->json('error');
+                            $errMsg = is_string($rawErr) ? $rawErr : ('Shopify collection push returned HTTP '.$res->status());
+                            Log::warning('Shopify collection push failed', ['store_id' => $store->id, 'category_id' => $cat->id, 'status' => $res->status(), 'error' => $errMsg]);
+                            $errors[] = ['category_id' => (string) $cat->id, 'name' => (string) $cat->name, 'status' => $res->status(), 'error' => $errMsg];
+                            $skipped++;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning('Integration category push threw exception', [
+                        'provider' => $provider,
+                        'store_id' => $store->id,
+                        'category_id' => $cat->id,
+                        'error' => $e->getMessage(),
+                    ]);
+                    $errors[] = ['category_id' => (string) $cat->id, 'name' => (string) $cat->name, 'status' => null, 'error' => $e->getMessage()];
+                    $skipped++;
+                }
             }
         }
 
@@ -913,89 +1217,121 @@ class IntegrationController
             $mappings['categories'] = $catMappings;
             $record['mappings'] = $mappings;
             $record['last_synced_at'] = now()->toIso8601String();
+            $record['last_error'] = $errors !== [] ? (string) ($errors[0]['error'] ?? 'Category sync completed with errors.') : null;
             $this->saveProviderRecord($store, $provider, $record);
         }
 
-        $msg = ($dry ? 'Dry run: ' : '').($direction === 'pull' ? "Pulled {$synced} categories from " : "Synced {$synced} categories with ").ucfirst($provider).'.';
-        $this->notifier->log($store->tenant_id, $store->id, $provider, 'sync.categories', 'ok', $msg, $direction === 'pull' ? 'inbound' : 'outbound');
+        $msg = ($dry ? 'Dry run: ' : '').($direction === 'pull' ? "Pulled {$synced} categories from " : "Pushed {$synced} categories to ").ucfirst($provider)
+            .($skipped > 0 ? " ({$skipped} skipped)." : '.');
+        $this->notifier->log(
+            $store->tenant_id,
+            $store->id,
+            $provider,
+            'sync.categories',
+            ($errors !== [] && $synced === 0) ? 'error' : 'ok',
+            $msg,
+            $direction === 'pull' ? 'inbound' : 'outbound'
+        );
 
-        return ApiResponse::ok(['synced' => $synced, 'message' => $msg]);
+        return ApiResponse::ok([
+            'synced' => $synced,
+            'skipped' => $skipped,
+            'errors' => $errors,
+            'message' => $msg,
+        ]);
     }
 
     /** @param  array<string, mixed>  $record */
     private function syncBrands(Store $store, string $provider, array $record, string $direction, bool $dry): JsonResponse
     {
-        $mappings = is_array($record['mappings'] ?? null) ? $record['mappings'] : [];
-        $brandMappings = is_array($mappings['brands'] ?? null) ? $mappings['brands'] : [];
-        $localBrands = DB::table('tenant_brands')->where('tenant_id', $store->tenant_id)->get();
-        $synced = 0;
+        $localCount = (int) DB::table('tenant_brands')->where('tenant_id', $store->tenant_id)->count();
+        $msg = ucfirst($provider).' does not provide a standalone brands API; brands are synced automatically via product vendor metadata during product pull.';
+        $this->notifier->log(
+            $store->tenant_id,
+            $store->id,
+            $provider,
+            'sync.brands',
+            'ok',
+            $msg,
+            $direction === 'pull' ? 'inbound' : 'outbound'
+        );
 
-        foreach ($localBrands as $brand) {
-            if (! $dry) {
-                $brandMappings[$brand->id] = [
-                    'remote_id' => $brandMappings[$brand->id]['remote_id'] ?? ('brd-'.substr($brand->id, 0, 8)),
-                    'name' => $brand->name,
-                    'synced_at' => now()->toIso8601String(),
-                ];
-            }
-            $synced++;
-        }
-
-        if (! $dry) {
-            $mappings['brands'] = $brandMappings;
-            $record['mappings'] = $mappings;
-            $record['last_synced_at'] = now()->toIso8601String();
-            $this->saveProviderRecord($store, $provider, $record);
-        }
-
-        $msg = ($dry ? 'Dry run: ' : '')."Synchronized {$synced} brands with ".ucfirst($provider).'.';
-        $this->notifier->log($store->tenant_id, $store->id, $provider, 'sync.brands', 'ok', $msg, $direction === 'pull' ? 'inbound' : 'outbound');
-
-        return ApiResponse::ok(['synced' => $synced, 'message' => $msg]);
+        return ApiResponse::ok([
+            'synced' => 0,
+            'skipped' => $localCount,
+            'skipped_reason' => 'pull_only_scope',
+            'errors' => [],
+            'message' => $msg,
+        ]);
     }
 
     /** @param  array<string, mixed>  $record */
     private function syncCustomers(Store $store, string $provider, array $record, string $direction, bool $dry): JsonResponse
     {
+        if ($direction !== 'pull') {
+            $localCount = (int) DB::table('customers')->where('tenant_id', $store->tenant_id)->whereNull('deleted_at')->count();
+            $msg = 'Customer sync for '.ucfirst($provider).' is pull-only; no local customers were pushed and no placeholder mappings were created.';
+            $this->notifier->log($store->tenant_id, $store->id, $provider, 'sync.customers', 'ok', $msg, 'outbound');
+
+            return ApiResponse::ok([
+                'synced' => 0,
+                'skipped' => $localCount,
+                'skipped_reason' => 'pull_only_scope',
+                'errors' => [],
+                'message' => $msg,
+            ]);
+        }
+
         $fields = is_array($record['fields'] ?? null) ? $record['fields'] : [];
         $secret = $this->secret($record);
         $mappings = is_array($record['mappings'] ?? null) ? $record['mappings'] : [];
         $custMappings = is_array($mappings['customers'] ?? null) ? $mappings['customers'] : [];
         $synced = 0;
+        $errors = [];
 
-        if ($direction === 'pull') {
-            $remoteCustomers = [];
-            try {
-                if ($provider === 'woocommerce') {
-                    $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
-                    $endpoint = $url.'/wp-json/wc/v3/customers';
-                    $res = SafeHttpClient::client($endpoint, 15)
-                        ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
-                        ->get($endpoint, ['per_page' => 50]);
+        $remoteCustomers = [];
+        try {
+            if ($provider === 'woocommerce') {
+                $url = rtrim((string) ($fields['store_url'] ?? ''), '/');
+                $endpoint = $url.'/wp-json/wc/v3/customers';
+                $res = SafeHttpClient::client($endpoint, 15)
+                    ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
+                    ->get($endpoint, ['per_page' => 50]);
+                if (! $res->successful()) {
+                    $errMsg = (string) ($res->json('message') ?? ('WooCommerce customers pull returned HTTP '.$res->status()));
+                    Log::warning($errMsg, ['store_id' => $store->id]);
+                    $errors[] = ['provider' => 'woocommerce', 'status' => $res->status(), 'error' => $errMsg];
+                } else {
                     foreach ($res->json() ?? [] as $c) {
-                        if (is_array($c)) {
+                        if (is_array($c) && ! empty($c['id'])) {
                             $name = trim(($c['first_name'] ?? '').' '.($c['last_name'] ?? '')) ?: (string) ($c['username'] ?? 'Customer');
                             $remoteCustomers[] = [
-                                'id' => (string) ($c['id'] ?? ''),
+                                'id' => (string) $c['id'],
                                 'name' => $name,
                                 'email' => (string) ($c['email'] ?? ''),
                                 'phone' => (string) ($c['billing']['phone'] ?? ''),
                             ];
                         }
                     }
+                }
+            } else {
+                $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
+                $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
+                $token = $this->resolveShopifyToken($shop, $secret);
+                $endpoint = "https://{$shop}/admin/api/{$version}/customers.json";
+                $res = SafeHttpClient::client($endpoint, 15, true)
+                    ->withHeaders(['X-Shopify-Access-Token' => $token])
+                    ->get($endpoint, ['limit' => 50]);
+                if (! $res->successful()) {
+                    $errMsg = 'Shopify customers pull returned HTTP '.$res->status();
+                    Log::warning($errMsg, ['store_id' => $store->id]);
+                    $errors[] = ['provider' => 'shopify', 'status' => $res->status(), 'error' => $errMsg];
                 } else {
-                    $shop = $this->assertValidShopifyHost($this->shopHost((string) ($fields['shop_domain'] ?? '')));
-                    $version = $this->safeShopifyVersion((string) ($fields['api_version'] ?? '2024-10'));
-                    $token = $this->resolveShopifyToken($shop, $secret);
-                    $endpoint = "https://{$shop}/admin/api/{$version}/customers.json";
-                    $res = SafeHttpClient::client($endpoint, 15, true)
-                        ->withHeaders(['X-Shopify-Access-Token' => $token])
-                        ->get($endpoint, ['limit' => 50]);
                     foreach ($res->json('customers') ?? [] as $c) {
-                        if (is_array($c)) {
+                        if (is_array($c) && ! empty($c['id'])) {
                             $name = trim(($c['first_name'] ?? '').' '.($c['last_name'] ?? '')) ?: (string) ($c['email'] ?? 'Customer');
                             $remoteCustomers[] = [
-                                'id' => (string) ($c['id'] ?? ''),
+                                'id' => (string) $c['id'],
                                 'name' => $name,
                                 'email' => (string) ($c['email'] ?? ''),
                                 'phone' => (string) ($c['phone'] ?? ''),
@@ -1003,61 +1339,69 @@ class IntegrationController
                         }
                     }
                 }
-            } catch (\Throwable) {
             }
+        } catch (\Throwable $e) {
+            Log::warning('Integration customer pull exception', [
+                'provider' => $provider,
+                'store_id' => $store->id,
+                'error' => $e->getMessage(),
+            ]);
+            $errors[] = ['provider' => $provider, 'status' => null, 'error' => $e->getMessage()];
+        }
 
-            foreach ($remoteCustomers as $rc) {
-                if (! $dry) {
-                    $digits = preg_replace('/\D+/', '', $rc['phone']) ?: null;
-                    $existing = $digits
-                        ? DB::table('customers')->where('tenant_id', $store->tenant_id)->where('phone_e164', $digits)->first()
-                        : null;
-                    if (! $existing && $rc['email'] !== '') {
-                        $existing = DB::table('customers')->where('tenant_id', $store->tenant_id)->where('email', $rc['email'])->first();
-                    }
-                    $custId = $existing ? $existing->id : (string) Str::uuid7();
-                    if (! $existing) {
-                        DB::table('customers')->insertOrIgnore([
-                            'id' => $custId,
-                            'tenant_id' => $store->tenant_id,
-                            'name' => $rc['name'],
-                            'phone_e164' => $digits,
-                            'email' => $rc['email'] ?: null,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-                    }
-                    $custMappings[$custId] = [
-                        'remote_id' => $rc['id'],
-                        'synced_at' => now()->toIso8601String(),
-                    ];
+        foreach ($remoteCustomers as $rc) {
+            if (! $dry) {
+                $digits = preg_replace('/\D+/', '', $rc['phone']) ?: null;
+                $existing = $digits
+                    ? DB::table('customers')->where('tenant_id', $store->tenant_id)->where('phone_e164', $digits)->first()
+                    : null;
+                if (! $existing && $rc['email'] !== '') {
+                    $existing = DB::table('customers')->where('tenant_id', $store->tenant_id)->where('email', $rc['email'])->first();
                 }
-                $synced++;
-            }
-        } else {
-            $localCustomers = DB::table('customers')->where('tenant_id', $store->tenant_id)->whereNull('deleted_at')->limit(100)->get();
-            foreach ($localCustomers as $c) {
-                if (! $dry) {
-                    $custMappings[$c->id] = [
-                        'remote_id' => $custMappings[$c->id]['remote_id'] ?? ('cust-'.substr($c->id, 0, 8)),
-                        'synced_at' => now()->toIso8601String(),
-                    ];
+                $custId = $existing ? $existing->id : (string) Str::uuid7();
+                if (! $existing) {
+                    DB::table('customers')->insertOrIgnore([
+                        'id' => $custId,
+                        'tenant_id' => $store->tenant_id,
+                        'name' => $rc['name'],
+                        'phone_e164' => $digits,
+                        'email' => $rc['email'] ?: null,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
                 }
-                $synced++;
+                $custMappings[$custId] = [
+                    'remote_id' => $rc['id'],
+                    'synced_at' => now()->toIso8601String(),
+                ];
             }
+            $synced++;
         }
 
         if (! $dry) {
             $mappings['customers'] = $custMappings;
             $record['mappings'] = $mappings;
             $record['last_synced_at'] = now()->toIso8601String();
+            $record['last_error'] = $errors !== [] ? (string) ($errors[0]['error'] ?? 'Customer pull completed with errors.') : null;
             $this->saveProviderRecord($store, $provider, $record);
         }
 
-        $msg = ($dry ? 'Dry run: ' : '')."Synchronized {$synced} customer records with ".ucfirst($provider).'.';
-        $this->notifier->log($store->tenant_id, $store->id, $provider, 'sync.customers', 'ok', $msg, $direction === 'pull' ? 'inbound' : 'outbound');
+        $msg = ($dry ? 'Dry run: ' : '')."Pulled {$synced} customer records from ".ucfirst($provider).'.';
+        $this->notifier->log(
+            $store->tenant_id,
+            $store->id,
+            $provider,
+            'sync.customers',
+            ($errors !== [] && $synced === 0) ? 'error' : 'ok',
+            $msg,
+            'inbound'
+        );
 
-        return ApiResponse::ok(['synced' => $synced, 'message' => $msg]);
+        return ApiResponse::ok([
+            'synced' => $synced,
+            'errors' => $errors,
+            'message' => $msg,
+        ]);
     }
 
     /** @param  array<string, mixed>  $record */
@@ -1068,6 +1412,7 @@ class IntegrationController
         $mappings = is_array($record['mappings'] ?? null) ? $record['mappings'] : [];
         $orderMappings = is_array($mappings['orders'] ?? null) ? $mappings['orders'] : [];
         $imported = 0;
+        $errors = [];
 
         $remoteOrders = [];
         try {
@@ -1077,17 +1422,23 @@ class IntegrationController
                 $res = SafeHttpClient::client($endpoint, 15)
                     ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
                     ->get($endpoint, ['per_page' => 30]);
-                foreach ($res->json() ?? [] as $o) {
-                    if (is_array($o) && ! empty($o['id'])) {
-                        $remoteOrders[] = [
-                            'remote_id' => (string) $o['id'],
-                            'number' => 'WOO-'.($o['number'] ?? $o['id']),
-                            'customer_name' => trim(($o['billing']['first_name'] ?? '').' '.($o['billing']['last_name'] ?? '')) ?: 'WooCommerce Customer',
-                            'customer_phone' => (string) ($o['billing']['phone'] ?? '0000000000'),
-                            'total_paise' => (int) round(((float) ($o['total'] ?? 0)) * 100),
-                            'status' => ($o['status'] ?? '') === 'completed' ? 'delivered' : 'placed',
-                            'payment_status' => ! empty($o['date_paid']) ? 'paid' : 'unpaid',
-                        ];
+                if (! $res->successful()) {
+                    $errMsg = (string) ($res->json('message') ?? ('WooCommerce orders pull returned HTTP '.$res->status()));
+                    Log::warning($errMsg, ['store_id' => $store->id]);
+                    $errors[] = ['provider' => 'woocommerce', 'status' => $res->status(), 'error' => $errMsg];
+                } else {
+                    foreach ($res->json() ?? [] as $o) {
+                        if (is_array($o) && ! empty($o['id'])) {
+                            $remoteOrders[] = [
+                                'remote_id' => (string) $o['id'],
+                                'number' => 'WOO-'.($o['number'] ?? $o['id']),
+                                'customer_name' => trim(($o['billing']['first_name'] ?? '').' '.($o['billing']['last_name'] ?? '')) ?: 'WooCommerce Customer',
+                                'customer_phone' => (string) ($o['billing']['phone'] ?? '0000000000'),
+                                'total_paise' => (int) round(((float) ($o['total'] ?? 0)) * 100),
+                                'status' => ($o['status'] ?? '') === 'completed' ? 'delivered' : 'placed',
+                                'payment_status' => ! empty($o['date_paid']) ? 'paid' : 'unpaid',
+                            ];
+                        }
                     }
                 }
             } else {
@@ -1098,21 +1449,33 @@ class IntegrationController
                 $res = SafeHttpClient::client($endpoint, 15, true)
                     ->withHeaders(['X-Shopify-Access-Token' => $token])
                     ->get($endpoint, ['status' => 'any', 'limit' => 30]);
-                foreach ($res->json('orders') ?? [] as $o) {
-                    if (is_array($o) && ! empty($o['id'])) {
-                        $remoteOrders[] = [
-                            'remote_id' => (string) $o['id'],
-                            'number' => 'SHP-'.ltrim((string) ($o['name'] ?? $o['order_number'] ?? $o['id']), '#'),
-                            'customer_name' => trim(($o['customer']['first_name'] ?? '').' '.($o['customer']['last_name'] ?? '')) ?: 'Shopify Customer',
-                            'customer_phone' => (string) ($o['customer']['phone'] ?? $o['billing_address']['phone'] ?? '0000000000'),
-                            'total_paise' => (int) round(((float) ($o['total_price'] ?? 0)) * 100),
-                            'status' => ($o['fulfillment_status'] ?? '') === 'fulfilled' ? 'delivered' : 'placed',
-                            'payment_status' => ($o['financial_status'] ?? '') === 'paid' ? 'paid' : 'unpaid',
-                        ];
+                if (! $res->successful()) {
+                    $errMsg = 'Shopify orders pull returned HTTP '.$res->status();
+                    Log::warning($errMsg, ['store_id' => $store->id]);
+                    $errors[] = ['provider' => 'shopify', 'status' => $res->status(), 'error' => $errMsg];
+                } else {
+                    foreach ($res->json('orders') ?? [] as $o) {
+                        if (is_array($o) && ! empty($o['id'])) {
+                            $remoteOrders[] = [
+                                'remote_id' => (string) $o['id'],
+                                'number' => 'SHP-'.ltrim((string) ($o['name'] ?? $o['order_number'] ?? $o['id']), '#'),
+                                'customer_name' => trim(($o['customer']['first_name'] ?? '').' '.($o['customer']['last_name'] ?? '')) ?: 'Shopify Customer',
+                                'customer_phone' => (string) ($o['customer']['phone'] ?? $o['billing_address']['phone'] ?? '0000000000'),
+                                'total_paise' => (int) round(((float) ($o['total_price'] ?? 0)) * 100),
+                                'status' => ($o['fulfillment_status'] ?? '') === 'fulfilled' ? 'delivered' : 'placed',
+                                'payment_status' => ($o['financial_status'] ?? '') === 'paid' ? 'paid' : 'unpaid',
+                            ];
+                        }
                     }
                 }
             }
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('Integration order pull exception', [
+                'provider' => $provider,
+                'store_id' => $store->id,
+                'error' => $e->getMessage(),
+            ]);
+            $errors[] = ['provider' => $provider, 'status' => null, 'error' => $e->getMessage()];
         }
 
         foreach ($remoteOrders as $ro) {
@@ -1151,13 +1514,26 @@ class IntegrationController
             $mappings['orders'] = $orderMappings;
             $record['mappings'] = $mappings;
             $record['last_synced_at'] = now()->toIso8601String();
+            $record['last_error'] = $errors !== [] ? (string) ($errors[0]['error'] ?? 'Order pull completed with errors.') : null;
             $this->saveProviderRecord($store, $provider, $record);
         }
 
         $msg = ($dry ? 'Dry run: ' : '')."Pulled {$imported} remote orders from ".ucfirst($provider).'.';
-        $this->notifier->log($store->tenant_id, $store->id, $provider, 'sync.orders', 'ok', $msg, 'inbound');
+        $this->notifier->log(
+            $store->tenant_id,
+            $store->id,
+            $provider,
+            'sync.orders',
+            ($errors !== [] && $imported === 0) ? 'error' : 'ok',
+            $msg,
+            'inbound'
+        );
 
-        return ApiResponse::ok(['imported' => $imported, 'message' => $msg]);
+        return ApiResponse::ok([
+            'imported' => $imported,
+            'errors' => $errors,
+            'message' => $msg,
+        ]);
     }
 
     /** @param  array<string, mixed>  $record */
@@ -1639,6 +2015,7 @@ class IntegrationController
         return array_values($byDate);
     }
 
+    /** @param  array<string, mixed>  $record */
     private function saveProviderRecord(Store $store, string $provider, array $record): void
     {
         $settings = is_array($store->settings) ? $store->settings : [];
@@ -1647,6 +2024,8 @@ class IntegrationController
         $settings['integrations'] = $bundle;
         $store->settings = $settings;
         $store->save();
+
+        TenantIntegrationStore::put($store->tenant_id, $provider, $record, $store->id);
     }
 
     private function store(Request $request): Store|JsonResponse
@@ -1674,7 +2053,16 @@ class IntegrationController
         $storeBundle = is_array($settings['integrations'] ?? null) ? $settings['integrations'] : [];
         $tenantBundle = TenantIntegrationStore::allForTenant($store->tenant_id);
 
-        return array_merge($storeBundle, $tenantBundle);
+        $merged = $storeBundle;
+        foreach ($tenantBundle as $provider => $tenantRec) {
+            if (! is_array($tenantRec)) {
+                continue;
+            }
+            $storeRec = is_array($merged[$provider] ?? null) ? $merged[$provider] : [];
+            $merged[$provider] = array_merge($storeRec, $tenantRec);
+        }
+
+        return $merged;
     }
 
     /** @param  array<string, mixed>  $record */
@@ -2094,6 +2482,9 @@ class IntegrationController
         $response = SafeHttpClient::client($endpoint, $timeout)
             ->withBasicAuth((string) ($secret['consumer_key'] ?? ''), (string) ($secret['consumer_secret'] ?? ''))
             ->get($endpoint, ['per_page' => $batchSize]);
+        if (! $response->successful()) {
+            throw new \RuntimeException((string) ($response->json('message') ?? ('WooCommerce products API returned HTTP '.$response->status())));
+        }
         $rows = [];
         foreach ($response->json() ?? [] as $product) {
             if (! is_array($product) || ($product['sku'] ?? '') === '') {
@@ -2131,6 +2522,9 @@ class IntegrationController
         $response = SafeHttpClient::client($endpoint, 20, true)
             ->withHeaders(['X-Shopify-Access-Token' => $token])
             ->get($endpoint, ['limit' => 50]);
+        if (! $response->successful()) {
+            throw new \RuntimeException('Shopify products API returned HTTP '.$response->status());
+        }
         $rows = [];
         foreach ($response->json('products') ?? [] as $product) {
             $productTitle = (string) ($product['title'] ?? '');
@@ -2148,7 +2542,10 @@ class IntegrationController
                     ? "{$productTitle} ({$variantTitle})"
                     : ($productTitle ?: (string) $variant['sku']);
                 $rows[] = [
-                    'remote_id' => (string) ($variant['id'] ?? $product['id'] ?? $variant['sku']),
+                    'remote_id' => (string) ($product['id'] ?? $variant['id'] ?? $variant['sku']),
+                    'remote_product_id' => ! empty($product['id']) ? (string) $product['id'] : '',
+                    'remote_variant_id' => ! empty($variant['id']) ? (string) $variant['id'] : '',
+                    'inventory_item_id' => ! empty($variant['inventory_item_id']) ? (string) $variant['inventory_item_id'] : '',
                     'sku' => (string) $variant['sku'],
                     'name' => $fullName,
                     'price_paise' => $pricePaise,
@@ -2437,11 +2834,7 @@ class IntegrationController
         $mappings['products'] = $productMappings;
         $record['mappings'] = $mappings;
         $record['last_synced_at'] = now()->toIso8601String();
-        $bundle[$provider] = $record;
-        $settings = is_array($store->settings) ? $store->settings : [];
-        $settings['integrations'] = $bundle;
-        $store->settings = $settings;
-        $store->save();
+        $this->saveProviderRecord($store, $provider, $record);
 
         return ['created' => $created, 'updated' => $updated];
     }

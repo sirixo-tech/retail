@@ -119,8 +119,17 @@ final class PortalAuthController extends Controller
 
         $resolved = $this->resolvePortalAccountByPhone($data['portal'], $phone, $resolvedTenantId);
         if (isset($resolved['error'])) {
-            // SEC (F-49): Return uniform 200 OK on unknown phone to prevent account enumeration
+            // SEC (F-49): Return uniform 200 OK on unknown phone to prevent account enumeration,
+            // EXCEPT when no transactional SMS carrier is configured at all in production (503 sms.not_configured).
             if (($resolved['code'] ?? '') === 'auth.not_found') {
+                if (! $this->sms->canSendForTenantOrPlatform($resolvedTenantId) && ! app()->environment(['local', 'testing'])) {
+                    return ApiResponse::error(
+                        'sms.not_configured',
+                        'Mobile OTP login is currently unavailable because no transactional SMS gateway is configured. Please sign in with Email & Password or contact your store administrator.',
+                        503
+                    );
+                }
+
                 return ApiResponse::ok([
                     'sent' => true,
                     'portal' => $data['portal'],
@@ -158,6 +167,39 @@ final class PortalAuthController extends Controller
 
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
         $otpHash = hash_hmac('sha256', $code, $this->signingKey());
+        $accountTenantId = ! empty($account['tenant_id']) ? (string) $account['tenant_id'] : $resolvedTenantId;
+
+        $smsResult = $this->sms->sendForTenantOrPlatform(
+            $accountTenantId,
+            $phone['e164'],
+            "Your SelfX {$data['portal']} portal OTP is {$code}. Valid for 10 minutes.",
+            ['event_key' => "portal.{$data['portal']}.otp"]
+        );
+        $smsDelivered = in_array($smsResult['status'], ['sent', 'logged'], true);
+
+        if (! $smsDelivered) {
+            if ($smsResult['status'] === 'quota_exceeded') {
+                return ApiResponse::error(
+                    'sms.quota_exceeded',
+                    $smsResult['detail'] ?: 'Monthly SMS limit reached for this store.',
+                    429
+                );
+            }
+            if ($smsResult['status'] === 'failed') {
+                return ApiResponse::error(
+                    'sms.failed',
+                    $smsResult['detail'] ?: 'Failed to send verification code via SMS carrier. Please try again.',
+                    502
+                );
+            }
+            if (! app()->environment(['local', 'testing'])) {
+                return ApiResponse::error(
+                    'sms.not_configured',
+                    'Mobile OTP login is currently unavailable because no transactional SMS gateway is configured. Please sign in with Email & Password or contact your store administrator.',
+                    503
+                );
+            }
+        }
 
         DB::table('portal_otp_codes')->insert([
             'id' => (string) Str::uuid7(),
@@ -170,17 +212,11 @@ final class PortalAuthController extends Controller
             'created_at' => now(),
         ]);
 
-        $channelSent = 'none';
-        $activeSms = $this->sms->active();
-        if ($activeSms && $this->sms->canSendArbitrary()) {
-            $this->sms->send($phone['e164'], "Your SelfX {$data['portal']} portal OTP is {$code}. Valid for 10 minutes.");
-            $channelSent = 'sms';
-        }
-
         $payload = [
             'sent' => true,
             'portal' => $data['portal'],
-            'channel' => $channelSent,
+            'channel' => $smsDelivered ? 'sms' : 'dev_log',
+            'via' => $smsResult['via'],
             'masked_identifier' => '******'.substr($phone['last10'], -4),
         ];
 

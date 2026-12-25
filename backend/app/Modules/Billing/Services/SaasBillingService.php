@@ -3,9 +3,16 @@
 namespace App\Modules\Billing\Services;
 
 use App\Modules\Notifications\PlatformMailer;
+use App\Modules\Payments\Support\PaytmChecksum;
+use App\Support\ApiResponse;
+use App\Support\AuditLog;
 use App\Support\LocalizationHelper;
+use App\Support\PlatformConfig;
 use App\Support\UrlResolver;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -13,6 +20,347 @@ use Illuminate\Support\Str;
 
 class SaasBillingService
 {
+    /** @var list<string> */
+    public const SUPPORTED_ONLINE_GATEWAYS = ['razorpay', 'stripe', 'phonepe', 'paytm'];
+
+    /** @var list<string> */
+    public const COMING_SOON_GATEWAYS = ['payu', 'paypal', 'paystack', 'flutterwave', 'mollie', 'dodopayments'];
+
+    public const COMING_SOON_ERROR_CODE = 'gateway.coming_soon';
+
+    public const COMING_SOON_MESSAGE = 'This payment gateway is coming soon and not yet available for live checkout.';
+
+    public function isComingSoonGateway(string $provider): bool
+    {
+        $clean = strtolower(trim($provider));
+        if (! in_array($clean, self::COMING_SOON_GATEWAYS, true)) {
+            return false;
+        }
+
+        if ((bool) config('billing.enable_coming_soon_gateways', false)) {
+            return false;
+        }
+
+        if ((bool) config("billing.gateways.{$clean}.enabled", false)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Initiate a live SaaS subscription or payment-link checkout session for any of the
+     * 4 supported gateways (razorpay, stripe, phonepe, paytm). Explicitly gates the 6
+     * unimplemented gateways behind 422 `gateway.coming_soon` unless enabled by feature flag.
+     *
+     * @param  array<string, mixed>  $gwConfig
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function initiateGatewayCheckout(string $gateway, array $gwConfig, array $context): array
+    {
+        $provider = strtolower(trim($gateway));
+        if ($this->isComingSoonGateway($provider)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => self::COMING_SOON_ERROR_CODE,
+                'error' => self::COMING_SOON_MESSAGE,
+            ];
+        }
+
+        if (! in_array($provider, self::SUPPORTED_ONLINE_GATEWAYS, true)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => 'gateway.not_configured',
+                'error' => "Payment gateway '{$provider}' is not supported.",
+            ];
+        }
+
+        if (array_key_exists('enabled', $gwConfig) && $gwConfig['enabled'] !== true) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => 'gateway.not_configured',
+                'error' => "Payment gateway '{$provider}' is not enabled on this platform.",
+            ];
+        }
+
+        if (! $this->hasRequiredGatewayCredentials($provider, $gwConfig)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => 'gateway.credentials_incomplete',
+                'error' => ucfirst($provider).' credentials are incomplete.',
+            ];
+        }
+
+        $referenceId = trim((string) ($context['reference_id'] ?? ('SAAS-'.strtoupper(Str::random(10)))));
+        $amountPaise = (int) ($context['amount_paise'] ?? 0);
+        if ($amountPaise <= 0) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => 'validation.failed',
+                'error' => 'Checkout amount must be greater than zero.',
+            ];
+        }
+
+        $currency = strtoupper(trim((string) ($context['currency'] ?? ($gwConfig['currency'] ?? 'INR')))) ?: 'INR';
+        $mode = (string) ($gwConfig['mode'] ?? 'test');
+        $tenantId = trim((string) ($context['tenant_id'] ?? ''));
+        $notes = is_array($context['notes'] ?? null) ? $context['notes'] : [];
+        $notes['reference_id'] = $referenceId;
+        if ($tenantId !== '' && ! isset($notes['tenant_id'])) {
+            $notes['tenant_id'] = $tenantId;
+        }
+
+        if ($provider === 'razorpay') {
+            try {
+                $resp = Http::timeout(10)
+                    ->withBasicAuth((string) $gwConfig['key_id'], (string) $gwConfig['key_secret'])
+                    ->post('https://api.razorpay.com/v1/orders', [
+                        'amount' => $amountPaise,
+                        'currency' => $currency,
+                        'receipt' => $referenceId,
+                        'notes' => $notes,
+                    ]);
+                if (! $resp->successful() || ! $resp->json('id')) {
+                    return [
+                        'ok' => false,
+                        'status' => 502,
+                        'code' => 'gateway.order_failed',
+                        'error' => 'Could not create Razorpay order: '.($resp->json('error.description') ?? 'HTTP '.$resp->status()),
+                    ];
+                }
+
+                return [
+                    'ok' => true,
+                    'gateway' => 'razorpay',
+                    'gateway_order_id' => (string) $resp->json('id'),
+                    'client_secret' => null,
+                    'payment_url' => null,
+                    'redirect_form' => null,
+                    'txn_token' => null,
+                    'key_id' => (string) $gwConfig['key_id'],
+                    'publishable_key' => null,
+                    'mode' => $mode,
+                    'currency' => $currency,
+                ];
+            } catch (\Throwable $e) {
+                return [
+                    'ok' => false,
+                    'status' => 502,
+                    'code' => 'gateway.unreachable',
+                    'error' => 'Could not reach Razorpay API: '.$e->getMessage(),
+                ];
+            }
+        }
+
+        if ($provider === 'stripe') {
+            try {
+                $stripePayload = [
+                    'amount' => $amountPaise,
+                    'currency' => strtolower($currency),
+                ];
+                foreach ($notes as $k => $v) {
+                    $stripePayload["metadata[{$k}]"] = (string) $v;
+                }
+                $resp = Http::timeout(10)
+                    ->asForm()
+                    ->withToken((string) $gwConfig['secret_key'])
+                    ->post('https://api.stripe.com/v1/payment_intents', $stripePayload);
+                if (! $resp->successful() || ! $resp->json('id')) {
+                    return [
+                        'ok' => false,
+                        'status' => 502,
+                        'code' => 'gateway.order_failed',
+                        'error' => 'Could not create Stripe PaymentIntent: '.($resp->json('error.message') ?? 'HTTP '.$resp->status()),
+                    ];
+                }
+
+                return [
+                    'ok' => true,
+                    'gateway' => 'stripe',
+                    'gateway_order_id' => (string) $resp->json('id'),
+                    'client_secret' => (string) $resp->json('client_secret', ''),
+                    'payment_url' => null,
+                    'redirect_form' => null,
+                    'txn_token' => null,
+                    'key_id' => (string) ($gwConfig['publishable_key'] ?? ''),
+                    'publishable_key' => (string) ($gwConfig['publishable_key'] ?? ''),
+                    'mode' => $mode,
+                    'currency' => $currency,
+                ];
+            } catch (\Throwable $e) {
+                return [
+                    'ok' => false,
+                    'status' => 502,
+                    'code' => 'gateway.unreachable',
+                    'error' => 'Could not reach Stripe API: '.$e->getMessage(),
+                ];
+            }
+        }
+
+        if ($provider === 'phonepe') {
+            $merchantId = trim((string) $gwConfig['merchant_id']);
+            $saltKey = trim((string) $gwConfig['salt_key']);
+            $saltIndex = trim((string) ($gwConfig['salt_index'] ?? '1')) ?: '1';
+            $providerId = trim((string) ($gwConfig['provider_id'] ?? ''));
+            $live = $mode === 'live';
+            $base = $live
+                ? 'https://api.phonepe.com/apis/hermes'
+                : 'https://api-preprod.phonepe.com/apis/pg-sandbox';
+            $merchantTxnId = substr(preg_replace('/[^A-Za-z0-9_-]/', '', $referenceId) ?: ('SAAS'.strtoupper(Str::random(10))), 0, 34);
+            $returnUrl = trim((string) ($context['return_url'] ?? '')) ?: UrlResolver::consoleUrl('/billing', $tenantId !== '' ? $tenantId : null);
+            $callbackUrl = trim((string) ($context['callback_url'] ?? '')) ?: UrlResolver::webhookUrl('/api/v1/public/webhooks/billing/phonepe');
+            $userSlug = preg_replace('/[^A-Za-z0-9]/', '', $tenantId) ?: 'SAAS';
+
+            $payload = [
+                'merchantId' => $merchantId,
+                'merchantTransactionId' => $merchantTxnId,
+                'merchantUserId' => substr('TENANT_'.$userSlug, 0, 36),
+                'amount' => $amountPaise,
+                'redirectUrl' => $returnUrl,
+                'redirectMode' => 'REDIRECT',
+                'callbackUrl' => $callbackUrl,
+                'paymentInstrument' => [
+                    'type' => 'PAY_PAGE',
+                ],
+            ];
+            $mobileDigits = substr(preg_replace('/\D/', '', (string) ($context['customer_phone'] ?? '')) ?? '', -10);
+            if (strlen($mobileDigits) === 10) {
+                $payload['mobileNumber'] = $mobileDigits;
+            }
+
+            $encoded = base64_encode((string) json_encode($payload, JSON_UNESCAPED_SLASHES));
+            $xVerify = hash('sha256', $encoded.'/pg/v1/pay'.$saltKey).'###'.$saltIndex;
+            $headers = [
+                'Content-Type' => 'application/json',
+                'Accept' => 'application/json',
+                'X-VERIFY' => $xVerify,
+            ];
+            if ($providerId !== '') {
+                $headers['X-PROVIDER-ID'] = $providerId;
+            }
+
+            try {
+                $resp = Http::timeout(10)
+                    ->withHeaders($headers)
+                    ->post($base.'/pg/v1/pay', ['request' => $encoded]);
+                $body = $resp->json() ?? [];
+                $redirectUrl = (string) data_get($body, 'data.instrumentResponse.redirectInfo.url', '');
+                if (! $resp->successful() || empty($body['success']) || $redirectUrl === '') {
+                    return [
+                        'ok' => false,
+                        'status' => 502,
+                        'code' => 'gateway.order_failed',
+                        'error' => 'Could not create PhonePe checkout session: '.((string) ($body['message'] ?? $body['code'] ?? ('HTTP '.$resp->status()))),
+                    ];
+                }
+
+                return [
+                    'ok' => true,
+                    'gateway' => 'phonepe',
+                    'gateway_order_id' => $merchantTxnId,
+                    'merchant_transaction_id' => $merchantTxnId,
+                    'client_secret' => null,
+                    'payment_url' => $redirectUrl,
+                    'redirect_form' => null,
+                    'txn_token' => null,
+                    'key_id' => $merchantId,
+                    'publishable_key' => null,
+                    'mode' => $mode,
+                    'currency' => 'INR',
+                ];
+            } catch (\Throwable $e) {
+                return [
+                    'ok' => false,
+                    'status' => 502,
+                    'code' => 'gateway.unreachable',
+                    'error' => 'Could not reach PhonePe API: '.$e->getMessage(),
+                ];
+            }
+        }
+
+        // Paytm All-In-One initiateTransaction
+        $mid = trim((string) $gwConfig['mid']);
+        $merchantKey = trim((string) $gwConfig['merchant_key']);
+        $live = $mode === 'live';
+        $host = $live ? 'https://securegw.paytm.in' : 'https://securegw-stage.paytm.in';
+        $website = trim((string) ($gwConfig['website'] ?? '')) ?: ($live ? 'DEFAULT' : 'WEBSTAGING');
+        $orderId = substr(preg_replace('/[^A-Za-z0-9_-]/', '', $referenceId) ?: ('PTM'.strtoupper(Str::random(10))), 0, 40);
+        $callbackUrl = trim((string) ($context['callback_url'] ?? '')) ?: UrlResolver::webhookUrl('/api/v1/public/webhooks/billing/paytm');
+        $custSlug = preg_replace('/[^A-Za-z0-9]/', '', $tenantId) ?: 'SAAS';
+
+        $body = [
+            'requestType' => 'Payment',
+            'mid' => $mid,
+            'websiteName' => $website,
+            'orderId' => $orderId,
+            'callbackUrl' => $callbackUrl,
+            'txnAmount' => [
+                'value' => number_format($amountPaise / 100, 2, '.', ''),
+                'currency' => $currency,
+            ],
+            'userInfo' => [
+                'custId' => substr('TENANT_'.$custSlug, 0, 36),
+            ],
+        ];
+        $signature = PaytmChecksum::signBody($body, $merchantKey);
+
+        try {
+            $resp = Http::timeout(10)->post(
+                $host.'/theia/api/v1/initiateTransaction?mid='.rawurlencode($mid).'&orderId='.rawurlencode($orderId),
+                [
+                    'body' => $body,
+                    'head' => ['signature' => $signature],
+                ]
+            );
+            $txnToken = (string) $resp->json('body.txnToken', '');
+            if (! $resp->successful() || $txnToken === '') {
+                return [
+                    'ok' => false,
+                    'status' => 502,
+                    'code' => 'gateway.order_failed',
+                    'error' => 'Could not create Paytm checkout session: '.((string) ($resp->json('body.resultInfo.resultMsg') ?? ('HTTP '.$resp->status()))),
+                ];
+            }
+
+            $actionUrl = $host.'/theia/api/v1/showPaymentPage?mid='.rawurlencode($mid).'&orderId='.rawurlencode($orderId);
+
+            return [
+                'ok' => true,
+                'gateway' => 'paytm',
+                'gateway_order_id' => $orderId,
+                'client_secret' => null,
+                'payment_url' => $actionUrl,
+                'txn_token' => $txnToken,
+                'redirect_form' => [
+                    'action' => $actionUrl,
+                    'method' => 'POST',
+                    'fields' => [
+                        'mid' => $mid,
+                        'orderId' => $orderId,
+                        'txnToken' => $txnToken,
+                    ],
+                ],
+                'key_id' => $mid,
+                'publishable_key' => null,
+                'mode' => $mode,
+                'currency' => $currency,
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'status' => 502,
+                'code' => 'gateway.unreachable',
+                'error' => 'Could not reach Paytm API: '.$e->getMessage(),
+            ];
+        }
+    }
+
     public function nextInvoiceNumber(): string
     {
         $legal = DB::table('platform_settings')->first();
@@ -121,17 +469,27 @@ class SaasBillingService
      */
     public function verifyGatewayPayment(string $gateway, array $gwConfig, array $pending, string $paymentId, string $signature): array
     {
+        $cleanGateway = strtolower(trim($gateway));
+        if ($this->isComingSoonGateway($cleanGateway)) {
+            return [
+                'ok' => false,
+                'status' => 422,
+                'code' => self::COMING_SOON_ERROR_CODE,
+                'error' => self::COMING_SOON_MESSAGE,
+            ];
+        }
+
         $cleanPaymentId = trim($paymentId);
         if ($cleanPaymentId === '') {
             return ['ok' => false, 'error' => 'Payment reference ID is required.'];
         }
 
         // SEC-09: Enforce single-use (gateway, gateway_payment_id) across invoices and payment links
-        if ($this->isGatewayPaymentAlreadyRedeemed($gateway, $cleanPaymentId)) {
+        if ($this->isGatewayPaymentAlreadyRedeemed($cleanGateway, $cleanPaymentId)) {
             return ['ok' => false, 'error' => 'This payment transaction has already been redeemed.'];
         }
 
-        if ($gateway === 'razorpay') {
+        if ($cleanGateway === 'razorpay') {
             $keyId = trim((string) ($gwConfig['key_id'] ?? ''));
             $keySecret = trim((string) ($gwConfig['key_secret'] ?? ''));
             $orderId = trim((string) ($pending['gateway_order_id'] ?? ''));
@@ -175,7 +533,7 @@ class SaasBillingService
             }
         }
 
-        if ($gateway === 'stripe') {
+        if ($cleanGateway === 'stripe') {
             $secretKey = trim((string) ($gwConfig['secret_key'] ?? ''));
             $expectedOrderId = trim((string) ($pending['gateway_order_id'] ?? ''));
             if ($secretKey === '' || $expectedOrderId === '') {
@@ -228,24 +586,509 @@ class SaasBillingService
             }
         }
 
-        // Other gateways: require HMAC signed with server-only gateway secret (never checkout_token)
-        $secret = '';
-        foreach (['key_secret', 'salt_key', 'merchant_key', 'secret_key', 'client_secret'] as $field) {
-            if (! empty($gwConfig[$field]) && is_string($gwConfig[$field])) {
-                $secret = $gwConfig[$field];
-                break;
+        if ($cleanGateway === 'phonepe') {
+            $merchantId = trim((string) ($gwConfig['merchant_id'] ?? ''));
+            $saltKey = trim((string) ($gwConfig['salt_key'] ?? ''));
+            $saltIndex = trim((string) ($gwConfig['salt_index'] ?? '1')) ?: '1';
+            $providerId = trim((string) ($gwConfig['provider_id'] ?? ''));
+            $merchantTxnId = trim((string) ($pending['gateway_order_id'] ?? ($pending['reference_id'] ?? '')));
+
+            if ($merchantId === '' || $saltKey === '' || $merchantTxnId === '') {
+                return ['ok' => false, 'error' => 'PhonePe merchant credentials or transaction reference missing.'];
+            }
+
+            $cleanSig = trim($signature);
+            if ($cleanSig !== '') {
+                $expectedXVerify = hash('sha256', $merchantTxnId.'|'.$cleanPaymentId.$saltKey).'###'.$saltIndex;
+                $expectedHmacOrder = hash_hmac('sha256', $merchantTxnId.'|'.$cleanPaymentId, $saltKey);
+                $expectedHmacRef = hash_hmac('sha256', (string) ($pending['reference_id'] ?? $merchantTxnId).'|'.$cleanPaymentId, $saltKey);
+                if (
+                    ! hash_equals($expectedXVerify, $cleanSig)
+                    && ! hash_equals($expectedHmacOrder, $cleanSig)
+                    && ! hash_equals($expectedHmacRef, $cleanSig)
+                ) {
+                    return ['ok' => false, 'error' => 'Invalid PhonePe payment signature.'];
+                }
+            }
+
+            $live = ((string) ($gwConfig['mode'] ?? 'test')) === 'live';
+            $base = $live
+                ? 'https://api.phonepe.com/apis/hermes'
+                : 'https://api-preprod.phonepe.com/apis/pg-sandbox';
+            $endpoint = "/pg/v1/status/{$merchantId}/{$merchantTxnId}";
+            $statusVerify = hash('sha256', $endpoint.$saltKey).'###'.$saltIndex;
+            $headers = [
+                'Content-Type' => 'application/json',
+                'Accept' => 'application/json',
+                'X-VERIFY' => $statusVerify,
+                'X-MERCHANT-ID' => $merchantId,
+            ];
+            if ($providerId !== '') {
+                $headers['X-PROVIDER-ID'] = $providerId;
+            }
+
+            try {
+                $resp = Http::timeout(10)->withHeaders($headers)->get($base.$endpoint);
+                if (! $resp->successful()) {
+                    return ['ok' => false, 'error' => 'PhonePe payment status lookup failed (HTTP '.$resp->status().').'];
+                }
+
+                $code = strtoupper((string) $resp->json('code', ''));
+                $state = strtoupper((string) $resp->json('data.state', ''));
+                $paidAmount = (int) $resp->json('data.amount', 0);
+                $respMerchantTxnId = trim((string) $resp->json('data.merchantTransactionId', ''));
+                $expectedAmount = (int) ($pending['amount_paise'] ?? 0);
+
+                $isPaid = in_array($code, ['PAYMENT_SUCCESS', 'PAYMENT_COMPLETED'], true)
+                    || in_array($state, ['COMPLETED', 'SUCCESS'], true);
+                if (! $isPaid) {
+                    return ['ok' => false, 'error' => "PhonePe payment status is '{$code}' ({$state}), expected PAYMENT_SUCCESS."];
+                }
+                if ($paidAmount <= 0 || $paidAmount < $expectedAmount) {
+                    return ['ok' => false, 'error' => 'PhonePe paid amount is less than expected total.'];
+                }
+                if ($respMerchantTxnId !== '' && ! hash_equals($merchantTxnId, $respMerchantTxnId)) {
+                    return ['ok' => false, 'error' => 'PhonePe merchantTransactionId mismatch.'];
+                }
+
+                return ['ok' => true];
+            } catch (\Throwable $e) {
+                return ['ok' => false, 'error' => 'Could not verify payment with PhonePe: '.$e->getMessage()];
             }
         }
-        if ($secret === '') {
-            return ['ok' => false, 'error' => 'Gateway secret key not configured for server verification.'];
+
+        if ($cleanGateway === 'paytm') {
+            $mid = trim((string) ($gwConfig['mid'] ?? ''));
+            $merchantKey = trim((string) ($gwConfig['merchant_key'] ?? ''));
+            $orderId = trim((string) ($pending['gateway_order_id'] ?? ($pending['reference_id'] ?? '')));
+
+            if ($mid === '' || $merchantKey === '' || $orderId === '') {
+                return ['ok' => false, 'error' => 'Paytm merchant credentials or order ID missing.'];
+            }
+
+            $cleanSig = trim($signature);
+            if ($cleanSig !== '') {
+                $checksumOk = PaytmChecksum::verify($orderId.'|'.$cleanPaymentId, $merchantKey, $cleanSig);
+                $hmacOrderOk = hash_equals(hash_hmac('sha256', $orderId.'|'.$cleanPaymentId, $merchantKey), $cleanSig);
+                $hmacRefOk = hash_equals(hash_hmac('sha256', (string) ($pending['reference_id'] ?? $orderId).'|'.$cleanPaymentId, $merchantKey), $cleanSig);
+                if (! $checksumOk && ! $hmacOrderOk && ! $hmacRefOk) {
+                    return ['ok' => false, 'error' => 'Invalid Paytm payment checksum signature.'];
+                }
+            }
+
+            $live = ((string) ($gwConfig['mode'] ?? 'test')) === 'live';
+            $host = $live ? 'https://securegw.paytm.in' : 'https://securegw-stage.paytm.in';
+            $body = ['mid' => $mid, 'orderId' => $orderId];
+
+            try {
+                $resp = Http::timeout(10)->post($host.'/v3/order/status', [
+                    'body' => $body,
+                    'head' => ['signature' => PaytmChecksum::signBody($body, $merchantKey)],
+                ]);
+                if (! $resp->successful()) {
+                    return ['ok' => false, 'error' => 'Paytm order status lookup failed (HTTP '.$resp->status().').'];
+                }
+
+                $resultStatus = strtoupper((string) $resp->json('body.resultInfo.resultStatus', ''));
+                if ($resultStatus !== 'TXN_SUCCESS') {
+                    return ['ok' => false, 'error' => "Paytm payment status is '{$resultStatus}', expected TXN_SUCCESS."];
+                }
+
+                $paidPaise = (int) round(((float) $resp->json('body.txnAmount', 0)) * 100);
+                $expectedAmount = (int) ($pending['amount_paise'] ?? 0);
+                if ($paidPaise <= 0 || ($paidPaise + 1) < $expectedAmount) {
+                    return ['ok' => false, 'error' => 'Paytm transaction amount is less than expected total.'];
+                }
+
+                $respTxnId = trim((string) $resp->json('body.txnId', ''));
+                if ($respTxnId !== '' && $cleanPaymentId !== $orderId && ! hash_equals($respTxnId, $cleanPaymentId)) {
+                    return ['ok' => false, 'error' => 'Paytm transaction ID mismatch.'];
+                }
+
+                return ['ok' => true];
+            } catch (\Throwable $e) {
+                return ['ok' => false, 'error' => 'Could not verify payment with Paytm: '.$e->getMessage()];
+            }
         }
 
-        $expectedRef = hash_hmac('sha256', ($pending['reference_id'] ?? '').'|'.$cleanPaymentId, $secret);
-        if (! hash_equals($expectedRef, $signature)) {
-            return ['ok' => false, 'error' => 'Server-side gateway signature verification failed.'];
+        return ['ok' => false, 'error' => "Unsupported payment gateway '{$cleanGateway}'."];
+    }
+
+    /**
+     * Handle SaaS billing & Payment Link webhooks across all 4 live gateways
+     * (razorpay, stripe, phonepe, paytm). Reconciles both `platform_sub_checkout_*`
+     * subscription checkouts and `platform_paylink_*` payment links idempotently.
+     */
+    public function handleSaasWebhook(Request $request, string $provider): JsonResponse
+    {
+        $cleanProvider = strtolower(trim($provider));
+        if ($this->isComingSoonGateway($cleanProvider)) {
+            return ApiResponse::error(
+                self::COMING_SOON_ERROR_CODE,
+                self::COMING_SOON_MESSAGE,
+                422
+            );
         }
 
-        return ['ok' => true];
+        $rawBody = $request->getContent();
+        $platformConfig = PlatformConfig::all();
+        $gwConfig = is_array($platformConfig['gateways'][$cleanProvider] ?? null) ? $platformConfig['gateways'][$cleanProvider] : [];
+
+        $payload = [];
+        $eventId = '';
+        $eventType = '';
+        $referenceId = '';
+        $paymentId = '';
+        $paymentLinkIdHint = '';
+        $webhookAmount = 0;
+        $isSuccessEvent = false;
+
+        if ($cleanProvider === 'razorpay') {
+            $webhookSecret = trim((string) ($gwConfig['webhook_secret'] ?? ''));
+            if ($webhookSecret === '') {
+                return ApiResponse::error('webhook.not_configured', 'Webhook secret is not configured for razorpay.', 422);
+            }
+            $sig = (string) $request->header('X-Razorpay-Signature', '');
+            $expected = hash_hmac('sha256', $rawBody, $webhookSecret);
+            if ($sig === '' || ! hash_equals($expected, $sig)) {
+                return ApiResponse::error('webhook.invalid_signature', 'Invalid Razorpay webhook signature.', 401);
+            }
+            $payload = json_decode($rawBody, true) ?: [];
+            $paymentEntity = data_get($payload, 'payload.payment.entity', []);
+            $orderEntity = data_get($payload, 'payload.order.entity', []);
+            $eventId = (string) ($request->header('X-Razorpay-Event-Id') ?: ($payload['event'] ?? 'evt').':'.data_get($paymentEntity, 'id', md5($rawBody)));
+            $eventType = (string) ($payload['event'] ?? '');
+            $referenceId = (string) (
+                data_get($paymentEntity, 'notes.reference_id')
+                ?: data_get($orderEntity, 'notes.reference_id')
+                ?: data_get($orderEntity, 'receipt', '')
+            );
+            $paymentLinkIdHint = (string) (
+                data_get($paymentEntity, 'notes.payment_link_id')
+                ?: data_get($orderEntity, 'notes.payment_link_id', '')
+            );
+            $paymentId = (string) data_get($paymentEntity, 'id', '');
+            $webhookAmount = (int) data_get($paymentEntity, 'amount', data_get($orderEntity, 'amount_paid', 0));
+            $isSuccessEvent = in_array($eventType, ['payment.captured', 'order.paid'], true);
+        } elseif ($cleanProvider === 'stripe') {
+            $webhookSecret = trim((string) ($gwConfig['webhook_secret'] ?? ''));
+            if ($webhookSecret === '') {
+                return ApiResponse::error('webhook.not_configured', 'Webhook secret is not configured for stripe.', 422);
+            }
+            $sigHeader = (string) $request->header('Stripe-Signature', '');
+            $parts = [];
+            foreach (explode(',', $sigHeader) as $kv) {
+                $pair = explode('=', trim($kv), 2);
+                if (count($pair) === 2) {
+                    $parts[$pair[0]] = $pair[1];
+                }
+            }
+            $ts = $parts['t'] ?? '';
+            $v1 = $parts['v1'] ?? '';
+            if ($ts === '' || ! ctype_digit($ts) || abs(time() - (int) $ts) > 300) {
+                return ApiResponse::error('webhook.expired_timestamp', 'Stripe webhook timestamp is outside tolerance.', 401);
+            }
+            $expected = hash_hmac('sha256', $ts.'.'.$rawBody, $webhookSecret);
+            if ($v1 === '' || ! hash_equals($expected, $v1)) {
+                return ApiResponse::error('webhook.invalid_signature', 'Invalid Stripe webhook signature.', 401);
+            }
+            $payload = json_decode($rawBody, true) ?: [];
+            $eventId = (string) ($payload['id'] ?? md5($rawBody));
+            $eventType = (string) ($payload['type'] ?? '');
+            $referenceId = (string) data_get($payload, 'data.object.metadata.reference_id', '');
+            $paymentLinkIdHint = (string) data_get($payload, 'data.object.metadata.payment_link_id', '');
+            $paymentId = (string) data_get($payload, 'data.object.id', '');
+            $webhookAmount = (int) data_get($payload, 'data.object.amount_received', data_get($payload, 'data.object.amount', 0));
+            $isSuccessEvent = in_array($eventType, ['payment_intent.succeeded', 'checkout.session.completed'], true);
+        } elseif ($cleanProvider === 'phonepe') {
+            $saltKey = trim((string) ($gwConfig['salt_key'] ?? ''));
+            $saltIndex = trim((string) ($gwConfig['salt_index'] ?? '1')) ?: '1';
+            if ($saltKey === '') {
+                return ApiResponse::error('webhook.not_configured', 'PhonePe salt_key is not configured.', 422);
+            }
+            $jsonBody = json_decode($rawBody, true);
+            $encoded = is_array($jsonBody) && is_string($jsonBody['response'] ?? null)
+                ? (string) $jsonBody['response']
+                : (string) $request->post('response', '');
+            if ($encoded === '') {
+                return ApiResponse::error('webhook.invalid_payload', 'Missing PhonePe base64 response payload.', 400);
+            }
+            $sig = trim((string) $request->header('X-VERIFY', ''));
+            $expected = hash('sha256', $encoded.$saltKey).'###'.$saltIndex;
+            if ($sig === '' || ! hash_equals($expected, $sig)) {
+                return ApiResponse::error('webhook.invalid_signature', 'Invalid PhonePe X-VERIFY webhook signature.', 401);
+            }
+            $decoded = json_decode(base64_decode($encoded, true) ?: '', true);
+            if (! is_array($decoded)) {
+                return ApiResponse::error('webhook.invalid_payload', 'Malformed PhonePe response payload.', 400);
+            }
+            $payload = $decoded;
+            $code = strtoupper((string) ($decoded['code'] ?? ''));
+            $state = strtoupper((string) data_get($decoded, 'data.state', ''));
+            $merchantTxnId = trim((string) data_get($decoded, 'data.merchantTransactionId', ''));
+            $phonePeTxnId = trim((string) data_get($decoded, 'data.transactionId', ''));
+            $referenceId = $merchantTxnId;
+            $paymentId = $phonePeTxnId !== '' ? $phonePeTxnId : $merchantTxnId;
+            $webhookAmount = (int) data_get($decoded, 'data.amount', 0);
+            $eventType = $code !== '' ? $code : ($state !== '' ? $state : 'PHONEPE_CALLBACK');
+            $eventId = 'phonepe:'.$merchantTxnId.':'.$paymentId.':'.$eventType;
+            $isSuccessEvent = in_array($code, ['PAYMENT_SUCCESS', 'PAYMENT_COMPLETED'], true)
+                || in_array($state, ['COMPLETED', 'SUCCESS'], true);
+        } elseif ($cleanProvider === 'paytm') {
+            $merchantKey = trim((string) ($gwConfig['merchant_key'] ?? ''));
+            if ($merchantKey === '') {
+                return ApiResponse::error('webhook.not_configured', 'Paytm merchant_key is not configured.', 422);
+            }
+            $jsonBody = json_decode($rawBody, true);
+            if (is_array($jsonBody) && is_array($jsonBody['body'] ?? null) && is_string(data_get($jsonBody, 'head.signature'))) {
+                $bodyJson = (string) json_encode($jsonBody['body'], JSON_UNESCAPED_SLASHES);
+                $sig = (string) data_get($jsonBody, 'head.signature');
+                if (! PaytmChecksum::verify($bodyJson, $merchantKey, $sig)) {
+                    return ApiResponse::error('webhook.invalid_signature', 'Invalid Paytm JSON webhook checksum.', 401);
+                }
+                $params = $jsonBody['body'];
+            } else {
+                $params = $request->post();
+                if (! is_array($params) || $params === []) {
+                    $params = is_array($jsonBody) ? $jsonBody : [];
+                }
+                $checksum = trim((string) ($params['CHECKSUMHASH'] ?? ''));
+                if ($checksum === '' || ! PaytmChecksum::verifyParams($params, $merchantKey, $checksum)) {
+                    return ApiResponse::error('webhook.invalid_signature', 'Invalid Paytm CHECKSUMHASH webhook signature.', 401);
+                }
+            }
+
+            $payload = $params;
+            $referenceId = trim((string) ($params['ORDERID'] ?? ($params['orderId'] ?? '')));
+            $paymentId = trim((string) ($params['TXNID'] ?? ($params['txnId'] ?? $referenceId)));
+            $txnStatus = strtoupper(trim((string) ($params['STATUS'] ?? data_get($params, 'resultInfo.resultStatus', ''))));
+            $rawTxnAmount = $params['TXNAMOUNT'] ?? ($params['txnAmount'] ?? 0);
+            $webhookAmount = (int) round(((float) $rawTxnAmount) * 100);
+            $eventType = $txnStatus !== '' ? $txnStatus : 'PAYTM_CALLBACK';
+            $eventId = 'paytm:'.$referenceId.':'.$paymentId.':'.$eventType;
+            $isSuccessEvent = $txnStatus === 'TXN_SUCCESS';
+        } else {
+            return ApiResponse::error('webhook.unsupported_provider', "SaaS billing webhook not supported for {$cleanProvider}.", 422);
+        }
+
+        // Strict idempotency check
+        if (DB::table('billing_webhook_events')->where('provider', $cleanProvider)->where('event_id', $eventId)->exists()) {
+            return ApiResponse::ok(['received' => true, 'duplicate' => true]);
+        }
+
+        $status = 'ignored';
+        $reconciledTarget = null;
+
+        if ($isSuccessEvent && ($referenceId !== '' || $paymentLinkIdHint !== '')) {
+            $resolvedPaymentRef = $paymentId !== '' ? $paymentId : $referenceId;
+
+            // 1. Check SaaS Subscription checkout session (`platform_sub_checkout_*`)
+            if ($referenceId !== '' && is_array(Cache::get('platform_sub_checkout_'.$referenceId))) {
+                $lock = Cache::lock('billing_checkout_confirm_'.$referenceId, 15);
+                if ($lock->get()) {
+                    try {
+                        $pending = Cache::get('platform_sub_checkout_'.$referenceId);
+                        if (is_array($pending) && ! empty($pending['tenant_id'])) {
+                            $expectedAmount = (int) ($pending['amount_paise'] ?? 0);
+                            $amountOk = $webhookAmount <= 0
+                                ? ($expectedAmount <= 0)
+                                : (($webhookAmount + 1) >= $expectedAmount);
+
+                            if ($amountOk && ! $this->isGatewayPaymentAlreadyRedeemed($cleanProvider, $resolvedPaymentRef)) {
+                                $now = now();
+                                $periodEnd = ($pending['cycle'] ?? 'monthly') === 'annual' ? $now->copy()->addYear() : $now->copy()->addMonth();
+                                $targetTenantId = (string) $pending['tenant_id'];
+
+                                DB::transaction(function () use ($targetTenantId, $pending, $cleanProvider, $resolvedPaymentRef, $now, $periodEnd): void {
+                                    if ($this->isGatewayPaymentAlreadyRedeemed($cleanProvider, $resolvedPaymentRef)) {
+                                        return;
+                                    }
+                                    $existing = DB::table('subscriptions')->where('tenant_id', $targetTenantId)->lockForUpdate()->first();
+                                    $subId = $existing ? (string) $existing->id : (string) Str::uuid7();
+                                    $subFields = [
+                                        'plan_id' => $pending['plan_id'],
+                                        'plan_price_id' => $pending['plan_price_id'],
+                                        'status' => 'active',
+                                        'cancel_at_period_end' => false,
+                                        'cancelled_at' => null,
+                                        'trial_ends_at' => null,
+                                        'dunning_attempts' => 0,
+                                        'current_period_start' => $now,
+                                        'current_period_end' => $periodEnd,
+                                        'updated_at' => $now,
+                                    ];
+                                    if (Schema::hasColumn('subscriptions', 'grace_ends_at')) {
+                                        $subFields['grace_ends_at'] = null;
+                                    }
+                                    if ($existing) {
+                                        DB::table('subscriptions')->where('id', $existing->id)->update($subFields);
+                                    } else {
+                                        DB::table('subscriptions')->insert(array_merge([
+                                            'id' => $subId,
+                                            'tenant_id' => $targetTenantId,
+                                            'created_at' => $now,
+                                        ], $subFields));
+                                    }
+
+                                    DB::table('tenants')
+                                        ->where('id', $targetTenantId)
+                                        ->whereIn('status', ['suspended', 'past_due', 'inactive'])
+                                        ->update([
+                                            'status' => 'active',
+                                            'updated_at' => $now,
+                                        ]);
+
+                                    $this->createInvoice(
+                                        $targetTenantId,
+                                        $subId,
+                                        (int) ($pending['raw_subtotal_paise'] ?? $pending['subtotal_paise'] ?? $pending['amount_paise']),
+                                        $now,
+                                        $periodEnd,
+                                        'paid',
+                                        [
+                                            'credit_applied_paise' => (int) ($pending['proration_credit_paise'] ?? 0),
+                                            'payment_gateway' => $cleanProvider,
+                                            'payment_reference' => $resolvedPaymentRef,
+                                            'paid_at' => $now,
+                                        ]
+                                    );
+                                });
+
+                                Cache::forget('platform_sub_checkout_'.$referenceId);
+                                $status = 'processed';
+                                $reconciledTarget = 'subscription';
+                            }
+                        }
+                    } finally {
+                        $lock->release();
+                    }
+                }
+            }
+
+            // 2. Check Platform Payment Link checkout session (`platform_paylink_*` or metadata `payment_link_id`)
+            if ($status === 'ignored') {
+                $pendingPaylink = $referenceId !== '' ? Cache::get('platform_paylink_'.$referenceId) : null;
+                $targetLinkId = is_array($pendingPaylink)
+                    ? trim((string) ($pendingPaylink['payment_link_id'] ?? ''))
+                    : trim($paymentLinkIdHint);
+
+                if ($targetLinkId !== '') {
+                    $lockKey = 'paylink_confirm_'.($referenceId !== '' ? $referenceId : $targetLinkId);
+                    $lock = Cache::lock($lockKey, 15);
+                    if ($lock->get()) {
+                        try {
+                            $pendingFresh = $referenceId !== '' ? Cache::get('platform_paylink_'.$referenceId) : null;
+                            $expectedAmount = is_array($pendingFresh) ? (int) ($pendingFresh['amount_paise'] ?? 0) : 0;
+
+                            $txResult = DB::transaction(function () use ($targetLinkId, $cleanProvider, $resolvedPaymentRef, $webhookAmount, $expectedAmount): array {
+                                $locked = DB::table('billing_payment_links')->where('id', $targetLinkId)->lockForUpdate()->first();
+                                if (! $locked) {
+                                    return ['status' => 'ignored'];
+                                }
+                                if ($locked->status === 'paid' && ! empty($locked->invoice_id)) {
+                                    return ['status' => 'already_paid', 'link' => $locked];
+                                }
+                                if ($locked->status === 'cancelled') {
+                                    return ['status' => 'ignored'];
+                                }
+
+                                $requiredAmount = $expectedAmount > 0 ? $expectedAmount : (int) $locked->amount_paise;
+                                if ($requiredAmount > 0 && ($webhookAmount <= 0 || ($webhookAmount + 1) < $requiredAmount)) {
+                                    return ['status' => 'amount_mismatch'];
+                                }
+
+                                if ($this->isGatewayPaymentAlreadyRedeemed($cleanProvider, $resolvedPaymentRef)) {
+                                    return ['status' => 'duplicate_reference'];
+                                }
+
+                                $now = now();
+                                $invoice = $this->createPaymentLinkInvoice($locked, 'paid', [
+                                    'payment_gateway' => $cleanProvider,
+                                    'payment_reference' => $resolvedPaymentRef,
+                                    'paid_at' => $now,
+                                ]);
+
+                                DB::table('billing_payment_links')->where('id', $locked->id)->update([
+                                    'status' => 'paid',
+                                    'paid_at' => $now,
+                                    'payment_gateway' => $cleanProvider,
+                                    'payment_reference' => $resolvedPaymentRef,
+                                    'invoice_id' => (string) $invoice->id,
+                                    'updated_at' => $now,
+                                ]);
+
+                                if (Schema::hasTable('billing_utrs')) {
+                                    DB::table('billing_utrs')
+                                        ->where('invoice_id', $invoice->id)
+                                        ->where('status', 'pending')
+                                        ->update([
+                                            'status' => 'approved',
+                                            'review_note' => 'Settled automatically via '.$cleanProvider.' webhook.',
+                                            'reviewed_at' => $now,
+                                            'updated_at' => $now,
+                                        ]);
+                                }
+
+                                return [
+                                    'status' => 'processed',
+                                    'link' => DB::table('billing_payment_links')->where('id', $locked->id)->first(),
+                                    'invoice' => $invoice,
+                                ];
+                            });
+
+                            if (($txResult['status'] ?? '') === 'processed') {
+                                $status = 'processed';
+                                $reconciledTarget = 'payment_link';
+                                if ($referenceId !== '') {
+                                    Cache::forget('platform_paylink_'.$referenceId);
+                                }
+                                $linkObj = $txResult['link'] ?? null;
+                                $invObj = $txResult['invoice'] ?? null;
+                                if (is_object($linkObj)) {
+                                    AuditLog::write(
+                                        (string) $linkObj->tenant_id,
+                                        null,
+                                        'billing.payment_link_paid_webhook',
+                                        (string) $linkObj->code,
+                                        [
+                                            'gateway' => $cleanProvider,
+                                            'payment_id' => $resolvedPaymentRef,
+                                            'invoice_id' => is_object($invObj) ? (string) $invObj->id : null,
+                                        ]
+                                    );
+                                }
+                            } elseif (($txResult['status'] ?? '') === 'already_paid') {
+                                $status = 'already_paid';
+                                $reconciledTarget = 'payment_link';
+                                if ($referenceId !== '') {
+                                    Cache::forget('platform_paylink_'.$referenceId);
+                                }
+                            }
+                        } finally {
+                            $lock->release();
+                        }
+                    }
+                }
+            }
+        }
+
+        DB::table('billing_webhook_events')->insert([
+            'id' => (string) Str::uuid7(),
+            'provider' => $cleanProvider,
+            'event_id' => $eventId,
+            'event_type' => $eventType,
+            'status' => $status,
+            'payload' => json_encode($payload),
+            'processed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return ApiResponse::ok([
+            'received' => true,
+            'status' => $status,
+            'target' => $reconciledTarget,
+        ]);
     }
 
     public function isGatewayPaymentAlreadyRedeemed(string $gateway, string $paymentId): bool
@@ -293,6 +1136,16 @@ class SaasBillingService
      */
     public function testGatewayConnection(string $provider, array $cfg): array
     {
+        $provider = strtolower(trim($provider));
+        if ($this->isComingSoonGateway($provider)) {
+            return [
+                'ok' => false,
+                'status_code' => 422,
+                'code' => self::COMING_SOON_ERROR_CODE,
+                'message' => self::COMING_SOON_MESSAGE,
+            ];
+        }
+
         try {
             if ($provider === 'razorpay') {
                 $resp = Http::timeout(8)
@@ -379,8 +1232,23 @@ class SaasBillingService
                     : ['ok' => false, 'message' => 'Bank account number and IFSC are required.'];
             }
 
-            // PhonePe / Paytm / PayU require signed transaction payloads without a lightweight ping endpoint
-            return ['ok' => true, 'message' => ucfirst($provider).' credentials format verified (signed checkout gateway).'];
+            if ($provider === 'phonepe') {
+                $ok = $this->hasRequiredGatewayCredentials('phonepe', $cfg);
+
+                return $ok
+                    ? ['ok' => true, 'message' => 'PhonePe Merchant ID and Salt Key validated (signed PG checkout ready).']
+                    : ['ok' => false, 'message' => 'PhonePe Merchant ID and Salt Key are required.'];
+            }
+
+            if ($provider === 'paytm') {
+                $ok = $this->hasRequiredGatewayCredentials('paytm', $cfg);
+
+                return $ok
+                    ? ['ok' => true, 'message' => 'Paytm MID and Merchant Key validated (signed checksum checkout ready).']
+                    : ['ok' => false, 'message' => 'Paytm MID and Merchant Key are required.'];
+            }
+
+            return ['ok' => false, 'message' => "Unsupported gateway '{$provider}'."];
         } catch (\Throwable $e) {
             return ['ok' => false, 'message' => 'Connection error reaching '.$provider.': '.$e->getMessage()];
         }
