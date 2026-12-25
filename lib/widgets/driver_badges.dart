@@ -33,7 +33,7 @@ class PaymentModeBadge extends StatelessWidget {
             const SizedBox(width: 5),
             Text(
               showAmount
-                  ? 'COD COLLECT ${DriverType.money(order.totalPaise)}'
+                  ? 'COD COLLECT ${DriverType.money(order.cashToCollectPaise)}'
                   : 'COD COLLECT',
               style: DriverType.tabular(
                 fontSize: 11,
@@ -59,7 +59,11 @@ class PaymentModeBadge extends StatelessWidget {
           Icon(Icons.verified_rounded, size: 13, color: p.mintInk),
           const SizedBox(width: 5),
           Text(
-            order.isCod ? 'COD PAID' : 'PREPAID',
+            order.isCod
+                ? (!order.isPaid && order.giftCardDiscountPaise > 0
+                    ? 'GIFT CARD PAID'
+                    : 'COD PAID')
+                : 'PREPAID',
             style: DriverType.tabular(
               fontSize: 11,
               fontWeight: FontWeight.w800,

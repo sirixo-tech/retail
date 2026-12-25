@@ -110,7 +110,10 @@ class OrderExecutionScreen extends StatelessWidget {
                             order.needsCodCollection
                                 ? 'Collect Cash on Delivery (${order.paymentMethod.toUpperCase()})'
                                 : (order.isCod
-                                    ? 'COD Already Paid (${order.paymentStatus.toUpperCase()}) — No Cash Collection'
+                                    ? (!order.isPaid &&
+                                            order.giftCardDiscountPaise > 0
+                                        ? 'Paid via Gift Card — No Cash Collection'
+                                        : 'COD Already Paid (${order.paymentStatus.toUpperCase()}) — No Cash Collection')
                                     : 'Prepaid Order — No Cash Collection'),
                             style: TextStyle(
                               fontFamily: DriverType.fontFamily,
@@ -128,7 +131,10 @@ class OrderExecutionScreen extends StatelessWidget {
                                     ? 'Collect exact cash before completing OTP handover.'
                                     : 'Collect exact cash before completing doorstep drop.')
                                 : (order.isCod
-                                    ? 'Already paid (${order.paymentStatus}). Do not collect cash.'
+                                    ? (!order.isPaid &&
+                                            order.giftCardDiscountPaise > 0
+                                        ? 'Covered by Gift Card. Do not collect cash.'
+                                        : 'Already paid (${order.paymentStatus}). Do not collect cash.')
                                     : (order.otpRequired
                                         ? 'Payment verified online. Complete 6-digit OTP handover.'
                                         : 'Payment verified online. Complete contactless doorstep delivery with photo proof.')),
@@ -140,12 +146,34 @@ class OrderExecutionScreen extends StatelessWidget {
                                   : p.mintInk,
                             ),
                           ),
+                          if (order.isCod &&
+                              order.giftCardDiscountPaise > 0) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Order total ${DriverType.money(order.totalPaise)} · '
+                              '${DriverType.money(order.giftCardDiscountPaise)} paid via Gift Card · '
+                              'Collect ${DriverType.money(order.needsCodCollection ? order.cashToCollectPaise : 0)} cash',
+                              key: const Key('cod_gift_card_helper_note'),
+                              style: DriverType.tabular(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: order.needsCodCollection
+                                    ? p.amberInk
+                                    : p.mintInk,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      DriverType.money(order.totalPaise),
+                      DriverType.money(
+                        order.needsCodCollection
+                            ? order.cashToCollectPaise
+                            : order.totalPaise,
+                      ),
+                      key: const Key('order_payment_banner_amount'),
                       style: DriverType.tabular(
                         fontSize: 17,
                         fontWeight: FontWeight.w800,
@@ -393,6 +421,51 @@ class OrderExecutionScreen extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (order.giftCardDiscountPaise > 0) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Paid via Gift Card',
+                            style: Theme.of(context).textTheme.bodyMedium,
+                          ),
+                          Text(
+                            '-${DriverType.money(order.giftCardDiscountPaise)}',
+                            style: DriverType.tabular(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.mintInk,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (order.needsCodCollection) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Cash to Collect (COD)',
+                              style: TextStyle(
+                                fontFamily: DriverType.fontFamily,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: p.amberInk,
+                              ),
+                            ),
+                            Text(
+                              DriverType.money(order.cashToCollectPaise),
+                              style: DriverType.tabular(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: p.amberInk,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
@@ -470,10 +543,10 @@ class OrderExecutionScreen extends StatelessWidget {
         label: Text(
           order.otpRequired
               ? (order.needsCodCollection
-                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete (OTP)'
+                  ? 'Collect ${DriverType.money(order.cashToCollectPaise)} & Complete (OTP)'
                   : 'Complete Handover (6-Digit OTP)')
               : (order.needsCodCollection
-                  ? 'Collect ${DriverType.money(order.totalPaise)} & Complete Delivery'
+                  ? 'Collect ${DriverType.money(order.cashToCollectPaise)} & Complete Delivery'
                   : 'Complete Contactless Delivery'),
         ),
       );
@@ -785,7 +858,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
     final needsCod = widget.order.needsCodCollection;
     if (needsCod && !_codConfirmed) {
       DriverToast.warning(
-        'Confirm cash collection of ${DriverType.money(widget.order.totalPaise)} first',
+        'Confirm cash collection of ${DriverType.money(widget.order.cashToCollectPaise)} first',
       );
       return;
     }
@@ -794,10 +867,12 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
       return;
     }
     setState(() => _submitting = true);
-    // F-05: Never send fake 0 for unpaid COD; send exact server order total for unpaid COD
-    // and omit cod_collected_paise for prepaid / already-paid COD orders.
+    // F-05: Never send fake 0 for unpaid COD; send exact cash-to-collect (cod_due_paise, accounting
+    // for partial Gift Card / wallet credit) for unpaid COD and omit for prepaid / already-paid COD orders.
     final int? codAmountPaise =
-        needsCod && widget.order.totalPaise > 0 ? widget.order.totalPaise : null;
+        needsCod && widget.order.cashToCollectPaise > 0
+            ? widget.order.cashToCollectPaise
+            : null;
     final ok = await widget.state.updateOrderStatus(
       widget.order.id,
       status: 'delivered',
@@ -899,7 +974,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Collect ${DriverType.money(widget.order.totalPaise)} Cash',
+                                'Collect ${DriverType.money(widget.order.cashToCollectPaise)} Cash',
                                 style: DriverType.tabular(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w800,
@@ -909,6 +984,20 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                             ),
                           ],
                         ),
+                        if (widget.order.giftCardDiscountPaise > 0) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Order total ${DriverType.money(widget.order.totalPaise)} · '
+                            '${DriverType.money(widget.order.giftCardDiscountPaise)} paid via Gift Card · '
+                            'Collect ${DriverType.money(widget.order.cashToCollectPaise)} cash',
+                            key: const Key('handover_cod_gift_card_note'),
+                            style: DriverType.tabular(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: p.amberInk,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         CheckboxListTile(
                           key: const Key('handover_cod_checkbox'),
@@ -919,7 +1008,7 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                           controlAffinity: ListTileControlAffinity.leading,
                           activeColor: DriverColors.brand,
                           title: Text(
-                            'I have collected ${DriverType.money(widget.order.totalPaise)} cash from the customer',
+                            'I have collected ${DriverType.money(widget.order.cashToCollectPaise)} cash from the customer',
                             style: TextStyle(
                               fontFamily: DriverType.fontFamily,
                               fontSize: 13,
@@ -952,7 +1041,10 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                       Expanded(
                         child: Text(
                           widget.order.isCod
-                              ? 'COD Already Paid (${widget.order.paymentStatus.toUpperCase()}) — Collect ₹0 Cash'
+                              ? (!widget.order.isPaid &&
+                                      widget.order.giftCardDiscountPaise > 0
+                                  ? 'Paid via Gift Card — Collect ₹0 Cash'
+                                  : 'COD Already Paid (${widget.order.paymentStatus.toUpperCase()}) — Collect ₹0 Cash')
                               : 'Prepaid Online — Collect ₹0 Cash',
                           style: TextStyle(
                             fontFamily: DriverType.fontFamily,

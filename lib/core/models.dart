@@ -39,6 +39,18 @@ int _asInt(dynamic v, [int fallback = 0]) {
   return fallback;
 }
 
+int? _asNullableInt(dynamic v) {
+  if (v == null) return null;
+  if (v is int) return v;
+  if (v is num) return v.round();
+  if (v is String) {
+    final trimmed = v.trim();
+    if (trimmed.isEmpty) return null;
+    return int.tryParse(trimmed) ?? double.tryParse(trimmed)?.round();
+  }
+  return null;
+}
+
 bool _asBool(dynamic v, [bool fallback = false]) {
   if (v == null) return fallback;
   if (v is bool) return v;
@@ -449,6 +461,8 @@ class DeliveryOrder {
     this.storeLng,
     this.storeHasCoordinates = false,
     required this.totalPaise,
+    this.codDuePaise,
+    this.giftCardDiscountPaise = 0,
     this.deliveryFeePaise = 0,
     this.earningPaise = 0,
     this.paymentMethod = 'cod',
@@ -492,6 +506,8 @@ class DeliveryOrder {
   final double? storeLng;
   final bool storeHasCoordinates;
   final int totalPaise;
+  final int? codDuePaise;
+  final int giftCardDiscountPaise;
   final int deliveryFeePaise;
   final int earningPaise;
   final String paymentMethod;
@@ -527,6 +543,9 @@ class DeliveryOrder {
     return 'Customer contact via chat';
   }
 
+  /// Exact cash amount to collect on COD deliveries (accounts for partial Gift Card / wallet credit).
+  int get cashToCollectPaise => codDuePaise ?? totalPaise;
+
   /// BOTH `cod` AND `pay_at_store` are cash-on-delivery orders!
   bool get isCod => paymentMethod == 'cod' || paymentMethod == 'pay_at_store';
 
@@ -535,7 +554,7 @@ class DeliveryOrder {
       paymentStatus == 'paid' ||
       paymentStatus == 'succeeded';
 
-  bool get needsCodCollection => isCod && !isPaid;
+  bool get needsCodCollection => isCod && !isPaid && cashToCollectPaise > 0;
 
   DateTime? get createdAtDate => parseServerDateTime(createdAt);
   DateTime? get updatedAtDate => parseServerDateTime(updatedAt);
@@ -622,6 +641,8 @@ class DeliveryOrder {
       storeLng: storeLng,
       storeHasCoordinates: storeHasCoordinates,
       totalPaise: totalPaise,
+      codDuePaise: codDuePaise,
+      giftCardDiscountPaise: giftCardDiscountPaise,
       deliveryFeePaise: deliveryFeePaise,
       earningPaise: earningPaise,
       paymentMethod: paymentMethod,
@@ -653,6 +674,11 @@ class DeliveryOrder {
         .map((e) => DeliveryOrderLine.fromJson(_asMap(e)))
         .toList();
     final fee = _asInt(json['delivery_fee_paise']);
+    final rawCodDue = _asNullableInt(json['cod_due_paise']);
+    final codDue = rawCodDue != null ? (rawCodDue < 0 ? 0 : rawCodDue) : null;
+    final rawGiftCardDiscount =
+        _asNullableInt(json['gift_card_discount_paise']) ?? 0;
+    final giftCardDiscount = rawGiftCardDiscount < 0 ? 0 : rawGiftCardDiscount;
     final otpReq = json.containsKey('otp_required')
         ? _asBool(json['otp_required'], true)
         : true;
@@ -695,6 +721,8 @@ class DeliveryOrder {
       storeLng: sLng,
       storeHasCoordinates: _asBool(json['store_has_coordinates'], sLat != null && sLng != null),
       totalPaise: _asInt(json['total_paise']),
+      codDuePaise: codDue,
+      giftCardDiscountPaise: giftCardDiscount,
       deliveryFeePaise: fee,
       earningPaise: _asInt(json['earning_paise'], fee),
       paymentMethod: _asString(json['payment_method'], 'cod').toLowerCase(),
