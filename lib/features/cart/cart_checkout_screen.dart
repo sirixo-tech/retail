@@ -64,6 +64,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   String? _loadedSlug;
   AppState? _loadedState;
   String _lastQuoteSignature = '';
+  int _quoteSeq = 0;
 
   // Stable Idempotency-Key per checkout attempt (F-16): reused on network
   // retry and reset only when cart/options change or the attempt completes.
@@ -131,7 +132,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final itemsSig =
         state.cartItems.map((c) => '${c.lineKey}:${c.qty}').join(',');
     final addr = state.activeAddress;
-    return '$itemsSig|${_appliedCoupon ?? ''}|${_appliedGiftCardCode ?? ''}|${_appliedGiftCardPin ?? ''}|delivery|${_selectedSlot?.id ?? ''}|${_selectedSlot?.date ?? ''}|$_tipPaise|$_redeemLoyalty|${addr?.pincode ?? ''}|${addr?.state ?? ''}';
+    return '$itemsSig|${_appliedCoupon ?? ''}|${_appliedGiftCardCode ?? ''}|${_appliedGiftCardPin ?? ''}|delivery|${_selectedSlot?.id ?? ''}|${_selectedSlot?.date ?? ''}|$_tipPaise|$_redeemLoyalty|$_selectedPayment|${addr?.pincode ?? ''}|${addr?.state ?? ''}';
   }
 
   String _buildCheckoutAttemptSignature(
@@ -199,6 +200,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final todaySlots = results[2] as List<DeliverySlot>;
     final tomorrowSlots = results[6] as List<DeliverySlot>;
 
+    final previousPayment = _selectedPayment;
     setState(() {
       _storeDetail = detail;
       _crossSell = results[0] as List<ProductItem>;
@@ -211,6 +213,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       }
       _storeLoyalty = results[4] as LoyaltyProgramInfo;
     });
+    if (_selectedPayment != previousPayment) {
+      _lastQuoteSignature = _buildQuoteSignature(state);
+      _checkoutIdempotencyKey = null;
+      _refreshServerQuote();
+    }
   }
 
   Future<void> _refreshServerQuote() async {
@@ -218,6 +225,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final store = state.cartStore;
     if (store == null || state.cartItems.isEmpty) return;
 
+    final seq = ++_quoteSeq;
     setState(() => _quoting = true);
     final pointsToRedeem =
         _redeemLoyalty && (_storeLoyalty?.pointsBalance ?? 0) > 0
@@ -238,8 +246,9 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         redeemPoints: pointsToRedeem,
         tipPaise: _tipPaise,
         address: state.activeAddress,
+        paymentMethod: _selectedPayment,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _quoteSeq) return;
       setState(() {
         _quote = serverQuote;
         _quoting = false;
@@ -247,13 +256,14 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         _quoteError = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _quoteSeq) return;
       setState(() {
         _quote = CartQuote.localFallback(
           state.cartItems,
           deliveryFeePaise: _selectedSlot?.feePaise ?? store.deliveryFeePaise,
           tipPaise: _tipPaise,
           appliedCouponCode: _appliedCoupon,
+          taxEnabled: _storeDetail?.taxEnabled ?? true,
         );
         _quoting = false;
         _initialQuoteLoaded = true;
@@ -638,6 +648,13 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     return true;
   }
 
+  bool _isCheckoutBlockedByCod(CartQuote quote) {
+    final isCoveredByGiftCard =
+        quote.giftCardDiscountPaise > 0 && quote.effectivePayablePaise == 0;
+    if (isCoveredByGiftCard) return false;
+    return _selectedPayment.toLowerCase() == 'cod' && !quote.codEligible;
+  }
+
   Future<void> _placeOrder(CartQuote quote) async {
     final state = AppStateScope.of(context);
     final store = state.cartStore;
@@ -647,6 +664,20 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     if (_isCheckoutBlockedByClosedHours(effectiveStore)) {
       UserToast.warning(
         'Store is currently closed · ${_effectiveNextOpenLabel(effectiveStore) ?? 'Opens Soon'}',
+      );
+      return;
+    }
+
+    if (_isCheckoutBlockedByCod(quote)) {
+      final hasOnlineGateway =
+          _gateways.any((g) => g.provider.toLowerCase() != 'cod');
+      final fallbackGuidance = hasOnlineGateway
+          ? 'Cash on Delivery is unavailable for this order. Switch to online payment or adjust your cart.'
+          : 'Cash on Delivery is unavailable for this order. Please adjust your cart.';
+      UserToast.warning(
+        quote.codReason?.trim().isNotEmpty == true
+            ? quote.codReason!.trim()
+            : fallbackGuidance,
       );
       return;
     }
@@ -848,6 +879,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
               _selectedSlot?.feePaise ?? (store?.deliveryFeePaise ?? 0),
           tipPaise: _tipPaise,
           appliedCouponCode: _appliedCoupon,
+          taxEnabled: _storeDetail?.taxEnabled ?? true,
         );
 
     final displayGateways = List<PaymentGatewayOption>.from(_gateways)
@@ -1916,84 +1948,289 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                   Builder(
                     builder: (_) {
                       final gw = gateways[i];
+                      final isCod = gw.provider.toLowerCase() == 'cod';
+                      final codUnavailable = isCod && !quote.codEligible;
                       final selected = _selectedPayment == gw.provider;
                       final subtitleText = gw.subtitle ?? 'Instant checkout';
+                      final codFeeBadgePaise = isCod
+                          ? (quote.codFeeConfigPaise > 0
+                              ? quote.codFeeConfigPaise
+                              : quote.codFeePaise)
+                          : 0;
+                      final codReasonText =
+                          quote.codReason?.trim().isNotEmpty == true
+                              ? quote.codReason!.trim()
+                              : 'Cash on Delivery is unavailable for this order.';
+                      final codInstructionsText =
+                          quote.codInstructions?.trim();
 
                       return InkWell(
                         key: Key('payment_option_${gw.provider}'),
-                        onTap: () =>
-                            setState(() => _selectedPayment = gw.provider),
+                        onTap: () {
+                          if (codUnavailable) {
+                            UserToast.warning(codReasonText);
+                            return;
+                          }
+                          if (_selectedPayment == gw.provider) return;
+                          setState(() => _selectedPayment = gw.provider);
+                          _lastQuoteSignature = _buildQuoteSignature(state);
+                          _checkoutIdempotencyKey = null;
+                          _refreshServerQuote();
+                        },
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 180),
-                          color:
-                              selected ? taza.peachSoft : Colors.transparent,
+                          color: codUnavailable
+                              ? taza.canvas.withValues(alpha: 0.65)
+                              : (selected ? taza.peachSoft : Colors.transparent),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 14,
                             vertical: 14,
                           ),
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(
-                                _gatewayIcon(gw.provider),
-                                size: 22,
-                                color: selected
-                                    ? (taza.isDark ? taza.brand : taza.cocoa)
-                                    : taza.inkMuted,
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Icon(
+                                  _gatewayIcon(gw.provider),
+                                  size: 22,
+                                  color: codUnavailable
+                                      ? taza.inkMuted.withValues(alpha: 0.55)
+                                      : (selected
+                                          ? (taza.isDark
+                                              ? taza.brand
+                                              : taza.cocoa)
+                                          : taza.inkMuted),
+                                ),
                               ),
                               const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      gw.label,
-                                      style: TextStyle(
-                                        fontFamily: AppTheme.fontFamily,
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 14.5,
-                                        color: taza.ink,
-                                      ),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          gw.label,
+                                          style: TextStyle(
+                                            fontFamily: AppTheme.fontFamily,
+                                            fontWeight: FontWeight.w800,
+                                            fontSize: 14.5,
+                                            color: codUnavailable
+                                                ? taza.inkMuted
+                                                : taza.ink,
+                                          ),
+                                        ),
+                                        if (isCod && codFeeBadgePaise > 0)
+                                          Container(
+                                            key: const Key(
+                                              'payment_cod_fee_badge',
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: codUnavailable
+                                                  ? taza.border
+                                                      .withValues(alpha: 0.45)
+                                                  : taza.peachSoft,
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                              border: Border.all(
+                                                color: codUnavailable
+                                                    ? taza.border
+                                                    : taza.brand
+                                                        .withValues(alpha: 0.4),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              '+${formatPaise(codFeeBadgePaise)} fee',
+                                              style: TazaType.badge(
+                                                size: 10.5,
+                                                color: codUnavailable
+                                                    ? taza.inkMuted
+                                                    : (taza.isDark
+                                                        ? taza.brand
+                                                        : taza.cocoa),
+                                                weight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        if (codUnavailable)
+                                          Container(
+                                            key: const Key(
+                                              'payment_cod_unavailable_badge',
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: taza.dealRed
+                                                  .withValues(alpha: 0.12),
+                                              borderRadius:
+                                                  BorderRadius.circular(99),
+                                              border: Border.all(
+                                                color: taza.dealRed
+                                                    .withValues(alpha: 0.35),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              'Unavailable',
+                                              style: TazaType.badge(
+                                                size: 10,
+                                                color: taza.dealRed,
+                                                weight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                     const SizedBox(height: 2),
                                     Text(
                                       subtitleText,
                                       style: TazaType.eta(
                                         size: 12,
-                                        color: taza.inkMuted,
+                                        color: codUnavailable
+                                            ? taza.inkMuted
+                                                .withValues(alpha: 0.72)
+                                            : taza.inkMuted,
                                         weight: FontWeight.w500,
                                       ),
                                     ),
+                                    if (codUnavailable) ...[
+                                      const SizedBox(height: 6),
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 1),
+                                            child: Icon(
+                                              Icons.error_outline_rounded,
+                                              size: 14,
+                                              color: taza.dealRed,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 5),
+                                          Expanded(
+                                            child: Text(
+                                              codReasonText,
+                                              key: const Key(
+                                                'payment_cod_reason',
+                                              ),
+                                              style: TextStyle(
+                                                fontFamily: AppTheme.fontFamily,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                                color: taza.dealRed,
+                                                height: 1.3,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ] else if (isCod &&
+                                        selected &&
+                                        codInstructionsText != null &&
+                                        codInstructionsText.isNotEmpty) ...[
+                                      const SizedBox(height: 6),
+                                      Container(
+                                        key: const Key(
+                                          'payment_cod_instructions',
+                                        ),
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 7,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: taza.surface
+                                              .withValues(alpha: 0.85),
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: taza.border,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.only(top: 1),
+                                              child: Icon(
+                                                Icons.info_outline_rounded,
+                                                size: 14,
+                                                color: taza.inkMuted,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                codInstructionsText,
+                                                style: TextStyle(
+                                                  fontFamily:
+                                                      AppTheme.fontFamily,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w500,
+                                                  color: taza.inkMuted,
+                                                  height: 1.35,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              Container(
-                                width: 22,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: selected
-                                        ? (taza.isDark
-                                            ? taza.brand
-                                            : taza.cocoa)
-                                        : taza.inkMuted,
-                                    width: selected ? 2 : 1.5,
-                                  ),
-                                ),
-                                alignment: Alignment.center,
-                                child: selected
-                                    ? Container(
-                                        width: 10,
-                                        height: 10,
-                                        decoration: BoxDecoration(
-                                          color: taza.isDark
-                                              ? taza.brand
-                                              : taza.cocoa,
-                                          shape: BoxShape.circle,
-                                        ),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: codUnavailable
+                                    ? Icon(
+                                        Icons.block_rounded,
+                                        size: 20,
+                                        color: taza.dealRed
+                                            .withValues(alpha: 0.75),
                                       )
-                                    : null,
+                                    : Container(
+                                        width: 22,
+                                        height: 22,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: selected
+                                                ? (taza.isDark
+                                                    ? taza.brand
+                                                    : taza.cocoa)
+                                                : taza.inkMuted,
+                                            width: selected ? 2 : 1.5,
+                                          ),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: selected
+                                            ? Container(
+                                                width: 10,
+                                                height: 10,
+                                                decoration: BoxDecoration(
+                                                  color: taza.isDark
+                                                      ? taza.brand
+                                                      : taza.cocoa,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              )
+                                            : null,
+                                      ),
                               ),
                             ],
                           ),
@@ -2005,6 +2242,48 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
               ],
             ),
           ),
+          if (_isCheckoutBlockedByCod(quote)) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const Key('checkout_cod_blocked_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: taza.dealRed.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: taza.dealRed.withValues(alpha: 0.3),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: taza.dealRed,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      gateways.any((g) => g.provider.toLowerCase() != 'cod')
+                          ? 'Cash on Delivery cannot be used for this order. Select an online payment option above or adjust your cart.'
+                          : 'Cash on Delivery cannot be used for this order. Please adjust your cart to meet COD order limits.',
+                      style: TextStyle(
+                        fontFamily: AppTheme.fontFamily,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: taza.dealRed,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
 
         const SizedBox(height: 16),
@@ -2345,16 +2624,22 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
   Widget _buildCheckoutBottomBar(MarketplaceStore store, CartQuote quote) {
     final taza = context.taza;
     final blockedByClosed = _isCheckoutBlockedByClosedHours(store);
+    final blockedByCod = !blockedByClosed && _isCheckoutBlockedByCod(quote);
+    final hasOnlineGateway =
+        _gateways.any((g) => g.provider.toLowerCase() != 'cod');
     final nextOpen = _effectiveNextOpenLabel(store);
     final isCoveredByGiftCard =
         quote.giftCardDiscountPaise > 0 && quote.effectivePayablePaise == 0;
+    final isBlocked = blockedByClosed || blockedByCod;
     final ctaLabel = blockedByClosed
         ? 'Closed · ${(nextOpen != null && nextOpen.trim().isNotEmpty) ? nextOpen.trim() : 'Opens Soon'}'
-        : isCoveredByGiftCard
-            ? 'Place Order · Covered 100% by Gift Card'
-            : (_selectedPayment == 'cod'
-                ? 'Place Order · ${formatPaise(quote.effectivePayablePaise)}'
-                : 'Pay ${formatPaise(quote.effectivePayablePaise)}');
+        : blockedByCod
+            ? 'COD Unavailable'
+            : isCoveredByGiftCard
+                ? 'Place Order · Covered 100% by Gift Card'
+                : (_selectedPayment == 'cod'
+                    ? 'Place Order · ${formatPaise(quote.effectivePayablePaise)}'
+                    : 'Pay ${formatPaise(quote.effectivePayablePaise)}');
 
     return Container(
       decoration: BoxDecoration(
@@ -2373,7 +2658,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                 height: 54,
                 child: FilledButton.icon(
                   key: const Key('cart_place_order_btn'),
-                  onPressed: (_placingOrder || blockedByClosed)
+                  onPressed: (_placingOrder || isBlocked)
                       ? null
                       : () => _placeOrder(quote),
                   icon: _placingOrder
@@ -2388,7 +2673,9 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                       : Icon(
                           blockedByClosed
                               ? Icons.schedule_rounded
-                              : Icons.lock_outline_rounded,
+                              : blockedByCod
+                                  ? Icons.block_rounded
+                                  : Icons.lock_outline_rounded,
                           size: 19,
                         ),
                   label: Text(
@@ -2396,8 +2683,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TazaType.price(
-                      size: blockedByClosed ? 14.5 : 16,
-                      color: blockedByClosed ? taza.inkMuted : Colors.white,
+                      size: isBlocked ? 14.5 : 16,
+                      color: isBlocked ? taza.inkMuted : Colors.white,
                     ),
                   ),
                 ),
@@ -2408,10 +2695,14 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                     ? (_effectiveAllowScheduledWhenClosed(store)
                         ? 'Select a delivery slot above to schedule your order'
                         : 'Ordering resumes automatically when the store reopens')
-                    : '100% encrypted & instant refund guarantee',
+                    : blockedByCod
+                        ? (hasOnlineGateway
+                            ? 'Switch to online payment above or adjust your cart'
+                            : 'Adjust your cart to meet Cash on Delivery order limits')
+                        : '100% encrypted & instant refund guarantee',
                 style: TextStyle(
                   fontSize: 11.5,
-                  color: taza.inkMuted,
+                  color: blockedByCod ? taza.dealRed : taza.inkMuted,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -2517,8 +2808,15 @@ class _BillDetailsCard extends StatelessWidget {
               label: 'Handling fee',
               value: formatPaise(quote.packagingFeePaise),
             ),
-          if (quote.taxPaise > 0)
+          if (quote.codFeePaise > 0)
             _BillLineRow(
+              key: const Key('bill_cod_fee_row'),
+              label: 'Cash on Delivery Fee',
+              value: formatPaise(quote.codFeePaise),
+            ),
+          if (quote.taxEnabled && quote.taxPaise > 0)
+            _BillLineRow(
+              key: const Key('bill_tax_row'),
               label: 'Taxes & GST',
               value: formatPaise(quote.taxPaise),
             ),

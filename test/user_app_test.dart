@@ -77,6 +77,8 @@ class FakeUserApiClient implements UserApiClient {
   String? lastQuoteFulfillmentType;
   int? lastQuoteTipPaise;
   String? lastQuoteAddressState;
+  String? lastQuotePaymentMethod;
+  final List<String?> quotePaymentMethods = [];
   final List<String?> requestedSlotDates = [];
   int? lastFeedbackRating;
   List<String> lastFeedbackTags = const [];
@@ -714,10 +716,13 @@ class FakeUserApiClient implements UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     ShopperAddress? address,
+    String? paymentMethod,
   }) async {
     quoteCallCount++;
     lastQuoteFulfillmentType = fulfillmentType;
     lastQuoteAddressState = address?.state;
+    lastQuotePaymentMethod = paymentMethod;
+    quotePaymentMethods.add(paymentMethod);
     final effectiveTip = tipPaise;
     lastQuoteTipPaise = effectiveTip;
     if (pendingQuoteCompleter != null) {

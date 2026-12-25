@@ -272,9 +272,17 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                 effectiveReviewCount > 0
             ? '${ratingValue.toStringAsFixed(1)} ($effectiveReviewCount)'
             : ratingValue.toStringAsFixed(1));
+    final storeDetail =
+        state.activeStoreDetail?.store.slug == widget.store.slug
+            ? state.activeStoreDetail
+            : null;
+    final storeTaxEnabled = storeDetail?.taxEnabled ?? true;
+    final storeTaxScope = storeDetail?.taxScope ?? 'per_product';
     final specs = buildProductSpecifications(
       _activeItem,
       returnPolicy: widget.returnPolicy,
+      taxEnabled: storeTaxEnabled,
+      taxScope: storeTaxScope,
     );
     final hasLongNutrition = _activeItem.nutritionalInfo != null &&
         _activeItem.nutritionalInfo!.trim().length > 36;
@@ -576,11 +584,15 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Inclusive of all taxes',
-                    style: TextStyle(fontSize: 11.5, color: taza.inkMuted),
-                  ),
+                  if (storeTaxEnabled) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      storeTaxScope == 'global'
+                          ? 'Store-wide tax applies at checkout'
+                          : 'Inclusive of all taxes',
+                      style: TextStyle(fontSize: 11.5, color: taza.inkMuted),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -600,6 +612,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                       ProductSpecsSection(
                         item: _activeItem,
                         returnPolicy: widget.returnPolicy,
+                        taxEnabled: storeTaxEnabled,
+                        taxScope: storeTaxScope,
                       ),
                     if (_activeItem.comboComponents.isNotEmpty) ...[
                       if (specs.isNotEmpty || hasLongNutrition)

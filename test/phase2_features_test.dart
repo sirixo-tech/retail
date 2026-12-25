@@ -43,8 +43,10 @@ class _Phase2ApiClient extends FakeUserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     ShopperAddress? address,
+    String? paymentMethod,
   }) async {
     lastQuoteGiftCardCode = giftCardCode;
+    lastQuotePaymentMethod = paymentMethod;
     final sub = items.fold<int>(0, (s, c) => s + c.lineTotalPaise);
     final mrp = items.fold<int>(0, (s, c) => s + c.lineMrpPaise);
     final promoDisc = returnBogoQuote ? 4500 : 0;

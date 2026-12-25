@@ -650,9 +650,17 @@ class _InstamartProductPopupPageState extends State<_InstamartProductPopupPage>
             ? item.category!.trim()
             : null;
     final maxCap = item.maxOrderQty;
+    final storeDetail =
+        state.activeStoreDetail?.store.slug == widget.store.slug
+            ? state.activeStoreDetail
+            : null;
+    final storeTaxEnabled = storeDetail?.taxEnabled ?? true;
+    final storeTaxScope = storeDetail?.taxScope ?? 'per_product';
     final hasSpecs = buildProductSpecifications(
           item,
           returnPolicy: widget.returnPolicy,
+          taxEnabled: storeTaxEnabled,
+          taxScope: storeTaxScope,
         ).isNotEmpty ||
         (item.nutritionalInfo != null &&
             item.nutritionalInfo!.trim().length > 36);
@@ -959,6 +967,8 @@ class _InstamartProductPopupPageState extends State<_InstamartProductPopupPage>
                             ProductSpecsSection(
                               item: item,
                               returnPolicy: widget.returnPolicy,
+                              taxEnabled: storeTaxEnabled,
+                              taxScope: storeTaxScope,
                             ),
                           ],
 

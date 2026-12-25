@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../core/formatters.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
+import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/taza_category_icon.dart';
 
@@ -723,6 +724,8 @@ class _ProductDescriptionBlockState extends State<ProductDescriptionBlock> {
 List<({String label, String value})> buildProductSpecifications(
   ProductItem item, {
   required ReturnPolicy returnPolicy,
+  bool taxEnabled = true,
+  String taxScope = 'per_product',
 }) {
   final specs = <({String label, String value})>[];
   void addIfPresent(String label, String? raw) {
@@ -758,7 +761,15 @@ List<({String label, String value})> buildProductSpecifications(
   addIfPresent('Fit', item.fitType);
   addIfPresent('Gender', item.gender);
   addIfPresent('Care', item.careInstructions);
-  if (item.taxRatePct != null && item.taxRatePct! > 0) {
+  final normalizedTaxScope = taxScope.trim().toLowerCase();
+  if (!taxEnabled) {
+    // Store has disabled taxes — hide per-product GST/tax line cleanly.
+  } else if (normalizedTaxScope == 'global') {
+    specs.add((
+      label: 'GST / Tax',
+      value: 'Store-wide tax applies at checkout',
+    ));
+  } else if (item.taxRatePct != null && item.taxRatePct! > 0) {
     final pct = item.taxRatePct == item.taxRatePct!.roundToDouble()
         ? item.taxRatePct!.toStringAsFixed(0)
         : item.taxRatePct!.toStringAsFixed(1);
@@ -790,11 +801,15 @@ class ProductSpecsSection extends StatefulWidget {
     required this.item,
     required this.returnPolicy,
     this.initiallyExpanded = true,
+    this.taxEnabled,
+    this.taxScope,
   });
 
   final ProductItem item;
   final ReturnPolicy returnPolicy;
   final bool initiallyExpanded;
+  final bool? taxEnabled;
+  final String? taxScope;
 
   @override
   State<ProductSpecsSection> createState() => _ProductSpecsSectionState();
@@ -812,9 +827,16 @@ class _ProductSpecsSectionState extends State<ProductSpecsSection> {
   @override
   Widget build(BuildContext context) {
     final taza = context.taza;
+    final appState = AppStateScope.maybeOf(context);
+    final effectiveTaxEnabled =
+        widget.taxEnabled ?? appState?.activeStoreDetail?.taxEnabled ?? true;
+    final effectiveTaxScope =
+        widget.taxScope ?? appState?.activeStoreDetail?.taxScope ?? 'per_product';
     final specs = buildProductSpecifications(
       widget.item,
       returnPolicy: widget.returnPolicy,
+      taxEnabled: effectiveTaxEnabled,
+      taxScope: effectiveTaxScope,
     );
     final longNutrition = widget.item.nutritionalInfo?.trim();
     final showLongNutrition =

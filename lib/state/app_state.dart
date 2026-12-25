@@ -174,6 +174,8 @@ class AppState extends ChangeNotifier {
 
   bool get showMrpStrike => _activeStoreDetail?.showMrpStrike ?? true;
   bool get showDiscountBadge => _activeStoreDetail?.showDiscountBadge ?? true;
+  bool get taxEnabled => _activeStoreDetail?.taxEnabled ?? true;
+  String get taxScope => _activeStoreDetail?.taxScope ?? 'per_product';
 
   String _selectedCategory = 'All';
   String get selectedCategory => _selectedCategory;

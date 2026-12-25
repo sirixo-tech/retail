@@ -1043,6 +1043,8 @@ class StorefrontDetail {
     this.showDiscountBadge = true,
     this.voiceSearchEnabled = true,
     this.enableStorePickup = true,
+    this.taxEnabled = true,
+    this.taxScope = 'per_product',
     this.supportPhone,
     this.supportEmail,
     bool? isOpen,
@@ -1075,6 +1077,8 @@ class StorefrontDetail {
   final bool showDiscountBadge;
   final bool voiceSearchEnabled;
   final bool enableStorePickup;
+  final bool taxEnabled;
+  final String taxScope;
   final String? supportPhone;
   final String? supportEmail;
 
@@ -1306,6 +1310,17 @@ class StorefrontDetail {
       fallback: true,
     );
 
+    final taxConfig = _asMap(json['tax_config']);
+    final taxEnabled = _asBool(
+      json['tax_enabled'] ?? taxConfig['tax_enabled'],
+      fallback: true,
+    );
+    final rawTaxScope =
+        _asStr(json['tax_scope']) ?? _asStr(taxConfig['tax_scope']);
+    final taxScope = (rawTaxScope != null && rawTaxScope.isNotEmpty)
+        ? rawTaxScope.toLowerCase()
+        : 'per_product';
+
     return StorefrontDetail(
       store: parsedStore,
       banners: banners,
@@ -1327,6 +1342,8 @@ class StorefrontDetail {
       showDiscountBadge: showDiscountBadge,
       voiceSearchEnabled: voiceSearchEnabled,
       enableStorePickup: enableStorePickup,
+      taxEnabled: taxEnabled,
+      taxScope: taxScope,
       supportPhone: _asStr(tenant['supportPhone']) ??
           _asStr(contact['supportPhone']) ??
           _asStr(contact['phone']),
@@ -2091,8 +2108,22 @@ class CartQuote {
     this.giftCardError,
     this.payableTotalPaise,
     this.taxPaise = 0,
+    this.taxEnabled = true,
+    this.taxInclusive = true,
+    this.cgstPaise = 0,
+    this.sgstPaise = 0,
+    this.igstPaise = 0,
+    this.cessPaise = 0,
     this.packagingFeePaise = 0,
     this.deliveryFeePaise = 0,
+    this.codFeePaise = 0,
+    this.codFeeConfigPaise = 0,
+    this.codMinOrderPaise,
+    this.codMaxOrderPaise,
+    this.codEligible = true,
+    this.codReason,
+    this.codInstructions,
+    this.canCheckout = true,
     this.tipPaise = 0,
     this.standardDeliveryFeePaise,
     this.appliedCouponCode,
@@ -2116,8 +2147,22 @@ class CartQuote {
   final String? giftCardError;
   final int? payableTotalPaise;
   final int taxPaise;
+  final bool taxEnabled;
+  final bool taxInclusive;
+  final int cgstPaise;
+  final int sgstPaise;
+  final int igstPaise;
+  final int cessPaise;
   final int packagingFeePaise;
   final int deliveryFeePaise;
+  final int codFeePaise;
+  final int codFeeConfigPaise;
+  final int? codMinOrderPaise;
+  final int? codMaxOrderPaise;
+  final bool codEligible;
+  final String? codReason;
+  final String? codInstructions;
+  final bool canCheckout;
   final int tipPaise;
   final int? standardDeliveryFeePaise;
   final int grandTotalPaise;
@@ -2150,6 +2195,20 @@ class CartQuote {
   factory CartQuote.localFallback(
     List<CartItem> items, {
     int deliveryFeePaise = 0,
+    int codFeePaise = 0,
+    int codFeeConfigPaise = 0,
+    int? codMinOrderPaise,
+    int? codMaxOrderPaise,
+    bool codEligible = true,
+    String? codReason,
+    String? codInstructions,
+    bool canCheckout = true,
+    bool taxEnabled = true,
+    bool taxInclusive = true,
+    int cgstPaise = 0,
+    int sgstPaise = 0,
+    int igstPaise = 0,
+    int cessPaise = 0,
     int tipPaise = 0,
     int promoDiscountPaise = 0,
     int couponDiscountPaise = 0,
@@ -2161,11 +2220,13 @@ class CartQuote {
     final mrp = items.fold<int>(0, (s, c) => s + c.lineMrpPaise);
     final savings = (mrp - subtotal).clamp(0, 1 << 30);
     final safeTip = tipPaise < 0 ? 0 : tipPaise;
+    final safeCodFee = codFeePaise < 0 ? 0 : codFeePaise;
     final grand = (subtotal -
             promoDiscountPaise -
             couponDiscountPaise -
             loyaltyDiscountPaise +
             deliveryFeePaise +
+            safeCodFee +
             safeTip)
         .clamp(0, 1 << 30);
     final payable = (grand - giftCardDiscountPaise).clamp(0, 1 << 30);
@@ -2179,7 +2240,21 @@ class CartQuote {
       giftCardDiscountPaise: giftCardDiscountPaise,
       payableTotalPaise: payable,
       taxPaise: 0,
+      taxEnabled: taxEnabled,
+      taxInclusive: taxInclusive,
+      cgstPaise: cgstPaise,
+      sgstPaise: sgstPaise,
+      igstPaise: igstPaise,
+      cessPaise: cessPaise,
       deliveryFeePaise: deliveryFeePaise,
+      codFeePaise: safeCodFee,
+      codFeeConfigPaise: codFeeConfigPaise < 0 ? 0 : codFeeConfigPaise,
+      codMinOrderPaise: codMinOrderPaise,
+      codMaxOrderPaise: codMaxOrderPaise,
+      codEligible: codEligible,
+      codReason: codReason,
+      codInstructions: codInstructions,
+      canCheckout: canCheckout,
       tipPaise: safeTip,
       grandTotalPaise: grand,
       appliedCouponCode: appliedCouponCode,
@@ -2226,8 +2301,23 @@ class CartQuote {
         ? AppliedGiftCard.fromJson(appliedGcRaw)
         : null;
     final tax = _asInt(json['tax_paise']) ?? _asInt(json['gst_paise']) ?? 0;
+    final taxEnabled = _asBool(json['tax_enabled'], fallback: true);
+    final taxInclusive = _asBool(json['tax_inclusive'], fallback: true);
+    final cgst = (_asInt(json['cgst_paise']) ?? 0).clamp(0, 1 << 30);
+    final sgst = (_asInt(json['sgst_paise']) ?? 0).clamp(0, 1 << 30);
+    final igst = (_asInt(json['igst_paise']) ?? 0).clamp(0, 1 << 30);
+    final cess = (_asInt(json['cess_paise']) ?? 0).clamp(0, 1 << 30);
     final packaging = _asInt(json['packaging_fee_paise']) ?? 0;
     final delivery = _asInt(json['delivery_fee_paise']) ?? 0;
+    final codFee = (_asInt(json['cod_fee_paise']) ?? 0).clamp(0, 1 << 30);
+    final codFeeConfig =
+        (_asInt(json['cod_fee_config_paise']) ?? 0).clamp(0, 1 << 30);
+    final codMinOrder = _asInt(json['cod_min_order_paise']);
+    final codMaxOrder = _asInt(json['cod_max_order_paise']);
+    final codEligible = _asBool(json['cod_eligible'], fallback: true);
+    final codReason = _asStr(json['cod_reason']);
+    final codInstructions = _asStr(json['cod_instructions']);
+    final canCheckout = _asBool(json['can_checkout'], fallback: true);
     final tip = (_asInt(json['tip_paise']) ?? 0).clamp(0, 1 << 30);
     final standardDelivery = _asInt(json['standard_delivery_fee_paise']);
     final grand = _asInt(json['grand_total_paise']) ??
@@ -2239,6 +2329,7 @@ class CartQuote {
                 tax +
                 packaging +
                 delivery +
+                codFee +
                 tip)
             .clamp(0, 1 << 30);
     final payable = _asInt(json['payable_total_paise']) ??
@@ -2262,8 +2353,22 @@ class CartQuote {
       giftCardError: _asStr(json['gift_card_error']),
       payableTotalPaise: payable,
       taxPaise: tax,
+      taxEnabled: taxEnabled,
+      taxInclusive: taxInclusive,
+      cgstPaise: cgst,
+      sgstPaise: sgst,
+      igstPaise: igst,
+      cessPaise: cess,
       packagingFeePaise: packaging,
       deliveryFeePaise: delivery,
+      codFeePaise: codFee,
+      codFeeConfigPaise: codFeeConfig,
+      codMinOrderPaise: codMinOrder,
+      codMaxOrderPaise: codMaxOrder,
+      codEligible: codEligible,
+      codReason: codReason,
+      codInstructions: codInstructions,
+      canCheckout: canCheckout,
       tipPaise: tip,
       standardDeliveryFeePaise: standardDelivery,
       grandTotalPaise: grand,

@@ -151,6 +151,7 @@ abstract class UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     ShopperAddress? address,
+    String? paymentMethod,
   });
   Future<List<CouponItem>> fetchCoupons(String slug);
   Future<List<DeliverySlot>> fetchDeliverySlots(String slug, {String? date});
@@ -1058,6 +1059,7 @@ class DioUserApiClient implements UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     ShopperAddress? address,
+    String? paymentMethod,
   }) async {
     try {
       final lines = items
@@ -1076,6 +1078,7 @@ class DioUserApiClient implements UserApiClient {
       const effectiveFulfillment = 'delivery';
       final effectiveTip = tipPaise;
       final stateName = address?.state?.trim();
+      final cleanedPaymentMethod = paymentMethod?.trim();
 
       final res = await _dio.post(
         '/api/v1/public/stores/$slug/cart/quote',
@@ -1088,6 +1091,8 @@ class DioUserApiClient implements UserApiClient {
             'gift_card_code': giftCardCode.trim().toUpperCase(),
           if (giftCardPin != null && giftCardPin.trim().isNotEmpty)
             'gift_card_pin': giftCardPin.trim(),
+          if (cleanedPaymentMethod != null && cleanedPaymentMethod.isNotEmpty)
+            'payment_method': cleanedPaymentMethod,
           'fulfillment': effectiveFulfillment,
           'fulfillment_type': effectiveFulfillment,
           'delivery_slot_id': ?deliverySlotId,
