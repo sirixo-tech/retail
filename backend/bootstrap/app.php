@@ -12,6 +12,7 @@ use App\Http\Middleware\HydrateSessionFromHeader;
 use App\Http\Middleware\IdempotencyMiddleware;
 use App\Http\Middleware\PerformanceMonitoring;
 use App\Http\Middleware\RecordApiResponse;
+use App\Http\Middleware\RequireBusinessFeature;
 use App\Http\Middleware\RequireBusinessModule;
 use App\Http\Middleware\RequireEntitlement;
 use App\Http\Middleware\RequirePermission;
@@ -118,6 +119,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
             'perm' => RequirePermission::class,
             'platform.perm' => RequirePlatformPermission::class,
             'module' => RequireBusinessModule::class,
+            'feature' => RequireBusinessFeature::class,
             'entitlement' => RequireEntitlement::class,
             'idempotent' => IdempotencyMiddleware::class,
             'deprecated' => DeprecatedRoute::class,

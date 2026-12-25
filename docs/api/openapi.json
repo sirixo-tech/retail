@@ -3736,6 +3736,9 @@
             "name": "Super Admin (Email-templates)"
         },
         {
+            "name": "Super Admin (Features)"
+        },
+        {
             "name": "Super Admin (Gateways)"
         },
         {
@@ -58005,6 +58008,159 @@
                 ]
             }
         },
+        "/api/v1/platform/features": {
+            "get": {
+                "operationId": "get_platform_features",
+                "tags": [
+                    "Super Admin (Features)"
+                ],
+                "summary": "Features index (Platform Module)",
+                "description": "Retrieves `/api/v1/platform/features` under Super Admin (Features) (`PlatformModuleController@featuresIndex`). Requires authenticated Bearer token or session cookie. Required platform permissions: modules.manage, settings.view.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "modules.manage",
+                    "settings.view"
+                ]
+            }
+        },
+        "/api/v1/platform/features/global": {
+            "put": {
+                "operationId": "put_platform_features_global",
+                "tags": [
+                    "Super Admin (Features)"
+                ],
+                "summary": "Update global features (Platform Module)",
+                "description": "Updates `/api/v1/platform/features/global` under Super Admin (Features) (`PlatformModuleController@updateGlobalFeatures`). Requires authenticated Bearer token or session cookie. Required platform permissions: modules.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update global features (Platform Module).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "features": {
+                                        "type": "array"
+                                    },
+                                    "clear_overrides": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "features"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "x-platform-permissions": [
+                    "modules.manage"
+                ]
+            }
+        },
         "/api/v1/platform/gateways/{provider}/test": {
             "post": {
                 "operationId": "post_platform_gateways_by_provider_test",
@@ -65711,6 +65867,173 @@
                     "billing.manage",
                     "organizations.manage",
                     "tenants.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/tenants/{tenant}/business-features": {
+            "get": {
+                "operationId": "get_platform_tenants_by_tenant_business_features",
+                "tags": [
+                    "Super Admin (Tenants)"
+                ],
+                "summary": "Tenant features (Platform Module)",
+                "description": "Retrieves `/api/v1/platform/tenants/{tenant}/business-features` under Super Admin (Tenants) (`PlatformModuleController@tenantFeatures`). Requires authenticated Bearer token or session cookie. Required platform permissions: modules.manage, tenants.view.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "tenant",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`tenant`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "modules.manage",
+                    "tenants.view"
+                ]
+            },
+            "put": {
+                "operationId": "put_platform_tenants_by_tenant_business_features",
+                "tags": [
+                    "Super Admin (Tenants)"
+                ],
+                "summary": "Update tenant features (Platform Module)",
+                "description": "Updates `/api/v1/platform/tenants/{tenant}/business-features` under Super Admin (Tenants) (`PlatformModuleController@updateTenantFeatures`). Requires authenticated Bearer token or session cookie. Required platform permissions: modules.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update tenant features (Platform Module).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "overrides": {
+                                        "type": "array"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "overrides"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "tenant",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`tenant`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "modules.manage"
                 ]
             }
         },
@@ -102013,6 +102336,94 @@
                                             "null"
                                         ]
                                     },
+                                    "tax_enabled": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "tax_scope": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "global",
+                                            "per_product"
+                                        ]
+                                    },
+                                    "global_tax_rates": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "tax_config": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "tax_config.tax_enabled": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "tax_config.tax_scope": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "global",
+                                            "per_product"
+                                        ]
+                                    },
+                                    "tax_config.global_tax_rates": {
+                                        "type": [
+                                            "array",
+                                            "null"
+                                        ]
+                                    },
+                                    "gst_pricing_mode": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "enum": [
+                                            "inclusive",
+                                            "exclusive"
+                                        ]
+                                    },
+                                    "default_gst_bps": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 4000
+                                    },
+                                    "round_to_rupee": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "gstin": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 20
+                                    },
+                                    "state_code": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
                                     "localization": {
                                         "type": [
                                             "array",
@@ -113546,6 +113957,246 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/tenant/navigation-layout": {
+            "get": {
+                "operationId": "get_tenant_navigation_layout",
+                "tags": [
+                    "Tenant"
+                ],
+                "summary": "Show (Tenant Navigation)",
+                "description": "Retrieves `/api/v1/tenant/navigation-layout` under Tenant (`TenantNavigationController@show`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "api"
+            },
+            "put": {
+                "operationId": "put_tenant_navigation_layout",
+                "tags": [
+                    "Tenant"
+                ],
+                "summary": "Update (Tenant Navigation)",
+                "description": "Updates `/api/v1/tenant/navigation-layout` under Tenant (`TenantNavigationController@update`). Requires authenticated Bearer token or session cookie. Required tenant permissions: settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update (Tenant Navigation).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "show_headings": {
+                                        "type": "boolean"
+                                    },
+                                    "groups": {
+                                        "type": "array"
+                                    },
+                                    "hidden_items": {
+                                        "type": "array"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "show_headings",
+                                    "groups"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/tenant/navigation-layout/reset": {
+            "post": {
+                "operationId": "post_tenant_navigation_layout_reset",
+                "tags": [
+                    "Tenant"
+                ],
+                "summary": "Reset (Tenant Navigation)",
+                "description": "Processes or creates `/api/v1/tenant/navigation-layout/reset` under Tenant (`TenantNavigationController@reset`). Requires authenticated Bearer token or session cookie. Required tenant permissions: settings.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Reset (Tenant Navigation).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "settings.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/tenant/operating-profile": {
             "get": {
                 "operationId": "get_tenant_operating_profile",
@@ -115700,7 +116351,7 @@
             }
         }
     },
-    "x-total-endpoints": 953,
-    "x-total-paths": 953,
-    "x-total-operations": 1186
+    "x-total-endpoints": 958,
+    "x-total-paths": 958,
+    "x-total-operations": 1193
 }

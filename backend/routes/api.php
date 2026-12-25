@@ -118,6 +118,7 @@ use App\Modules\Tenancy\Http\Controllers\OrganizationReportController;
 use App\Modules\Tenancy\Http\Controllers\OrganizationTeamController;
 use App\Modules\Tenancy\Http\Controllers\StoreController;
 use App\Modules\Tenancy\Http\Controllers\TenantController;
+use App\Modules\Tenancy\Http\Controllers\TenantNavigationController;
 use App\Modules\Tenancy\Http\Controllers\TenantProfileController;
 use App\Modules\Warehouse\Http\Controllers\WarehouseController;
 use App\Modules\Warehouse\Http\Controllers\WarehouseLocationController;
@@ -625,6 +626,12 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::get('platform/tenants/{tenant}/modules', [PlatformModuleController::class, 'tenantModules'])->middleware('platform.perm:modules.manage,tenants.view');
     Route::put('platform/tenants/{tenant}/modules', [PlatformModuleController::class, 'updateTenantModules'])->middleware('platform.perm:modules.manage');
 
+    // Platform Granular Features Governance (Global + Per-Tenant)
+    Route::get('platform/features', [PlatformModuleController::class, 'featuresIndex'])->middleware('platform.perm:modules.manage,settings.view');
+    Route::put('platform/features/global', [PlatformModuleController::class, 'updateGlobalFeatures'])->middleware('platform.perm:modules.manage');
+    Route::get('platform/tenants/{tenant}/business-features', [PlatformModuleController::class, 'tenantFeatures'])->middleware('platform.perm:modules.manage,tenants.view');
+    Route::put('platform/tenants/{tenant}/business-features', [PlatformModuleController::class, 'updateTenantFeatures'])->middleware('platform.perm:modules.manage');
+
     // Super Admin Support Queue (Direct Tenant Tickets & Escalated Customer Tickets)
     Route::get('platform/support/tickets', [SupportTicketController::class, 'platformIndex'])->middleware('platform.perm:support.view,support.manage');
     Route::get('platform/support/tickets/{ticketId}', [SupportTicketController::class, 'platformShow'])->middleware('platform.perm:support.view,support.manage');
@@ -640,6 +647,9 @@ Route::get('public/apps/check-update', [PlatformAppController::class, 'checkUpda
 
 Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', EnforceApiBusinessModule::class])->group(function () {
     Route::get('auth/staff/me', [AuthController::class, 'me']);
+    Route::get('tenant/navigation-layout', [TenantNavigationController::class, 'show']);
+    Route::put('tenant/navigation-layout', [TenantNavigationController::class, 'update'])->middleware('perm:settings.manage');
+    Route::post('tenant/navigation-layout/reset', [TenantNavigationController::class, 'reset'])->middleware('perm:settings.manage');
     Route::get('tenant/operating-profile', [TenantProfileController::class, 'show'])->middleware('perm:settings.manage');
     Route::patch('tenant/operating-profile', [TenantProfileController::class, 'update'])->middleware('perm:settings.manage');
     // W7.1 + Organization Suite: Unified Domains (Subfolder / Subdomain / Custom Domain) & White-Label Brand
@@ -876,9 +886,11 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::middleware('module:integrations')->group(function () {
         Route::get('integrations', [IntegrationController::class, 'index'])->middleware('perm:integrations.manage,fashion.manage');
         Route::get('integrations/channel-status', [IntegrationController::class, 'channelStatus'])->middleware('perm:integrations.manage,settings.view,settings.manage,marketing.manage,storefront.manage,purchases.view');
-        Route::get('integrations/voice-calling', [MaskedCallingController::class, 'showTenantSettings'])->middleware('perm:integrations.manage,settings.view,settings.manage');
-        Route::put('integrations/voice-calling', [MaskedCallingController::class, 'updateTenantSettings'])->middleware('perm:integrations.manage,settings.manage');
-        Route::post('integrations/voice-calling/test', [MaskedCallingController::class, 'testTenantCall'])->middleware('perm:integrations.manage,settings.manage');
+        Route::middleware('feature:settings.masked_calling')->group(function () {
+            Route::get('integrations/voice-calling', [MaskedCallingController::class, 'showTenantSettings'])->middleware('perm:integrations.manage,settings.view,settings.manage');
+            Route::put('integrations/voice-calling', [MaskedCallingController::class, 'updateTenantSettings'])->middleware('perm:integrations.manage,settings.manage');
+            Route::post('integrations/voice-calling/test', [MaskedCallingController::class, 'testTenantCall'])->middleware('perm:integrations.manage,settings.manage');
+        });
         Route::get('integrations/{provider}', [IntegrationController::class, 'show'])->middleware('perm:integrations.manage,fashion.manage');
         Route::put('integrations/{provider}', [IntegrationController::class, 'update'])->middleware('perm:integrations.manage,fashion.manage');
         Route::post('integrations/{provider}/test', [IntegrationController::class, 'test'])->middleware('perm:integrations.manage,fashion.manage');
@@ -908,10 +920,12 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::post('catalog/own/units', [TenantCatalogController::class, 'storeUnit'])->middleware('perm:catalog.manage');
     Route::match(['put', 'patch'], 'catalog/own/units/{unit}', [TenantCatalogController::class, 'updateUnit'])->middleware('perm:catalog.manage');
     Route::delete('catalog/own/units/{unit}', [TenantCatalogController::class, 'destroyUnit'])->middleware('perm:catalog.manage');
-    Route::get('catalog/own/size-guides', [SizeGuideController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,fashion.manage,pos.sell,inventory.view');
-    Route::post('catalog/own/size-guides', [SizeGuideController::class, 'store'])->middleware('perm:catalog.manage,fashion.manage');
-    Route::match(['put', 'patch'], 'catalog/own/size-guides/{guide}', [SizeGuideController::class, 'update'])->middleware('perm:catalog.manage,fashion.manage');
-    Route::delete('catalog/own/size-guides/{guide}', [SizeGuideController::class, 'destroy'])->middleware('perm:catalog.manage,fashion.manage');
+    Route::middleware('feature:products.size_guides')->group(function () {
+        Route::get('catalog/own/size-guides', [SizeGuideController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,fashion.manage,pos.sell,inventory.view');
+        Route::post('catalog/own/size-guides', [SizeGuideController::class, 'store'])->middleware('perm:catalog.manage,fashion.manage');
+        Route::match(['put', 'patch'], 'catalog/own/size-guides/{guide}', [SizeGuideController::class, 'update'])->middleware('perm:catalog.manage,fashion.manage');
+        Route::delete('catalog/own/size-guides/{guide}', [SizeGuideController::class, 'destroy'])->middleware('perm:catalog.manage,fashion.manage');
+    });
     Route::post('catalog/own/products', [TenantCatalogController::class, 'storeProduct'])->middleware('perm:catalog.manage');
     Route::post('catalog/own/products/import', [TenantCatalogController::class, 'importProducts'])->middleware('perm:products.import_export,catalog.manage');
     Route::get('catalog/own/products/import-template', [TenantCatalogController::class, 'downloadImportTemplate'])->middleware('perm:products.import_export,catalog.manage');
@@ -996,9 +1010,11 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('customers', [CustomerController::class, 'store'])->middleware('perm:customers.manage,pos.sell');
         Route::post('customers/import', [CustomerController::class, 'import'])->middleware('perm:customers.manage');
         Route::get('customers/export', [CustomerController::class, 'export'])->middleware('perm:customers.view');
-        Route::get('customers/deletion-requests', [CustomerDeletionRequestController::class, 'index'])->middleware('perm:customers.manage,customers.delete,settings.manage');
-        Route::post('customers/deletion-requests/{request}/approve', [CustomerDeletionRequestController::class, 'approve'])->middleware('perm:customers.manage,customers.delete,settings.manage');
-        Route::post('customers/deletion-requests/{request}/reject', [CustomerDeletionRequestController::class, 'reject'])->middleware('perm:customers.manage,customers.delete,settings.manage');
+        Route::middleware('feature:customers.deletion_requests')->group(function () {
+            Route::get('customers/deletion-requests', [CustomerDeletionRequestController::class, 'index'])->middleware('perm:customers.manage,customers.delete,settings.manage');
+            Route::post('customers/deletion-requests/{request}/approve', [CustomerDeletionRequestController::class, 'approve'])->middleware('perm:customers.manage,customers.delete,settings.manage');
+            Route::post('customers/deletion-requests/{request}/reject', [CustomerDeletionRequestController::class, 'reject'])->middleware('perm:customers.manage,customers.delete,settings.manage');
+        });
         Route::put('customers/{customer}', [CustomerController::class, 'update'])->middleware('perm:customers.manage');
         Route::delete('customers/{customer}', [CustomerController::class, 'destroy'])->middleware('perm:customers.manage');
         Route::get('customers/{customer}/sales', [CustomerController::class, 'sales'])->middleware('perm:customers.view,pos.sell');
@@ -1067,7 +1083,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('time-slots/restrictions', [TimeSlotController::class, 'currentRestrictions'])->middleware('perm:catalog.time_slots,catalog.view,orders.view,pos.sell');
     });
     // W4.3 (D7): Quick-commerce Delivery scheduled time slots with capacity & holiday exceptions
-    Route::middleware('module:online_store')->group(function () {
+    Route::middleware(['module:online_store', 'feature:online_store.delivery_slots'])->group(function () {
         Route::get('delivery-time-slots', [DeliveryTimeSlotController::class, 'index'])->middleware('perm:catalog.time_slots,settings.hours,storefront.manage,orders.view');
         Route::put('delivery-time-slots/promise', [DeliveryTimeSlotController::class, 'updatePromise'])->middleware('perm:catalog.time_slots,settings.hours,storefront.manage');
         Route::post('delivery-time-slots', [DeliveryTimeSlotController::class, 'store'])->middleware('perm:catalog.time_slots,settings.hours,storefront.manage');
@@ -1357,11 +1373,13 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('warehouses', [SalesReportController::class, 'warehouses'])->middleware(['perm:inventory.view,inventory.adjust,purchases.view,reports.view', 'entitlement:module.warehouse']);
     Route::get('reports/hsn', [SalesReportController::class, 'hsn'])->middleware('perm:reports.view');
     Route::get('reports/daybook', [SalesReportController::class, 'daybook'])->middleware('perm:reports.view');
-    Route::get('reports/gst-audit-pack', [SalesReportController::class, 'gstAuditPack'])->middleware('perm:reports.export');
-    Route::get('reports/gstr1/{month}', [GSTRReportController::class, 'download'])->middleware('perm:reports.export');
-    Route::get('reports/gstr1/{month}/preview', [GSTRReportController::class, 'preview'])->middleware('perm:reports.export,reports.view');
-    Route::get('reports/gstr3b/{month}', [GSTRReportController::class, 'gstr3b'])->middleware('perm:reports.export,reports.view');
-    Route::get('reports/tally-xml', [GSTRReportController::class, 'tallyXml'])->middleware('perm:reports.export');
+    Route::middleware('feature:reports.gst_export')->group(function () {
+        Route::get('reports/gst-audit-pack', [SalesReportController::class, 'gstAuditPack'])->middleware('perm:reports.export');
+        Route::get('reports/gstr1/{month}', [GSTRReportController::class, 'download'])->middleware('perm:reports.export');
+        Route::get('reports/gstr1/{month}/preview', [GSTRReportController::class, 'preview'])->middleware('perm:reports.export,reports.view');
+        Route::get('reports/gstr3b/{month}', [GSTRReportController::class, 'gstr3b'])->middleware('perm:reports.export,reports.view');
+        Route::get('reports/tally-xml', [GSTRReportController::class, 'tallyXml'])->middleware('perm:reports.export');
+    });
     Route::get('reports/profit-loss', [FinancialReportController::class, 'profitAndLoss'])->middleware('perm:reports.view');
     Route::get('reports/cash-flow', [FinancialReportController::class, 'cashFlow'])->middleware('perm:reports.view');
     Route::get('reports/balance-sheet', [FinancialReportController::class, 'balanceSheet'])->middleware('perm:reports.view');
@@ -1391,7 +1409,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::patch('reports/settings', [SalesReportController::class, 'saveReportPreferences'])->middleware('perm:reports.manage,settings.manage');
 
     // Governed AI Reports (Part B1)
-    Route::middleware('module:ai_assistant')->group(function () {
+    Route::middleware(['module:ai_assistant', 'feature:reports.ai'])->group(function () {
         Route::post('reports/ai/run', [AiReportV2Controller::class, 'run'])->middleware('perm:reports.view');
         Route::get('reports/ai/suggestions', [AiReportV2Controller::class, 'suggestions'])->middleware('perm:reports.view');
         Route::get('reports/ai/saved', [AiReportV2Controller::class, 'saved'])->middleware('perm:reports.view');
@@ -1511,31 +1529,37 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('billing/invoices/{invoice}/pdf', [LegalEntityController::class, 'pdf'])->middleware('perm:settings.billing');
     });
     Route::middleware('module:online_store,marketing,pos')->group(function () {
-        Route::get('coupons', [CouponController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
-        Route::post('coupons', [CouponController::class, 'store'])->middleware('perm:coupons.manage');
-        Route::match(['put', 'patch'], 'coupons/{id}', [CouponController::class, 'update'])->middleware('perm:coupons.manage');
-        Route::post('coupons/{id}/toggle', [CouponController::class, 'toggle'])->middleware('perm:coupons.manage');
-        Route::delete('coupons/{id}', [CouponController::class, 'destroy'])->middleware('perm:coupons.manage');
+        Route::middleware('feature:online_store.coupons')->group(function () {
+            Route::get('coupons', [CouponController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
+            Route::post('coupons', [CouponController::class, 'store'])->middleware('perm:coupons.manage');
+            Route::match(['put', 'patch'], 'coupons/{id}', [CouponController::class, 'update'])->middleware('perm:coupons.manage');
+            Route::post('coupons/{id}/toggle', [CouponController::class, 'toggle'])->middleware('perm:coupons.manage');
+            Route::delete('coupons/{id}', [CouponController::class, 'destroy'])->middleware('perm:coupons.manage');
+        });
 
         // Pack 2: Promotions Engine (BOGO / Buy X Get Y / Slab / Bundle / Happy Hour / Freebies)
-        Route::get('promotions', [PromotionController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
-        Route::get('promotions/{promotion}', [PromotionController::class, 'show'])->whereUuid('promotion')->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
-        Route::post('promotions', [PromotionController::class, 'store'])->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
-        Route::match(['put', 'patch'], 'promotions/{promotion}', [PromotionController::class, 'update'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
-        Route::post('promotions/{promotion}/toggle', [PromotionController::class, 'toggle'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
-        Route::delete('promotions/{promotion}', [PromotionController::class, 'destroy'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+        Route::middleware('feature:online_store.promotions')->group(function () {
+            Route::get('promotions', [PromotionController::class, 'index'])->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
+            Route::get('promotions/{promotion}', [PromotionController::class, 'show'])->whereUuid('promotion')->middleware('perm:coupons.manage,pos.sell,storefront.manage,marketing.manage');
+            Route::post('promotions', [PromotionController::class, 'store'])->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+            Route::match(['put', 'patch'], 'promotions/{promotion}', [PromotionController::class, 'update'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+            Route::post('promotions/{promotion}/toggle', [PromotionController::class, 'toggle'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+            Route::delete('promotions/{promotion}', [PromotionController::class, 'destroy'])->whereUuid('promotion')->middleware('perm:coupons.manage,marketing.manage,storefront.manage');
+        });
 
         // Pack 3: Multi-Branch Gift Cards / Store Credit Vouchers
-        Route::get('gift-cards', [GiftCardController::class, 'index'])->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
-        Route::post('gift-cards', [GiftCardController::class, 'store'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
-        Route::post('gift-cards/lookup', [GiftCardController::class, 'lookup'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
-        Route::post('gift-cards/{card}/topup', [GiftCardController::class, 'topup'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage');
-        Route::post('gift-cards/{card}/cancel', [GiftCardController::class, 'cancel'])->whereUuid('card')->middleware('perm:storefront.manage,coupons.manage');
-        Route::get('gift-cards/{card}/ledger', [GiftCardController::class, 'ledger'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
+        Route::middleware('feature:online_store.gift_cards')->group(function () {
+            Route::get('gift-cards', [GiftCardController::class, 'index'])->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
+            Route::post('gift-cards', [GiftCardController::class, 'store'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+            Route::post('gift-cards/lookup', [GiftCardController::class, 'lookup'])->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+            Route::post('gift-cards/{card}/topup', [GiftCardController::class, 'topup'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage');
+            Route::post('gift-cards/{card}/cancel', [GiftCardController::class, 'cancel'])->whereUuid('card')->middleware('perm:storefront.manage,coupons.manage');
+            Route::get('gift-cards/{card}/ledger', [GiftCardController::class, 'ledger'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
+        });
     });
 
     // Pack 2: Multi-Tier Price Lists & Bulk Quantity Pricing (Channel & B2B/Bulk only)
-    Route::middleware('module:products,pos,online_store')->group(function () {
+    Route::middleware(['module:products,pos,online_store', 'feature:products.price_lists'])->group(function () {
         Route::get('price-lists', [PriceListController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
         Route::post('price-lists', [PriceListController::class, 'store'])->middleware('perm:catalog.manage');
         Route::match(['put', 'patch'], 'price-lists/{priceList}', [PriceListController::class, 'update'])->whereUuid('priceList')->middleware('perm:catalog.manage');

@@ -103,6 +103,7 @@ class RlsHelper
         'support_tickets',
         'support_ticket_messages',
         'tenant_module_overrides',
+        'tenant_business_feature_overrides',
         'customer_portal_payments',
         'order_returns',
         'order_return_lines',

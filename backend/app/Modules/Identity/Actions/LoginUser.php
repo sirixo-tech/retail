@@ -8,7 +8,9 @@ use App\Modules\Identity\Support\PermissionCatalog;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Identity\Support\Totp;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Tenancy\Http\Controllers\TenantNavigationController;
 use App\Support\ApiResponse;
+use App\Support\BusinessFeatures;
 use App\Support\BusinessModules;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
@@ -969,6 +971,8 @@ class LoginUser
                 ->first(['id', 'name', 'supplier_code']);
         }
 
+        $sidebarLayout = $this->sidebarLayoutFor($tenant);
+
         return [
             'id' => $user->id,
             'name' => $user->name,
@@ -1017,6 +1021,7 @@ class LoginUser
                 'slug' => $tenant->slug,
                 'status' => $tenant->status,
                 'kind' => $tenant->kind ?? 'single_store',
+                'sidebar_layout' => $sidebarLayout,
             ] : null,
             'current_store' => $tenant ? [
                 'id' => $tenant->id,
@@ -1062,6 +1067,10 @@ class LoginUser
             'business_modules' => $tenantId
                 ? BusinessModules::effectiveForTenant((string) $tenantId)
                 : BusinessModules::globalStates(),
+            'business_features' => $tenantId
+                ? BusinessFeatures::effectiveForTenant((string) $tenantId)
+                : BusinessFeatures::effectiveForTenant(null),
+            'sidebar_layout' => $sidebarLayout,
             'shared_catalog_enabled' => SharedCatalogStatus::isEnabled(),
             'is_franchisee' => $pinnedFranchise !== null,
             'franchise' => $pinnedFranchise ? [
@@ -1141,6 +1150,31 @@ class LoginUser
         $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
 
         return ($settings['show_store_name_with_logo'] ?? true) !== false;
+    }
+
+    /**
+     * @return array{
+     *     show_headings: bool,
+     *     groups: list<array{id: string, label: string, items: list<string>}>,
+     *     hidden_items: list<string>
+     * }|null
+     */
+    private function sidebarLayoutFor(?object $tenant): ?array
+    {
+        if (! $tenant) {
+            return null;
+        }
+        $raw = $tenant->settings ?? null;
+        $settings = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : []);
+        $saved = is_array($settings) && is_array($settings['sidebar_layout'] ?? null)
+            ? $settings['sidebar_layout']
+            : null;
+
+        if (class_exists(TenantNavigationController::class)) {
+            return TenantNavigationController::normalizeLayout($saved);
+        }
+
+        return $saved;
     }
 
     private function findUserByIdentifier(string $identifier, string $kind): ?User
