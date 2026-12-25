@@ -2084,180 +2084,176 @@ export function WarehouseFormStudio({
             </div>
 
             <div className="bg-bg/35 p-4">
-              {/* Miniature Replica of Upgraded Warehouse Card */}
-              <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-xs">
-                {/* Tinted Top Identity Header */}
-                <div
-                  className={`flex items-start justify-between gap-2.5 border-b border-line/70 px-4 py-3.5 ${
-                    isInStoreHubMode
-                      ? "bg-emerald-50/55 dark:bg-emerald-950/25"
-                      : "bg-accent-soft/30 dark:bg-accent-soft/15"
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div
-                      className={`flex size-10 shrink-0 items-center justify-center rounded-xl ring-1 ${
-                        isInStoreHubMode
-                          ? "bg-emerald-500/12 text-emerald-700 ring-emerald-500/20 dark:text-emerald-300"
-                          : "bg-accent/12 text-accent ring-accent/20"
-                      }`}
-                    >
-                      {isInStoreHubMode ? (
-                        <Store size={18} strokeWidth={1.85} />
-                      ) : (
-                        <Warehouse size={18} strokeWidth={1.85} />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
+              {/* Miniature Replica of EntityCard-Inspired Warehouse Card */}
+              <div
+                className={`rounded-2xl border-2 bg-surface p-3.5 shadow-2xs transition ${
+                  whAcceptsOnline
+                    ? isInStoreHubMode
+                      ? "border-sky-300/85 dark:border-sky-700/80"
+                      : "border-emerald-300/85 dark:border-emerald-700/80"
+                    : isInStoreHubMode
+                      ? "border-amber-300/85 dark:border-amber-700/80"
+                      : "border-violet-300/85 dark:border-violet-700/80"
+                }`}
+              >
+                {/* Top Identity Row */}
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`flex size-11 shrink-0 items-center justify-center rounded-xl text-white shadow-2xs ${
+                      whAcceptsOnline
+                        ? isInStoreHubMode
+                          ? "bg-sky-600"
+                          : "bg-emerald-600"
+                        : isInStoreHubMode
+                          ? "bg-amber-600"
+                          : "bg-violet-600"
+                    }`}
+                  >
+                    {isInStoreHubMode ? (
+                      <Store size={18} strokeWidth={2} />
+                    ) : (
+                      <Warehouse size={18} strokeWidth={2} />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
                       <div
-                        className="truncate text-[14.5px] font-semibold tracking-tight text-ink"
+                        className="truncate text-[14px] font-semibold text-ink"
                         title={whName.trim() || "Untitled Warehouse"}
                       >
                         {whName.trim() || "Untitled Warehouse"}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted">
-                        <span className="shrink-0 rounded-md border border-line/80 bg-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink-2">
-                          {effectiveCode}
-                        </span>
-                        <span className="truncate font-medium">
-                          {isInStoreHubMode ? "In-Store Backroom" : "Standalone Warehouse"}
-                        </span>
-                      </div>
-                      {previewLinkedSummary ? (
-                        <div className="mt-1 inline-flex max-w-full items-center gap-1 text-[11px] text-ink-2">
-                          <Link2 size={11} className="shrink-0 text-muted" />
-                          <span className="truncate">{previewLinkedSummary}</span>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  {whAcceptsOnline ? (
-                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-                      <span className="size-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-500/25" />
-                      Online
-                    </span>
-                  ) : (
-                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-                      <span className="size-1.5 rounded-full bg-muted/50 ring-2 ring-muted/15" />
-                      Storage
-                    </span>
-                  )}
-                </div>
-
-                {/* Live 3-Tile KPI Preview */}
-                <div className="grid grid-cols-3 gap-2 px-4 py-3.5">
-                  <div className="rounded-xl border border-line/70 bg-bg/70 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10.5px] font-medium text-muted">
-                      <Layers size={11.5} className="shrink-0 text-accent" />
-                      <span className="truncate">Depts</span>
-                    </div>
-                    <div className="mt-1 text-[15px] font-bold tabular-nums tracking-tight text-ink">
-                      {mode === "create" ? whStarterDepts.length : existingWh?.departments_count ?? 0}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-line/70 bg-bg/70 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10.5px] font-medium text-muted">
-                      <Link2 size={11.5} className="shrink-0 text-sky-600 dark:text-sky-400" />
-                      <span className="truncate">Stores</span>
-                    </div>
-                    <div className="mt-1 text-[15px] font-bold tabular-nums tracking-tight text-ink">
-                      {linkedStoresSelected.length}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-line/70 bg-bg/70 px-2.5 py-2">
-                    <div className="flex items-center gap-1 text-[10.5px] font-medium text-muted">
-                      {whAcceptsOnline ? (
-                        <>
-                          <Compass size={11.5} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
-                          <span className="truncate">Radius</span>
-                        </>
-                      ) : (
-                        <>
-                          <Clock size={11.5} className="shrink-0 text-muted" />
-                          <span className="truncate">Hours</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="mt-1 truncate text-[15px] font-bold tabular-nums tracking-tight text-ink">
-                      {whAcceptsOnline
-                        ? hasValidPreviewRadius
-                          ? `${whRadiusKm} km`
-                          : "Any"
-                        : shiftDurationLabel}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Live Location & Hours Strip */}
-                <div className="space-y-2 px-4 pb-3.5 text-[11.5px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-surface-muted text-muted">
-                        <MapPin size={11.5} />
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          whAcceptsOnline
+                            ? isInStoreHubMode
+                              ? "bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300"
+                              : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                            : isInStoreHubMode
+                              ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                              : "bg-violet-50 text-violet-700 dark:bg-violet-950/50 dark:text-violet-300"
+                        }`}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${
+                            whAcceptsOnline
+                              ? isInStoreHubMode
+                                ? "bg-sky-500"
+                                : "bg-emerald-500"
+                              : isInStoreHubMode
+                                ? "bg-amber-500"
+                                : "bg-violet-500"
+                          }`}
+                        />
+                        {whAcceptsOnline
+                          ? isInStoreHubMode
+                            ? "Online Hub"
+                            : "Online"
+                          : isInStoreHubMode
+                            ? "Backroom"
+                            : "Storage"}
                       </span>
-                      <span className="truncate font-medium text-ink-2">{summaryLocationText}</span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-muted">
+                      {effectiveCode}
+                      {whManager.trim() ? ` · ${whManager.trim()}` : ""}
+                    </p>
+                    <p className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-faint">
+                      {isInStoreHubMode ? (
+                        <Store size={10.5} className="shrink-0" />
+                      ) : (
+                        <Warehouse size={10.5} className="shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {isInStoreHubMode ? "In-Store Backroom" : "Standalone Warehouse"}
+                        {previewLinkedSummary ? ` · ${previewLinkedSummary}` : ""}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Unified Tinted 3-Band Telemetry Preview */}
+                <div className="mt-3 overflow-hidden rounded-xl border border-line/70 bg-surface-muted/55">
+                  <div className="flex items-center justify-between gap-2 border-b border-line/60 px-3 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] font-medium text-ink">
+                      <Clock size={12} className="shrink-0 text-muted" />
+                      <span className="truncate tabular-nums">
+                        {whOpenTime || "07:00"} – {whCloseTime || "22:00"}
+                      </span>
                     </div>
                     {hasValidGps ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                         <span className="size-1.5 rounded-full bg-emerald-500" />
                         GPS Pinned
                       </span>
                     ) : null}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-surface-muted text-muted">
-                        <Clock size={11.5} />
-                      </span>
-                      <span className="font-medium tabular-nums text-ink-2">
-                        {whOpenTime || "07:00"} – {whCloseTime || "22:00"}
-                      </span>
+                  <div className="grid grid-cols-3 divide-x divide-line/60 py-2.5 text-center">
+                    <div className="px-1.5">
+                      <p className="num text-[15px] font-semibold leading-tight text-ink">
+                        {mode === "create" ? whStarterDepts.length : existingWh?.departments_count ?? 0}
+                      </p>
+                      <p className="mt-0.5 text-[9px] font-medium uppercase tracking-wider text-muted">
+                        Depts
+                      </p>
+                    </div>
+                    <div className="px-1.5">
+                      <p className="num text-[15px] font-semibold leading-tight text-ink">
+                        {linkedStoresSelected.length}
+                      </p>
+                      <p className="mt-0.5 text-[9px] font-medium uppercase tracking-wider text-muted">
+                        Stores
+                      </p>
+                    </div>
+                    <div className="px-1.5">
+                      <p className="num truncate text-[15px] font-semibold leading-tight text-ink">
+                        {whAcceptsOnline
+                          ? hasValidPreviewRadius
+                            ? `${whRadiusKm} km`
+                            : "Any"
+                          : shiftDurationLabel}
+                      </p>
+                      <p className="mt-0.5 text-[9px] font-medium uppercase tracking-wider text-muted">
+                        {whAcceptsOnline ? "Radius" : "Hours"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-line/60 px-3 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted">
+                      <MapPin size={11} className="shrink-0 text-muted" />
+                      <span className="truncate">{summaryLocationText}</span>
                     </div>
                     {whAcceptsOnline && hasValidPreviewRadius ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-accent/20 bg-accent-soft/60 px-2 py-0.5 text-[10px] font-semibold text-accent-strong">
-                        <Compass size={10.5} />
-                        <span className="tabular-nums">{whRadiusKm} km radius</span>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-accent-soft px-1.5 py-0.5 text-[9.5px] font-semibold text-accent-strong tabular-nums">
+                        <Compass size={9.5} />
+                        {whRadiusKm} km
+                      </span>
+                    ) : whAutoApproveTransfers ? (
+                      <span className="shrink-0 rounded-md bg-surface px-1.5 py-0.5 text-[9.5px] font-semibold text-muted">
+                        Auto-Transfer
                       </span>
                     ) : null}
                   </div>
-
-                  {(whAutoApproveTransfers || (whAcceptsOnline && whPincodes.length > 0)) ? (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {whAutoApproveTransfers ? (
-                        <span className="rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-medium text-muted">
-                          Auto-Approve Transfers
-                        </span>
-                      ) : null}
-                      {whAcceptsOnline && whPincodes.length > 0 ? (
-                        <span className="rounded-md border border-emerald-200/70 bg-emerald-50/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-                          {whPincodes.length} {whPincodes.length === 1 ? "pincode" : "pincodes"}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
                 </div>
 
-                {/* Miniature Card Footer Preview */}
-                <div className="flex items-center justify-between gap-2 border-t border-line/70 bg-bg/45 px-4 py-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-lg border border-accent/20 bg-accent-soft/80 px-2.5 py-1 text-[10.5px] font-semibold text-accent-strong">
-                      <span>Manage Hub</span>
-                      <ArrowRight size={11} />
-                    </span>
+                {/* Miniature Semantic Footer Preview */}
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-indigo-200/80 bg-indigo-50/75 px-2.5 text-[10.5px] font-semibold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300">
+                    <span>Manage Hub</span>
+                    <ArrowRight size={11} />
+                  </span>
+                  <div className="flex items-center gap-1">
                     {isInStoreHubMode && primaryLinkedStore ? (
-                      <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10.5px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
-                        <Zap size={10.5} />
-                        <span>Restock</span>
+                      <span className="inline-flex size-7 items-center justify-center rounded-lg border border-emerald-200/70 bg-emerald-50/70 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        <Zap size={12} />
                       </span>
                     ) : null}
+                    <span className="inline-flex size-7 items-center justify-center rounded-lg border border-sky-200/70 bg-sky-50/70 text-sky-600 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300">
+                      <Boxes size={12} />
+                    </span>
                   </div>
-                  <span className="text-[10px] font-medium text-muted">
-                    {whAutoApproveTransfers ? "Auto transfers" : "Manual transfers"}
-                  </span>
                 </div>
               </div>
             </div>
