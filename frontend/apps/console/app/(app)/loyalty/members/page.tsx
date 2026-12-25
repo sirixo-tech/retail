@@ -1,6 +1,6 @@
 "use client";
 
-import { LoyaltyWorkspace } from "../page";
+import { LoyaltyWorkspace } from "../loyalty-workspace";
 
 export default function LoyaltyMembersPage() {
   return <LoyaltyWorkspace lockedTab="members" />;

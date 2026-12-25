@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ProductWorkspace } from "../page";
+import { ProductWorkspace } from "../product-workspace";
 
 export default function Page() {
   const [initialCategoryId, setInitialCategoryId] = useState<string | undefined>(undefined);

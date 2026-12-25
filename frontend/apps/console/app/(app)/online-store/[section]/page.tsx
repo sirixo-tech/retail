@@ -2,7 +2,7 @@
 
 import { use, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { OnlineStoreWorkspace, type OnlineStoreSectionId } from "../page";
+import { OnlineStoreWorkspace, type OnlineStoreSectionId } from "../online-store-workspace";
 
 const VALID_SECTIONS = new Set<OnlineStoreSectionId>([
   "settings",

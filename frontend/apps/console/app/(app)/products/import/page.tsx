@@ -1,4 +1,4 @@
-import { ProductWorkspace } from "../page";
+import { ProductWorkspace } from "../product-workspace";
 
 export default function Page() {
   return <ProductWorkspace view="import" />;

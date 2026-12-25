@@ -115,7 +115,7 @@ type Dash = {
   stock_cost_paise?: number;
   stock_retail_paise?: number;
   stock_wholesale_paise?: number;
-  alerts?: { sku: string; name: string; store_name?: string; on_hand: number; reorder_point: number }[];
+  alerts?: { id?: string; store_item_id?: string; store_id?: string; sku: string; name: string; store_name?: string; on_hand: number; reorder_point: number }[];
   recent?: {
     id?: string;
     number: string;
@@ -930,14 +930,14 @@ export default function DashboardPage() {
             </Link>
           </div>
           <div className="space-y-3">
-            {(dash?.alerts ?? []).map((row) => {
+            {(dash?.alerts ?? []).map((row, idx) => {
               const ratio =
                 row.reorder_point > 0
                   ? Math.min(100, Math.max(0, Math.round((row.on_hand / row.reorder_point) * 100)))
                   : 0;
               return (
                 <div
-                  key={`${row.sku}-${row.store_name ?? ""}`}
+                  key={`${row.id ?? row.store_item_id ?? row.sku}-${row.store_id ?? row.store_name ?? ""}-${idx}`}
                   className="rounded-[12px] border border-slate-100 bg-slate-50/70 p-3.5 transition hover:border-rose-200 hover:bg-rose-50/20"
                 >
                   <div className="flex items-center justify-between gap-3">

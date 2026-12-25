@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { ProductWorkspace } from "../page";
+import { ProductWorkspace } from "../product-workspace";
 
 type CategorySkippedRow = {
   row: number;

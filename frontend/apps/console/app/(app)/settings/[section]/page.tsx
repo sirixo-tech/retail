@@ -2,7 +2,7 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { SettingsWorkspace, type TenantSettingsSectionId } from "../page";
+import { SettingsWorkspace, type TenantSettingsSectionId } from "../settings-workspace";
 
 export default function TenantSettingsSectionPage() {
   const params = useParams<{ section?: string }>();
