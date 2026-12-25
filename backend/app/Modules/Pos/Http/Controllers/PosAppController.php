@@ -23,6 +23,8 @@ use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BrandConfig;
+use App\Support\BusinessFeatures;
+use App\Support\BusinessModules;
 use App\Support\ErrorCode;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
@@ -1459,6 +1461,8 @@ class PosAppController
             'payment_gateways' => $gateways,
             'payment_gateway_details' => $gatewayDetails,
             'tender_flags' => $tenderFlags,
+            'business_modules' => BusinessModules::effectiveForTenant((string) $store->tenant_id),
+            'business_features' => BusinessFeatures::effectiveForTenant((string) $store->tenant_id),
             'sync_pulse' => $this->computeSyncPulse($store),
         ]);
     }
