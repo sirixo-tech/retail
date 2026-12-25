@@ -12,6 +12,7 @@ use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Support\Facades\DB;
@@ -272,6 +273,11 @@ class CancelOrderOrSale
             $this->loyalty->reverseSale($order->sale_id);
         }
         $this->loyalty->reverseSale($order->id);
+        app(PromotionEngineService::class)->releaseRedemptions(
+            (string) $order->tenant_id,
+            (string) $order->id,
+            ! empty($order->sale_id) ? (string) $order->sale_id : null,
+        );
 
         // Pack 3: Atomically restore any Gift Card balance redeemed on this order/sale.
         $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(
@@ -483,6 +489,11 @@ class CancelOrderOrSale
         }
         $this->releaseCouponRedemption((string) $sale->id, null);
         $this->loyalty->reverseSale($sale->id);
+        app(PromotionEngineService::class)->releaseRedemptions(
+            (string) $sale->tenant_id,
+            null,
+            (string) $sale->id,
+        );
 
         // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
         $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(

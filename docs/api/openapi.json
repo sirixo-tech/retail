@@ -46181,6 +46181,7 @@
                                     "result": {
                                         "type": "string",
                                         "enum": [
+                                            "pending",
                                             "picked",
                                             "unavailable",
                                             "substituted",
@@ -67669,6 +67670,13 @@
                                         ],
                                         "maxLength": 40
                                     },
+                                    "provider": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
                                     "payment_captured": {
                                         "type": [
                                             "boolean",
@@ -75774,8 +75782,32 @@
                                 "type": "object",
                                 "properties": {
                                     "number": {
-                                        "type": "string",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
                                         "maxLength": 64
+                                    },
+                                    "order_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "store_slug": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    },
+                                    "slug": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
                                     },
                                     "body": {
                                         "type": "string",
@@ -75798,7 +75830,6 @@
                                 },
                                 "additionalProperties": true,
                                 "required": [
-                                    "number",
                                     "body"
                                 ]
                             }
@@ -76174,8 +76205,25 @@
                                         "type": "boolean"
                                     },
                                     "phone": {
-                                        "type": "string",
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
                                         "maxLength": 20
+                                    },
+                                    "tracking_token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 128
+                                    },
+                                    "token": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 128
                                     },
                                     "client_uuid": {
                                         "type": [
@@ -76188,8 +76236,7 @@
                                 "additionalProperties": true,
                                 "required": [
                                     "line_id",
-                                    "accept",
-                                    "phone"
+                                    "accept"
                                 ]
                             }
                         }
@@ -83255,6 +83302,96 @@
                     "purchases.view",
                     "purchases.manage",
                     "inventory.view"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/purchases/grn-by-qr/{token}/confirm": {
+            "post": {
+                "operationId": "post_purchases_grn_by_qr_by_token_confirm",
+                "tags": [
+                    "Purchases & Procurement"
+                ],
+                "summary": "Confirm grn by qr (Purchase)",
+                "description": "Processes or creates `/api/v1/purchases/grn-by-qr/{token}/confirm` under Purchases & Procurement (`PurchaseController@confirmGrnByQr`). Requires authenticated Bearer token or session cookie. Required tenant permissions: purchases.create_grn, purchases.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Confirm grn by qr (Purchase).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "token",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`token`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "purchases.create_grn",
+                    "purchases.manage"
                 ],
                 "x-rate-limit": "api"
             }
@@ -97406,6 +97543,14 @@
                                         ],
                                         "minimum": 0
                                     },
+                                    "cess_bps": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 10000
+                                    },
                                     "preferred_supplier_id": {
                                         "type": [
                                             "string",
@@ -97650,6 +97795,14 @@
                                             "null"
                                         ],
                                         "minimum": 0
+                                    },
+                                    "cess_bps": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 10000
                                     },
                                     "reorder_point": {
                                         "type": [
@@ -115515,7 +115668,7 @@
             }
         }
     },
-    "x-total-endpoints": 952,
-    "x-total-paths": 952,
-    "x-total-operations": 1185
+    "x-total-endpoints": 953,
+    "x-total-paths": 953,
+    "x-total-operations": 1186
 }

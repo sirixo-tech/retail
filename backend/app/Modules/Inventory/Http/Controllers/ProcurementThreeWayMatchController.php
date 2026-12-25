@@ -265,126 +265,207 @@ class ProcurementThreeWayMatchController extends Controller
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        // SUP-06: Block duplicate invoice numbers per (tenant_id, supplier_id, invoice_number)
-        $cleanInvNum = trim($data['invoice_number']);
-        $dupInv = DB::table('supplier_invoices')
-            ->where('tenant_id', $tenantId)
-            ->where('supplier_id', (string) $po->supplier_id)
-            ->whereRaw('LOWER(invoice_number) = ?', [strtolower($cleanInvNum)])
-            ->exists();
-        if ($dupInv) {
+        if (in_array((string) $po->status, ['draft', 'cancelled'], true)) {
             return ApiResponse::error(
-                'conflict.duplicate_invoice',
-                "Invoice number '{$cleanInvNum}' has already been recorded for this supplier.",
-                409
+                'validation.po_invalid_status',
+                "Cannot record a supplier invoice against a purchase order in '{$po->status}' status.",
+                422
             );
         }
 
-        // SUP-06: Include line discount, line GST (tax_bps), and order-level discount/tax/shipping in 3-way match expected totals
-        $lines = DB::table('purchase_order_lines')->where('purchase_order_id', $po->id)->get();
-        $poLinesTotalWithTax = 0;
-        $grnExpectedPaise = 0;
-        $poLineByItem = $lines->keyBy('store_item_id');
-
-        foreach ($lines as $ln) {
-            $unitCost = (int) ($ln->cost_paise ?? 0);
-            $ordQty = (float) ($ln->qty ?? 0);
-            $lineDisc = (int) ($ln->discount_paise ?? 0);
-            $taxBps = (int) ($ln->tax_bps ?? 0);
-            $base = max(0, (int) round($ordQty * $unitCost) - $lineDisc);
-            $lineTax = (int) round($base * ($taxBps / 10000));
-            $poLinesTotalWithTax += ($base + $lineTax);
-        }
-
-        $orderDiscount = (int) ($po->discount_paise ?? 0);
-        $orderTax = (int) ($po->order_tax_paise ?? 0);
-        $orderShipping = (int) ($po->shipping_paise ?? 0);
-        $poExpectedPaise = max(0, $poLinesTotalWithTax - $orderDiscount + $orderTax + $orderShipping);
-        if ($poExpectedPaise === 0 && isset($po->total_paise)) {
-            $poExpectedPaise = (int) $po->total_paise;
-        }
-
-        if (Schema::hasTable('goods_receipts')) {
-            if (Schema::hasColumn('goods_receipts', 'good_total_paise')) {
-                $grnExpectedPaise = (int) DB::table('goods_receipts')
-                    ->where('purchase_order_id', $po->id)
-                    ->sum('good_total_paise');
-            }
-            if ($grnExpectedPaise === 0 && Schema::hasTable('goods_receipt_lines')) {
-                $grnRows = DB::table('goods_receipt_lines as grl')
-                    ->join('goods_receipts as gr', 'gr.id', '=', 'grl.goods_receipt_id')
-                    ->where('gr.purchase_order_id', $po->id)
-                    ->get(['grl.store_item_id', 'grl.qty', 'grl.cost_paise']);
-                $grnLinesWithTax = 0;
-                foreach ($grnRows as $gr) {
-                    $ln = $poLineByItem->get((string) $gr->store_item_id);
-                    $qty = (float) ($gr->qty ?? 0);
-                    $cost = (int) ($gr->cost_paise ?? 0);
-                    $ratio = ($ln && (float) $ln->qty > 0) ? min(1.0, $qty / (float) $ln->qty) : 0.0;
-                    $proDisc = (int) round(((int) ($ln->discount_paise ?? 0)) * $ratio);
-                    $taxBps = (int) ($ln->tax_bps ?? 0);
-                    $base = max(0, (int) round($qty * $cost) - $proDisc);
-                    $grnLinesWithTax += ($base + (int) round($base * ($taxBps / 10000)));
-                }
-                if ($grnLinesWithTax > 0) {
-                    $ratioOrder = $poLinesTotalWithTax > 0 ? min(1.0, $grnLinesWithTax / $poLinesTotalWithTax) : 1.0;
-                    $grnExpectedPaise = max(
-                        0,
-                        $grnLinesWithTax
-                            - (int) round($orderDiscount * $ratioOrder)
-                            + (int) round($orderTax * $ratioOrder)
-                            + (int) round($orderShipping * $ratioOrder)
-                    );
-                }
-            }
-        }
-        $referenceExpected = $grnExpectedPaise > 0 ? $grnExpectedPaise : $poExpectedPaise;
+        $billedSubtotal = (int) $data['billed_subtotal_paise'];
+        $billedTax = (int) ($data['billed_tax_paise'] ?? 0);
         $billedTotal = (int) $data['billed_total_paise'];
-        $variancePaise = $billedTotal - $referenceExpected;
-        $tolerancePaise = max(self::DEFAULT_TOLERANCE_PAISE, (int) round($referenceExpected * 0.01));
-
-        $matchStatus = abs($variancePaise) <= $tolerancePaise ? 'matched' : 'variance_flagged';
-
-        $id = (string) Str::uuid7();
-        $insert = [
-            'id' => $id,
-            'tenant_id' => $tenantId,
-            'store_id' => (string) $po->store_id,
-            'supplier_id' => (string) $po->supplier_id,
-            'purchase_order_id' => (string) $po->id,
-            'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
-            'invoice_number' => trim($data['invoice_number']),
-            'invoice_date' => $data['invoice_date'],
-            'billed_subtotal_paise' => (int) $data['billed_subtotal_paise'],
-            'billed_tax_paise' => (int) ($data['billed_tax_paise'] ?? 0),
-            'billed_total_paise' => $billedTotal,
-            'grn_expected_paise' => $grnExpectedPaise,
-            'variance_paise' => $variancePaise,
-            'match_status' => $matchStatus,
-            'notes' => $data['notes'] ?? null,
-            'verified_by' => $request->user()?->id ? (string) $request->user()->id : null,
-            'verified_at' => $matchStatus === 'matched' ? now() : null,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ];
-        if (Schema::hasColumn('supplier_invoices', 'po_expected_paise')) {
-            $insert['po_expected_paise'] = $poExpectedPaise;
-            $insert['payment_status'] = 'unpaid';
+        if (($billedSubtotal + $billedTax) !== $billedTotal) {
+            return ApiResponse::error(
+                'validation.failed',
+                'Billed total must equal billed subtotal plus billed tax.',
+                422
+            );
         }
 
-        DB::table('supplier_invoices')->insert($insert);
+        if (! empty($data['goods_receipt_id']) && Schema::hasTable('goods_receipts')) {
+            $grnBelongs = DB::table('goods_receipts')
+                ->where('id', $data['goods_receipt_id'])
+                ->where('tenant_id', $tenantId)
+                ->where('purchase_order_id', $po->id)
+                ->exists();
+            if (! $grnBelongs) {
+                return ApiResponse::error(
+                    'validation.failed',
+                    'Selected goods receipt does not belong to this purchase order.',
+                    422
+                );
+            }
+        }
 
-        return ApiResponse::ok([
-            'invoice' => DB::table('supplier_invoices')->where('id', $id)->first(),
-            'three_way_match' => [
-                'po_expected_paise' => $poExpectedPaise,
-                'grn_expected_paise' => $grnExpectedPaise,
-                'billed_total_paise' => $billedTotal,
-                'variance_paise' => $variancePaise,
-                'tolerance_paise' => $tolerancePaise,
-                'match_status' => $matchStatus,
-            ],
-        ], 201);
+        $cleanInvNum = trim($data['invoice_number']);
+
+        try {
+            $result = DB::transaction(function () use ($po, $tenantId, $data, $cleanInvNum, $billedSubtotal, $billedTax, $billedTotal, $request): array {
+                // CRIT-16 / CRIT-14: Lock PO inside transaction before duplicate check, GRN verification, and cumulative billed cap
+                $lockedPo = DB::table('purchase_orders')
+                    ->where('id', $po->id)
+                    ->where('tenant_id', $tenantId)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $lockedPo) {
+                    throw new \RuntimeException('resource.not_found:Purchase order not found.');
+                }
+                if (in_array((string) $lockedPo->status, ['draft', 'cancelled'], true)) {
+                    throw new \RuntimeException("validation.po_invalid_status:Cannot record a supplier invoice against a purchase order in '{$lockedPo->status}' status.");
+                }
+
+                // SUP-06: Block duplicate invoice numbers per (tenant_id, supplier_id, invoice_number)
+                $dupInv = DB::table('supplier_invoices')
+                    ->where('tenant_id', $tenantId)
+                    ->where('supplier_id', (string) $lockedPo->supplier_id)
+                    ->whereRaw('LOWER(invoice_number) = ?', [strtolower($cleanInvNum)])
+                    ->exists();
+                if ($dupInv) {
+                    throw new \RuntimeException("conflict.duplicate_invoice:Invoice number '{$cleanInvNum}' has already been recorded for this supplier.");
+                }
+
+                // SUP-06: Include line discount, line GST (tax_bps), and order-level discount/tax/shipping in 3-way match expected totals
+                $lines = DB::table('purchase_order_lines')->where('purchase_order_id', $lockedPo->id)->get();
+                $poLinesTotalWithTax = 0;
+                $grnExpectedPaise = 0;
+                $grnReceivedQty = 0.0;
+                $poLineByItem = $lines->keyBy('store_item_id');
+
+                foreach ($lines as $ln) {
+                    $unitCost = (int) ($ln->cost_paise ?? 0);
+                    $ordQty = (float) ($ln->qty ?? 0);
+                    $lineDisc = (int) ($ln->discount_paise ?? 0);
+                    $taxBps = (int) ($ln->tax_bps ?? 0);
+                    $base = max(0, (int) round($ordQty * $unitCost) - $lineDisc);
+                    $lineTax = (int) round($base * ($taxBps / 10000));
+                    $poLinesTotalWithTax += ($base + $lineTax);
+                }
+
+                $orderDiscount = (int) ($lockedPo->discount_paise ?? 0);
+                $orderTax = (int) ($lockedPo->order_tax_paise ?? 0);
+                $orderShipping = (int) ($lockedPo->shipping_paise ?? 0);
+                $poExpectedPaise = max(0, $poLinesTotalWithTax - $orderDiscount + $orderTax + $orderShipping);
+                if ($poExpectedPaise === 0 && isset($lockedPo->total_paise)) {
+                    $poExpectedPaise = (int) $lockedPo->total_paise;
+                }
+
+                if (Schema::hasTable('goods_receipts')) {
+                    if (Schema::hasTable('goods_receipt_lines')) {
+                        $grnReceivedQty = (float) DB::table('goods_receipt_lines as grl')
+                            ->join('goods_receipts as gr', 'gr.id', '=', 'grl.goods_receipt_id')
+                            ->where('gr.purchase_order_id', $lockedPo->id)
+                            ->sum('grl.qty');
+                    }
+                    if (Schema::hasColumn('goods_receipts', 'good_total_paise')) {
+                        $grnExpectedPaise = (int) DB::table('goods_receipts')
+                            ->where('purchase_order_id', $lockedPo->id)
+                            ->sum('good_total_paise');
+                    }
+                    if ($grnExpectedPaise === 0 && $grnReceivedQty > 0.0001 && Schema::hasTable('goods_receipt_lines')) {
+                        $grnRows = DB::table('goods_receipt_lines as grl')
+                            ->join('goods_receipts as gr', 'gr.id', '=', 'grl.goods_receipt_id')
+                            ->where('gr.purchase_order_id', $lockedPo->id)
+                            ->get(['grl.store_item_id', 'grl.qty', 'grl.cost_paise']);
+                        $grnLinesWithTax = 0;
+                        foreach ($grnRows as $gr) {
+                            $ln = $poLineByItem->get((string) $gr->store_item_id);
+                            $qty = (float) ($gr->qty ?? 0);
+                            $cost = (int) ($gr->cost_paise ?? 0);
+                            $ratio = ($ln && (float) $ln->qty > 0) ? min(1.0, $qty / (float) $ln->qty) : 0.0;
+                            $proDisc = (int) round(((int) ($ln->discount_paise ?? 0)) * $ratio);
+                            $taxBps = (int) ($ln->tax_bps ?? 0);
+                            $base = max(0, (int) round($qty * $cost) - $proDisc);
+                            $grnLinesWithTax += ($base + (int) round($base * ($taxBps / 10000)));
+                        }
+                        if ($grnLinesWithTax > 0) {
+                            $ratioOrder = $poLinesTotalWithTax > 0 ? min(1.0, $grnLinesWithTax / $poLinesTotalWithTax) : 1.0;
+                            $grnExpectedPaise = max(
+                                0,
+                                $grnLinesWithTax
+                                    - (int) round($orderDiscount * $ratioOrder)
+                                    + (int) round($orderTax * $ratioOrder)
+                                    + (int) round($orderShipping * $ratioOrder)
+                            );
+                        }
+                    }
+                }
+
+                // CRIT-16 / CRIT-14: Require verified received_qty > 0 AND compare against remaining unbilled GRN value
+                $alreadyBilledPaise = (int) DB::table('supplier_invoices')
+                    ->where('tenant_id', $tenantId)
+                    ->where('purchase_order_id', $lockedPo->id)
+                    ->sum('billed_total_paise');
+
+                $hasVerifiedGrn = $grnReceivedQty > 0.0001 && $grnExpectedPaise > 0;
+                $remainingUnbilledGrn = $hasVerifiedGrn ? max(0, $grnExpectedPaise - $alreadyBilledPaise) : 0;
+                $variancePaise = $hasVerifiedGrn ? ($billedTotal - $remainingUnbilledGrn) : $billedTotal;
+                $tolerancePaise = max(self::DEFAULT_TOLERANCE_PAISE, (int) round($remainingUnbilledGrn * 0.01));
+
+                $matchStatus = ($hasVerifiedGrn && $remainingUnbilledGrn > 0 && abs($variancePaise) <= $tolerancePaise)
+                    ? 'matched'
+                    : 'variance_flagged';
+
+                $id = (string) Str::uuid7();
+                $insert = [
+                    'id' => $id,
+                    'tenant_id' => $tenantId,
+                    'store_id' => (string) $lockedPo->store_id,
+                    'supplier_id' => (string) $lockedPo->supplier_id,
+                    'purchase_order_id' => (string) $lockedPo->id,
+                    'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
+                    'invoice_number' => $cleanInvNum,
+                    'invoice_date' => $data['invoice_date'],
+                    'billed_subtotal_paise' => $billedSubtotal,
+                    'billed_tax_paise' => $billedTax,
+                    'billed_total_paise' => $billedTotal,
+                    'grn_expected_paise' => $grnExpectedPaise,
+                    'variance_paise' => $variancePaise,
+                    'match_status' => $matchStatus,
+                    'notes' => $data['notes'] ?? null,
+                    'verified_by' => $request->user()?->id ? (string) $request->user()->id : null,
+                    'verified_at' => $matchStatus === 'matched' ? now() : null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+                if (Schema::hasColumn('supplier_invoices', 'po_expected_paise')) {
+                    $insert['po_expected_paise'] = $poExpectedPaise;
+                    $insert['payment_status'] = 'unpaid';
+                }
+
+                DB::table('supplier_invoices')->insert($insert);
+
+                return [
+                    'invoice' => DB::table('supplier_invoices')->where('id', $id)->first(),
+                    'three_way_match' => [
+                        'po_expected_paise' => $poExpectedPaise,
+                        'grn_expected_paise' => $grnExpectedPaise,
+                        'grn_received_qty' => $grnReceivedQty,
+                        'already_billed_paise' => $alreadyBilledPaise,
+                        'remaining_unbilled_grn_paise' => $remainingUnbilledGrn,
+                        'billed_total_paise' => $billedTotal,
+                        'variance_paise' => $variancePaise,
+                        'tolerance_paise' => $tolerancePaise,
+                        'match_status' => $matchStatus,
+                    ],
+                ];
+            });
+        } catch (\RuntimeException $e) {
+            [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+            if ($code === 'resource.not_found') {
+                return ApiResponse::error($code, $msg, 404);
+            }
+            if (str_starts_with($code, 'conflict.')) {
+                return ApiResponse::error($code, $msg, 409);
+            }
+            if (str_starts_with($code, 'validation.')) {
+                return ApiResponse::error($code, $msg, 422);
+            }
+            throw $e;
+        }
+
+        return ApiResponse::ok($result, 201);
     }
 
     /**
@@ -429,7 +510,7 @@ class ProcurementThreeWayMatchController extends Controller
             }
         }
 
-        // SUP-06 / DB-18: Atomic lock + idempotent guard + synchronized supplier_payments, ledger DEBIT & PO paid/due
+        // SUP-06 / DB-18 / CRIT-16: Atomic lock + idempotent guard + strict due_paise overpayment cap
         try {
             DB::transaction(function () use ($invoice, $tenantId, $purchaseId, $data, $request): void {
                 $lockedInv = DB::table('supplier_invoices')
@@ -442,6 +523,66 @@ class ProcurementThreeWayMatchController extends Controller
                 }
                 if (property_exists($lockedInv, 'payment_status') && (string) ($lockedInv->payment_status ?? '') === 'paid') {
                     throw new \RuntimeException('conflict.already_paid:This supplier invoice has already been paid.');
+                }
+
+                // Lock supplier and PO rows BEFORE checking payable due balance (prevents concurrent double-payout / negative ledger!)
+                DB::table('suppliers')
+                    ->where('id', (string) $lockedInv->supplier_id)
+                    ->where('tenant_id', $tenantId)
+                    ->lockForUpdate()
+                    ->first();
+
+                $lockedPo = DB::table('purchase_orders')
+                    ->where('id', $purchaseId)
+                    ->where('tenant_id', $tenantId)
+                    ->lockForUpdate()
+                    ->first();
+
+                $amountPaise = (int) ($lockedInv->billed_total_paise ?? 0);
+                if ($amountPaise > 0 && $lockedPo) {
+                    $goodReceived = (int) ($lockedPo->good_received_paise ?? 0);
+                    $paid = (int) ($lockedPo->paid_paise ?? 0);
+                    $debitNotes = (int) ($lockedPo->debit_note_paise ?? 0);
+                    $poDue = (int) ($lockedPo->due_paise ?? 0);
+                    $remainingPoDue = $goodReceived > 0
+                        ? max(0, min($poDue > 0 ? $poDue : max(0, $goodReceived - $paid - $debitNotes), max(0, $goodReceived - $paid - $debitNotes)))
+                        : max(0, $poDue);
+
+                    $ledgerCredit = 0;
+                    $ledgerDue = 0;
+                    if (Schema::hasTable('supplier_ledger_entries')) {
+                        $ledgerCredit = (int) DB::table('supplier_ledger_entries')
+                            ->where('tenant_id', $tenantId)
+                            ->where('supplier_id', (string) $lockedInv->supplier_id)
+                            ->where('direction', 'credit')
+                            ->sum('amount_paise');
+                        $ledgerDebit = (int) DB::table('supplier_ledger_entries')
+                            ->where('tenant_id', $tenantId)
+                            ->where('supplier_id', (string) $lockedInv->supplier_id)
+                            ->where('direction', 'debit')
+                            ->sum('amount_paise');
+                        $ledgerDue = max(0, $ledgerCredit - $ledgerDebit);
+                    }
+
+                    $isPreGrnVarianceOverride = $lockedInv->match_status === 'variance_flagged'
+                        && trim((string) ($data['override_reason'] ?? '')) !== ''
+                        && $goodReceived === 0
+                        && $paid === 0
+                        && $poDue === 0
+                        && $ledgerCredit === 0;
+
+                    if (! $isPreGrnVarianceOverride) {
+                        if ($amountPaise > $remainingPoDue) {
+                            throw new \RuntimeException(
+                                'validation.overpayment:Payment amount (₹'.number_format($amountPaise / 100, 2).') exceeds remaining purchase order due balance (₹'.number_format($remainingPoDue / 100, 2).').'
+                            );
+                        }
+                        if ($ledgerCredit > 0 && $amountPaise > $ledgerDue) {
+                            throw new \RuntimeException(
+                                'validation.overpayment:Payment amount (₹'.number_format($amountPaise / 100, 2).') exceeds supplier ledger payable balance (₹'.number_format($ledgerDue / 100, 2).').'
+                            );
+                        }
+                    }
                 }
 
                 $update = [
@@ -459,7 +600,6 @@ class ProcurementThreeWayMatchController extends Controller
                 }
                 DB::table('supplier_invoices')->where('id', $lockedInv->id)->update($update);
 
-                $amountPaise = (int) ($lockedInv->billed_total_paise ?? 0);
                 if ($amountPaise > 0) {
                     $payId = (string) Str::uuid7();
                     $mode = (string) ($data['payment_mode'] ?? 'bank_transfer');
@@ -495,14 +635,10 @@ class ProcurementThreeWayMatchController extends Controller
                         ]);
                     }
 
-                    $lockedPo = DB::table('purchase_orders')
-                        ->where('id', $purchaseId)
-                        ->where('tenant_id', $tenantId)
-                        ->lockForUpdate()
-                        ->first();
                     if ($lockedPo) {
                         $newPaid = (int) ($lockedPo->paid_paise ?? 0) + $amountPaise;
-                        $basePayable = max((int) ($lockedPo->good_received_paise ?? 0), (int) ($lockedPo->total_paise ?? 0));
+                        $goodReceived = (int) ($lockedPo->good_received_paise ?? 0);
+                        $basePayable = $goodReceived > 0 ? $goodReceived : (int) ($lockedPo->total_paise ?? 0);
                         $debitNotes = (int) ($lockedPo->debit_note_paise ?? 0);
                         $newDue = max(0, $basePayable - $newPaid - $debitNotes);
                         $newPayStatus = $newDue === 0 ? 'paid' : ($newPaid > 0 ? 'partial' : 'unpaid');
@@ -520,6 +656,11 @@ class ProcurementThreeWayMatchController extends Controller
                 [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
 
                 return ApiResponse::error($code, $msg, 409);
+            }
+            if (str_starts_with($e->getMessage(), 'validation.')) {
+                [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+
+                return ApiResponse::error($code, $msg, 422);
             }
             throw $e;
         }

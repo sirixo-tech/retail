@@ -18,30 +18,44 @@ use RuntimeException;
 class InvoiceOrder
 {
     /** @var list<string> */
-    private const PREPAID = ['razorpay', 'phonepe', 'paytm', 'stripe'];
+    private const PREPAID = [
+        'razorpay',
+        'phonepe',
+        'paytm',
+        'stripe',
+        'upi_qr',
+        'upi',
+        'card',
+        'wallet',
+    ];
 
     public function __construct(private ReserveStock $reservations, private PostLoyalty $loyalty) {}
 
     public function applies(object $order, string $to): bool
     {
-        $method = (string) ($order->payment_method ?? '');
-        $fullyPaidByGiftCard = (string) ($order->payment_status ?? '') === 'captured'
+        $method = strtolower(trim((string) ($order->payment_method ?? '')));
+        $paymentStatus = strtolower(trim((string) ($order->payment_status ?? '')));
+        $isPaid = in_array($paymentStatus, ['captured', 'paid'], true);
+
+        $fullyPaidByGiftCard = $isPaid
             && (int) ($order->gift_card_discount_paise ?? 0) >= (int) ($order->total_paise ?? 0)
             && (int) ($order->total_paise ?? 0) > 0;
-        if ($fullyPaidByGiftCard && $to === 'accepted') {
+        if ($fullyPaidByGiftCard && in_array($to, ['accepted', 'picked_up', 'delivered'], true)) {
             return true;
         }
         if ($method === 'cod') {
             return in_array($to, ['delivered', 'picked_up'], true);
         }
         if ($method === 'pay_at_store') {
-            return $to === 'picked_up';
+            return in_array($to, ['picked_up', 'delivered'], true);
         }
-        if (! in_array($method, self::PREPAID, true) || (string) $order->payment_status !== 'captured') {
+        if (! in_array($method, self::PREPAID, true) || ! $isPaid) {
             return false;
         }
 
-        return $to === 'accepted';
+        // CRIT-17: Paid prepaid online & kiosk orders (upi_qr/upi/card/wallet/razorpay/stripe/phonepe/paytm)
+        // must always invoice on acceptance or handover completion so they appear in GSTR-1/3B/Tally.
+        return in_array($to, ['accepted', 'picked_up', 'delivered'], true);
     }
 
     public function create(object $order): string
@@ -206,40 +220,23 @@ class InvoiceOrder
                 $subtotal += $packagingFee;
             }
 
-            if ($tipPaise > 0) {
-                $built[] = [
-                    'item_id' => null,
-                    'name' => 'Rider Tip',
-                    'hsn' => null,
-                    'qty' => 1,
-                    'unit' => $tipPaise,
-                    'unit_cost_paise' => 0,
-                    'gross' => $tipPaise,
-                    'discount_paise' => 0,
-                    'gst_bps' => 0,
-                    'cess_bps' => 0,
-                    'cess_paise' => 0,
-                    'split' => ['taxable' => $tipPaise, 'cgst' => 0, 'sgst' => 0, 'igst' => 0, 'total' => $tipPaise],
-                ];
-                $subtotal += $tipPaise;
-            }
-
-            $computed = $subtotal + $cgst + $sgst + $igst + $cessTotal;
-            $expectedAfterLoyalty = max(0, $computed - $loyaltyDiscountPaise);
+            // CRIT-17: Rider tips are voluntary pass-through amounts for the delivery rider — NEVER book
+            // tip_paise into `sale_lines` or `sales.subtotal_paise` (excluded from GST taxable/exempt turnover).
+            $computedGoodsAndFees = $subtotal + $cgst + $sgst + $igst + $cessTotal;
+            $expectedAfterLoyaltyAndTip = max(0, $computedGoodsAndFees - $loyaltyDiscountPaise) + $tipPaise;
             $total = (int) $lockedOrder->total_paise;
-            $roundOff = $total - $expectedAfterLoyalty;
+            $roundOff = $total - $expectedAfterLoyaltyAndTip;
 
             $series = DB::table('invoice_series')->where('store_id', $store->id)->lockForUpdate()->first();
-            if (! $series) {
+            $counterId = $series ? $series->counter_id : DB::table('counters')->where('store_id', $store->id)->value('id');
+            if (! $series && ! $counterId) {
                 throw new RuntimeException('No invoice series for this counter.');
             }
+            // CHN-05: Reuse $lockedOrder->number directly without burning invoice_series.next_number.
             $number = (string) $lockedOrder->number;
-            DB::table('invoice_series')->where('id', $series->id)->update([
-                'next_number' => $series->next_number + 1,
-                'updated_at' => now(),
-            ]);
 
             $customerId = ! empty($lockedOrder->customer_id) ? (string) $lockedOrder->customer_id : null;
+            $snapshotGstin = strtoupper(trim((string) ($snapshot['gstin'] ?? '')));
             if ($customerId === null && ! empty($lockedOrder->customer_phone)) {
                 $rawPhone = (string) $lockedOrder->customer_phone;
                 $digits = preg_replace('/\D+/', '', $rawPhone) ?? '';
@@ -259,10 +256,16 @@ class InvoiceOrder
                     ->first();
                 if ($custRow) {
                     $customerId = (string) $custRow->id;
+                    if ($snapshotGstin !== '' && empty($custRow->gstin) && Schema::hasColumn('customers', 'gstin')) {
+                        DB::table('customers')->where('id', $custRow->id)->update([
+                            'gstin' => $snapshotGstin,
+                            'updated_at' => now(),
+                        ]);
+                    }
                 } elseif ($digits !== '') {
                     $phoneKey = $last10 !== '' ? $last10 : $digits;
                     $candidateId = (string) Str::uuid7();
-                    DB::table('customers')->insertOrIgnore([
+                    $custInsert = [
                         'id' => $candidateId,
                         'tenant_id' => $store->tenant_id,
                         'name' => $lockedOrder->customer_name ?: 'Online Customer',
@@ -271,7 +274,11 @@ class InvoiceOrder
                         'loyalty_points' => 0,
                         'created_at' => now(),
                         'updated_at' => now(),
-                    ]);
+                    ];
+                    if ($snapshotGstin !== '' && Schema::hasColumn('customers', 'gstin')) {
+                        $custInsert['gstin'] = $snapshotGstin;
+                    }
+                    DB::table('customers')->insertOrIgnore($custInsert);
                     $resolvedCust = DB::table('customers')
                         ->where('tenant_id', $store->tenant_id)
                         ->where('phone_e164', $phoneKey)
@@ -280,13 +287,22 @@ class InvoiceOrder
                 }
             }
 
-            // FLOW-26: Never attach online storefront orders to an open POS cashier shift (shift_id = null).
+            $rawChannel = strtolower(trim((string) ($lockedOrder->channel ?? '')));
+            $resolvedChannel = match ($rawChannel) {
+                'kiosk' => 'kiosk',
+                'pos' => 'pos',
+                'whatsapp' => 'whatsapp',
+                'marketplace' => 'marketplace',
+                default => 'online',
+            };
+
+            // FLOW-26: Never attach online/kiosk orders to an open POS cashier shift (shift_id = null).
             $newSaleId = (string) Str::uuid7();
             $saleRow = [
                 'id' => $newSaleId,
                 'tenant_id' => $store->tenant_id,
                 'store_id' => $store->id,
-                'counter_id' => $series->counter_id,
+                'counter_id' => $counterId,
                 'shift_id' => null,
                 'customer_id' => $customerId,
                 'order_id' => $lockedOrder->id,
@@ -310,7 +326,10 @@ class InvoiceOrder
                 $saleRow['fulfilling_store_id'] = $lockedOrder->allocated_store_id ?: $store->id;
             }
             if (Schema::hasColumn('sales', 'channel')) {
-                $saleRow['channel'] = 'online';
+                $saleRow['channel'] = $resolvedChannel;
+            }
+            if (Schema::hasColumn('sales', 'tip_paise')) {
+                $saleRow['tip_paise'] = $tipPaise;
             }
             DB::table('sales')->insert($saleRow);
 
@@ -439,8 +458,9 @@ class InvoiceOrder
 
         if ($createdNew) {
             try {
+                $notifyChannel = strtolower(trim((string) ($order->channel ?? ''))) === 'kiosk' ? 'Kiosk' : 'Online Store';
                 app(SaleNotificationDispatcher::class)
-                    ->dispatchForSale($saleId, 'Online Store');
+                    ->dispatchForSale($saleId, $notifyChannel);
             } catch (\Throwable) {
             }
         }

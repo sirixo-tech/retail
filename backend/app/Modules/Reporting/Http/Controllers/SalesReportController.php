@@ -7,8 +7,11 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Tenancy\Support\FranchiseAccess;
+use App\Services\GSTRReportService;
+use App\Services\TallyPrimeXmlService;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
+use App\Support\IndianStates;
 use App\Support\SpreadsheetSanitizer;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
@@ -26,6 +29,20 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class SalesReportController
 {
+    /** @var list<string> */
+    private const EXCLUDED_SALE_STATUSES = ['voided', 'void', 'cancelled', 'failed', 'draft', 'abandoned'];
+
+    /** @var list<string> */
+    private const EXCLUDED_ORDER_STATUSES = ['rejected', 'cancelled', 'voided', 'void', 'failed', 'draft', 'abandoned', 'awaiting_payment'];
+
+    /**
+     * Neutralize CSV/Spreadsheet formula injection on any exported text cell (`HIGH-11`).
+     */
+    private static function sanitizeCsvCell(mixed $value): string
+    {
+        return SpreadsheetSanitizer::cell($value);
+    }
+
     /**
      * @return Collection<int, string>|null
      */
@@ -79,10 +96,10 @@ class SalesReportController
         $from = $request->query('from');
         $to = $request->query('to');
 
-        $query = DB::table('sales')->where('tenant_id', $tenantId)->where('status', '!=', 'voided');
+        $query = DB::table('sales')->where('tenant_id', $tenantId)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES);
         $ordersQuery = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('sale_id');
 
         $storeIds = $this->resolveStoreFilter($request, $tenantId);
@@ -92,35 +109,48 @@ class SalesReportController
         }
 
         if ($from) {
-            $query->where('created_at', '>=', $from);
-            $ordersQuery->where('created_at', '>=', $from);
+            $fromBound = strlen((string) $from) === 10 ? $from.' 00:00:00' : (string) $from;
+            $query->where('created_at', '>=', $fromBound);
+            $ordersQuery->where('created_at', '>=', $fromBound);
         }
         if ($to) {
-            $query->where('created_at', '<=', $to);
-            $ordersQuery->where('created_at', '<=', $to);
+            $toBound = strlen((string) $to) === 10 ? $to.' 23:59:59' : (string) $to;
+            $query->where('created_at', '<=', $toBound);
+            $ordersQuery->where('created_at', '<=', $toBound);
         }
 
         if ($request->query('format') === 'gstr') {
             $gstrQuery = DB::table('sale_lines')
                 ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
                 ->where('sales.tenant_id', $tenantId)
-                ->where('sales.status', '!=', 'voided')
+                ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+                ->when($storeIds && $storeIds->isNotEmpty(), fn ($inner) => $inner->whereIn('sales.store_id', $storeIds))
                 ->when($from, fn ($inner) => $inner->where('sales.created_at', '>=', $from))
                 ->when($to, fn ($inner) => $inner->where('sales.created_at', '<=', $to))
                 ->orderBy('sales.created_at')
-                ->select(['sales.number', 'sales.created_at', 'sale_lines.hsn_snapshot', 'sale_lines.taxable_paise', 'sale_lines.cgst_paise', 'sale_lines.sgst_paise', 'sale_lines.igst_paise']);
+                ->select([
+                    'sales.number',
+                    'sales.created_at',
+                    'sale_lines.hsn_snapshot',
+                    'sale_lines.taxable_paise',
+                    'sale_lines.cgst_paise',
+                    'sale_lines.sgst_paise',
+                    'sale_lines.igst_paise',
+                    'sale_lines.cess_paise',
+                ]);
 
             return $this->streamExportResponse($request, 'selfx-gstr.csv', 'text/csv; charset=UTF-8', function ($stream) use ($gstrQuery): void {
-                fputcsv($stream, ['invoice_number', 'invoice_date', 'hsn', 'taxable_paise', 'cgst_paise', 'sgst_paise', 'igst_paise']);
+                fputcsv($stream, ['invoice_number', 'invoice_date', 'hsn', 'taxable_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise']);
                 foreach ($gstrQuery->cursor() as $line) {
                     fputcsv($stream, [
-                        SpreadsheetSanitizer::cell($line->number),
+                        self::sanitizeCsvCell($line->number),
                         substr((string) $line->created_at, 0, 10),
-                        SpreadsheetSanitizer::cell($line->hsn_snapshot),
+                        self::sanitizeCsvCell($line->hsn_snapshot),
                         (int) $line->taxable_paise,
                         (int) $line->cgst_paise,
                         (int) $line->sgst_paise,
                         (int) $line->igst_paise,
+                        (int) ($line->cess_paise ?? 0),
                     ]);
                 }
             });
@@ -134,22 +164,22 @@ class SalesReportController
                 fputcsv($stream, ['number', 'total_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'created_at']);
                 foreach ($salesCursorQuery->cursor() as $line) {
                     fputcsv($stream, [
-                        SpreadsheetSanitizer::cell($line->number),
+                        self::sanitizeCsvCell($line->number),
                         (int) $line->total_paise,
                         (int) $line->cgst_paise,
                         (int) $line->sgst_paise,
                         (int) $line->igst_paise,
-                        SpreadsheetSanitizer::cell($line->created_at),
+                        self::sanitizeCsvCell($line->created_at),
                     ]);
                 }
                 foreach ($ordersCursorQuery->cursor() as $oline) {
                     fputcsv($stream, [
-                        SpreadsheetSanitizer::cell($oline->number),
+                        self::sanitizeCsvCell($oline->number),
                         (int) $oline->total_paise,
                         0,
                         0,
                         0,
-                        SpreadsheetSanitizer::cell($oline->created_at),
+                        self::sanitizeCsvCell($oline->created_at),
                     ]);
                 }
             });
@@ -190,13 +220,13 @@ class SalesReportController
                     .'<Row><Cell><Data ss:Type="String">Invoice / Order</Data></Cell><Cell><Data ss:Type="String">Total</Data></Cell><Cell><Data ss:Type="String">CGST</Data></Cell><Cell><Data ss:Type="String">SGST</Data></Cell></Row>');
 
                 foreach ($salesCursorQuery->cursor() as $line) {
-                    fwrite($stream, '<Row><Cell><Data ss:Type="String">'.htmlspecialchars((string) $line->number, ENT_XML1).'</Data></Cell>'
+                    fwrite($stream, '<Row><Cell><Data ss:Type="String">'.htmlspecialchars(self::sanitizeCsvCell($line->number), ENT_XML1).'</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">'.((int) $line->total_paise).'</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">'.((int) $line->cgst_paise).'</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">'.((int) $line->sgst_paise).'</Data></Cell></Row>');
                 }
                 foreach ($ordersCursorQuery->cursor() as $oline) {
-                    fwrite($stream, '<Row><Cell><Data ss:Type="String">'.htmlspecialchars((string) $oline->number.' (Online)', ENT_XML1).'</Data></Cell>'
+                    fwrite($stream, '<Row><Cell><Data ss:Type="String">'.htmlspecialchars(self::sanitizeCsvCell((string) $oline->number.' (Online)'), ENT_XML1).'</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">'.((int) $oline->total_paise).'</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">0</Data></Cell>'
                         .'<Cell><Data ss:Type="Number">0</Data></Cell></Row>');
@@ -207,108 +237,34 @@ class SalesReportController
         }
 
         if (in_array($request->query('format'), ['tally', 'tally_xml'], true)) {
-            $tallyQuery = (clone $query)
-                ->orderBy('created_at')
-                ->orderBy('id')
-                ->select(['id', 'number', 'total_paise', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'round_off_paise', 'created_at']);
+            // CRIT-18: Retire duplicate broken Tally XML exporter — delegate directly to canonical TallyPrimeXmlService.
+            $tallyFrom = $from ? (string) $from : '2000-01-01';
+            $tallyTo = $to ? (string) $to : now()->addDay()->toDateString();
+            $tallyStoreScope = ($storeIds && $storeIds->isNotEmpty()) ? $storeIds->all() : null;
+            $xml = app(TallyPrimeXmlService::class)->generateVouchersXml(
+                tenantId: $tenantId,
+                from: $tallyFrom,
+                to: $tallyTo,
+                storeId: $tallyStoreScope,
+                types: ['sales', 'receipts'],
+            );
 
-            return $this->streamExportResponse($request, 'selfx-tally-vouchers.xml', 'application/xml; charset=UTF-8', function ($stream) use ($tallyQuery): void {
-                fwrite($stream, '<?xml version="1.0" encoding="UTF-8"?>'
-                    .'<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>'
-                    .'<BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME></REQUESTDESC>'
-                    .'<REQUESTDATA>');
-
-                $flushChunk = function (array $batch) use ($stream): void {
-                    if ($batch === []) {
-                        return;
-                    }
-                    $batchIds = array_map(static fn (object $row): string => (string) $row->id, $batch);
-                    $paymentsBySale = DB::table('sale_payments')
-                        ->whereIn('sale_id', $batchIds)
-                        ->get(['sale_id', 'method', 'amount_paise', 'change_paise'])
-                        ->groupBy('sale_id');
-
-                    foreach ($batch as $line) {
-                        $tallyDate = str_replace('-', '', substr((string) $line->created_at, 0, 10));
-                        $vchNum = htmlspecialchars((string) $line->number, ENT_XML1);
-                        $entriesXml = '';
-                        $addEntry = function (string $ledger, float $amount, bool $isDeemedPositive) use (&$entriesXml): void {
-                            $signed = $isDeemedPositive ? -abs($amount) : abs($amount);
-                            $name = htmlspecialchars($ledger, ENT_XML1);
-                            $deemed = $isDeemedPositive ? 'Yes' : 'No';
-                            $entriesXml .= "<ALLLEDGERENTRIES.LIST><LEDGERNAME>{$name}</LEDGERNAME><ISDEEMEDPOSITIVE>{$deemed}</ISDEEMEDPOSITIVE><AMOUNT>".number_format($signed, 2, '.', '').'</AMOUNT></ALLLEDGERENTRIES.LIST>';
-                        };
-
-                        // FLOW-32: Credit gross pre-discount sales when debiting Discount Allowed so Debit == Credit on every voucher,
-                        // and include Output Cess when cess_paise > 0.
-                        $cess = (int) ($line->cess_paise ?? 0);
-                        $taxTotal = (int) $line->cgst_paise + (int) $line->sgst_paise + (int) $line->igst_paise + $cess;
-                        $round = (int) $line->round_off_paise;
-                        $discount = (int) $line->discount_paise;
-                        $grossSalesPaise = max(0, ((int) $line->total_paise - $taxTotal - $round) + $discount);
-
-                        $addEntry('Sales', $grossSalesPaise / 100, false);
-                        if ((int) $line->cgst_paise > 0) {
-                            $addEntry('Output CGST', ((int) $line->cgst_paise) / 100, false);
-                        }
-                        if ((int) $line->sgst_paise > 0) {
-                            $addEntry('Output SGST', ((int) $line->sgst_paise) / 100, false);
-                        }
-                        if ((int) $line->igst_paise > 0) {
-                            $addEntry('Output IGST', ((int) $line->igst_paise) / 100, false);
-                        }
-                        if ($cess > 0) {
-                            $addEntry('Output Cess', $cess / 100, false);
-                        }
-                        if ($discount > 0) {
-                            $addEntry('Discount Allowed', $discount / 100, true);
-                        }
-                        if ($round !== 0) {
-                            $addEntry('Round Off', abs($round) / 100, $round < 0);
-                        }
-
-                        $tenders = $paymentsBySale->get($line->id, collect());
-                        if ($tenders->isEmpty()) {
-                            $addEntry('Cash', ((int) $line->total_paise) / 100, true);
-                        } else {
-                            foreach ($tenders as $tender) {
-                                $net = (int) $tender->amount_paise - (int) $tender->change_paise;
-                                if ($net <= 0) {
-                                    continue;
-                                }
-                                $ledger = match ($tender->method) {
-                                    'upi' => 'UPI Bank',
-                                    'card' => 'Card Bank',
-                                    'khata' => 'Sundry Debtors (Khata)',
-                                    default => 'Cash',
-                                };
-                                $addEntry($ledger, $net / 100, true);
-                            }
-                        }
-
-                        fwrite($stream, "<TALLYMESSAGE xmlns:UDF=\"TallyUDF\"><VOUCHER VCHTYPE=\"Sales\" ACTION=\"Create\"><DATE>{$tallyDate}</DATE><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>{$vchNum}</VOUCHERNUMBER><PERSISTEDVIEW>Accounting Voucher View</PERSISTEDVIEW>{$entriesXml}</VOUCHER></TALLYMESSAGE>");
-                    }
-                };
-
-                $batch = [];
-                foreach ($tallyQuery->cursor() as $row) {
-                    $batch[] = $row;
-                    if (count($batch) >= 500) {
-                        $flushChunk($batch);
-                        $batch = [];
-                    }
-                }
-                $flushChunk($batch);
-
-                fwrite($stream, '</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>');
-            });
+            return response($xml, 200, [
+                'Content-Type' => 'application/xml; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="selfx-tally-vouchers.xml"',
+            ]);
         }
 
         if ($request->query('format') === 'tally_csv') {
+            $hasShippingCol = Schema::hasColumn('sales', 'shipping_paise');
+            $tallyCols = ['id', 'number', 'total_paise', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'round_off_paise', 'created_at'];
+            if ($hasShippingCol) {
+                $tallyCols[] = 'shipping_paise';
+            }
             $tallyQuery = (clone $query)
                 ->orderBy('created_at')
                 ->orderBy('id')
-                ->select(['id', 'number', 'total_paise', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'round_off_paise', 'created_at']);
+                ->select($tallyCols);
 
             return $this->streamExportResponse($request, 'selfx-tally-vouchers.csv', 'text/csv; charset=UTF-8', function ($stream) use ($tallyQuery): void {
                 fputcsv($stream, ['Date', 'Voucher Type', 'Voucher Number', 'Ledger', 'Debit', 'Credit']);
@@ -322,32 +278,56 @@ class SalesReportController
                         ->whereIn('sale_id', $batchIds)
                         ->get(['sale_id', 'method', 'amount_paise', 'change_paise'])
                         ->groupBy('sale_id');
+                    $lineAggBySale = DB::table('sale_lines')
+                        ->whereIn('sale_id', $batchIds)
+                        ->groupBy('sale_id')
+                        ->selectRaw('sale_id, SUM(taxable_paise) as sum_taxable, SUM(COALESCE(discount_paise, 0)) as sum_discount')
+                        ->get()
+                        ->keyBy('sale_id');
 
                     foreach ($batch as $line) {
                         $date = substr((string) $line->created_at, 0, 10);
                         $cess = (int) ($line->cess_paise ?? 0);
-                        $taxTotal = (int) $line->cgst_paise + (int) $line->sgst_paise + (int) $line->igst_paise + $cess;
-                        $round = (int) $line->round_off_paise;
-                        $discount = (int) $line->discount_paise;
-                        $grossSalesPaise = max(0, ((int) $line->total_paise - $taxTotal - $round) + $discount);
+                        $cgst = (int) ($line->cgst_paise ?? 0);
+                        $sgst = (int) ($line->sgst_paise ?? 0);
+                        $igst = (int) ($line->igst_paise ?? 0);
+                        $shipping = max(0, (int) ($line->shipping_paise ?? 0));
+                        $round = (int) ($line->round_off_paise ?? 0);
+                        $agg = $lineAggBySale->get($line->id);
+                        $lineDisc = $agg ? (int) $agg->sum_discount : 0;
+                        $loyalty = max(0, (int) ($line->discount_paise ?? 0) - $lineDisc);
+                        $taxTotal = $cgst + $sgst + $igst + $cess;
+                        $salesNetPaise = $agg
+                            ? (int) $agg->sum_taxable
+                            : max(0, ((int) $line->total_paise + $loyalty) - $taxTotal - $shipping - $round);
+
+                        $debitsExRound = (int) $line->total_paise + $loyalty;
+                        $creditsExRound = $salesNetPaise + $taxTotal + $shipping;
+                        $residual = $debitsExRound - ($creditsExRound + $round);
+                        if ($residual !== 0) {
+                            $round += $residual;
+                        }
 
                         $rows = [
-                            ['Sales', '0.00', $this->rupees($grossSalesPaise)],
+                            ['Sales Accounts', '0.00', $this->rupees($salesNetPaise)],
                         ];
-                        if ((int) $line->cgst_paise > 0) {
-                            $rows[] = ['Output CGST', '0.00', $this->rupees((int) $line->cgst_paise)];
+                        if ($cgst > 0) {
+                            $rows[] = ['Output CGST', '0.00', $this->rupees($cgst)];
                         }
-                        if ((int) $line->sgst_paise > 0) {
-                            $rows[] = ['Output SGST', '0.00', $this->rupees((int) $line->sgst_paise)];
+                        if ($sgst > 0) {
+                            $rows[] = ['Output SGST', '0.00', $this->rupees($sgst)];
                         }
-                        if ((int) $line->igst_paise > 0) {
-                            $rows[] = ['Output IGST', '0.00', $this->rupees((int) $line->igst_paise)];
+                        if ($igst > 0) {
+                            $rows[] = ['Output IGST', '0.00', $this->rupees($igst)];
                         }
                         if ($cess > 0) {
-                            $rows[] = ['Output Cess', '0.00', $this->rupees($cess)];
+                            $rows[] = ['Output GST Cess', '0.00', $this->rupees($cess)];
                         }
-                        if ($discount > 0) {
-                            $rows[] = ['Discount', $this->rupees($discount), '0.00'];
+                        if ($shipping > 0) {
+                            $rows[] = ['Shipping Income', '0.00', $this->rupees($shipping)];
+                        }
+                        if ($loyalty > 0) {
+                            $rows[] = ['Loyalty Redemption', $this->rupees($loyalty), '0.00'];
                         }
                         if ($round > 0) {
                             $rows[] = ['Round Off', '0.00', $this->rupees($round)];
@@ -363,10 +343,12 @@ class SalesReportController
                                 if ($net <= 0) {
                                     continue;
                                 }
-                                $ledger = match ($tender->method) {
-                                    'upi' => 'UPI',
-                                    'card' => 'Card',
-                                    'khata' => 'Khata',
+                                $ledger = match (strtolower((string) $tender->method)) {
+                                    'upi', 'upi_qr' => 'UPI Bank Clearing',
+                                    'card' => 'Card Settlement Bank',
+                                    'khata' => 'Sundry Debtors (Khata)',
+                                    'gift_voucher' => 'Gift Card Liability',
+                                    'wallet' => 'Customer Store Wallet',
                                     default => 'Cash',
                                 };
                                 $rows[] = [$ledger, $this->rupees($net), '0.00'];
@@ -376,8 +358,8 @@ class SalesReportController
                             fputcsv($stream, [
                                 $date,
                                 'Sales',
-                                SpreadsheetSanitizer::cell($line->number),
-                                SpreadsheetSanitizer::cell($ledger),
+                                self::sanitizeCsvCell($line->number),
+                                self::sanitizeCsvCell($ledger),
                                 $debit,
                                 $credit,
                             ]);
@@ -473,12 +455,12 @@ class SalesReportController
 
         $sales = DB::table('sales')
             ->where('tenant_id', $tenantId)
-            ->where('status', '!=', 'voided')
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->where('created_at', '>=', $rangeStartUtc)
             ->where('created_at', '<', $rangeEndExclusiveUtc);
         $ordersInPeriod = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('sale_id')
             ->where('created_at', '>=', $rangeStartUtc)
             ->where('created_at', '<', $rangeEndExclusiveUtc);
@@ -497,6 +479,9 @@ class SalesReportController
             $returnsQuery->whereIn('sales.store_id', $storeFilter);
         }
         $returns = (int) (clone $returnsQuery)->sum('sale_credit_notes.total_paise');
+        $returnsTaxPaise = Schema::hasColumn('sale_credit_notes', 'tax_paise')
+            ? (int) (clone $returnsQuery)->sum(DB::raw('coalesce(sale_credit_notes.tax_paise, 0)'))
+            : 0;
         $returnBillsCount = (int) (clone $returnsQuery)->count();
         $purchases = (int) DB::table('supplier_ledger_entries')
             ->where('tenant_id', $tenantId)
@@ -523,7 +508,7 @@ class SalesReportController
 
         $chartSalesQ = DB::table('sales')
             ->where('tenant_id', $tenantId)
-            ->where('status', '!=', 'voided')
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->where('created_at', '>=', $chartStartUtc)
             ->where('created_at', '<', $chartEndExclusiveUtc);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
@@ -539,7 +524,7 @@ class SalesReportController
 
         $chartOrdersQ = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('sale_id')
             ->where('created_at', '>=', $chartStartUtc)
             ->where('created_at', '<', $chartEndExclusiveUtc);
@@ -616,7 +601,7 @@ class SalesReportController
         $topPosQuery = DB::table('sale_lines')
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $topPosQuery->whereIn('sales.store_id', $storeFilter);
         }
@@ -636,7 +621,7 @@ class SalesReportController
             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
             ->where('orders.tenant_id', $tenantId)
             ->whereNull('orders.sale_id')
-            ->whereNotIn('orders.status', ['rejected', 'cancelled']);
+            ->whereNotIn('orders.status', self::EXCLUDED_ORDER_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $topOnlineQuery->whereIn('orders.store_id', $storeFilter);
         }
@@ -677,7 +662,7 @@ class SalesReportController
         $paymentQuery = DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $paymentQuery->whereIn('sales.store_id', $storeFilter);
         }
@@ -707,7 +692,7 @@ class SalesReportController
         $onlinePaidOrdersQuery = DB::table('orders')
             ->where('tenant_id', $tenantId)
             ->whereNull('sale_id')
-            ->whereNotIn('status', ['rejected', 'cancelled']);
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $onlinePaidOrdersQuery->whereIn('store_id', $storeFilter);
         }
@@ -743,7 +728,7 @@ class SalesReportController
         $customerQuery = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $customerQuery->whereIn('sales.store_id', $storeFilter);
         }
@@ -763,7 +748,7 @@ class SalesReportController
         $customerOnlineQuery = DB::table('orders')
             ->where('orders.tenant_id', $tenantId)
             ->whereNull('orders.sale_id')
-            ->whereNotIn('orders.status', ['rejected', 'cancelled']);
+            ->whereNotIn('orders.status', self::EXCLUDED_ORDER_STATUSES);
         if ($hasOrderCustomerId) {
             $customerOnlineQuery->leftJoin('customers', 'customers.id', '=', 'orders.customer_id');
             $onlineCustomerExpr = "coalesce(customers.name, orders.customer_name, 'Online Customer')";
@@ -883,7 +868,7 @@ class SalesReportController
         $recentSalesQ = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $recentSalesQ->whereIn('sales.store_id', $storeFilter);
         }
@@ -910,7 +895,7 @@ class SalesReportController
 
         $recentOrdersQ = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('sale_id');
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $recentOrdersQ->whereIn('store_id', $storeFilter);
@@ -929,12 +914,16 @@ class SalesReportController
         $grossSalesPeriod = $salesGross + $ordersGross;
 
         $discountPeriod = (int) (clone $sales)->sum('discount_paise') + (int) (clone $ordersInPeriod)->sum('discount_paise');
-        $taxPeriod = (int) (clone $sales)->sum(DB::raw('coalesce(cgst_paise, 0) + coalesce(sgst_paise, 0) + coalesce(igst_paise, 0)'));
+        $salesTaxPeriod = (int) (clone $sales)->sum(DB::raw('coalesce(cgst_paise, 0) + coalesce(sgst_paise, 0) + coalesce(igst_paise, 0) + coalesce(cess_paise, 0)'));
+        $ordersTaxPeriod = Schema::hasColumn('orders', 'tax_paise')
+            ? (int) (clone $ordersInPeriod)->sum(DB::raw('coalesce(tax_paise, 0)'))
+            : 0;
+        $taxPeriod = $salesTaxPeriod + $ordersTaxPeriod;
 
         $salesItemsSoldQ = DB::table('sale_lines')
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->where('sales.created_at', '>=', $rangeStartUtc)
             ->where('sales.created_at', '<', $rangeEndExclusiveUtc);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
@@ -945,7 +934,7 @@ class SalesReportController
         $orderItemsSoldQ = DB::table('order_lines')
             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
             ->where('orders.tenant_id', $tenantId)
-            ->whereNotIn('orders.status', ['rejected', 'cancelled'])
+            ->whereNotIn('orders.status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('orders.sale_id')
             ->where('orders.created_at', '>=', $rangeStartUtc)
             ->where('orders.created_at', '<', $rangeEndExclusiveUtc);
@@ -971,7 +960,7 @@ class SalesReportController
         $inPeriodQ = DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->where('sales.created_at', '>=', $rangeStartUtc)
             ->where('sales.created_at', '<', $rangeEndExclusiveUtc)
             ->where('sale_payments.method', '!=', 'khata');
@@ -982,11 +971,11 @@ class SalesReportController
 
         $ordersPaidQ = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->whereNotIn('status', ['rejected', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('sale_id')
             ->where('created_at', '>=', $rangeStartUtc)
             ->where('created_at', '<', $rangeEndExclusiveUtc)
-            ->where('payment_status', 'captured');
+            ->whereIn('payment_status', ['captured', 'paid']);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
             $ordersPaidQ->whereIn('store_id', $storeFilter);
         }
@@ -998,7 +987,7 @@ class SalesReportController
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->leftJoin('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->where('sales.created_at', '>=', $rangeStartUtc)
             ->where('sales.created_at', '<', $rangeEndExclusiveUtc);
         if ($storeFilter && $storeFilter->isNotEmpty()) {
@@ -1010,7 +999,7 @@ class SalesReportController
             ->join('orders', 'orders.id', '=', 'order_lines.order_id')
             ->leftJoin('store_items', 'store_items.id', '=', 'order_lines.store_item_id')
             ->where('orders.tenant_id', $tenantId)
-            ->whereNotIn('orders.status', ['rejected', 'cancelled'])
+            ->whereNotIn('orders.status', self::EXCLUDED_ORDER_STATUSES)
             ->whereNull('orders.sale_id')
             ->where('orders.created_at', '>=', $rangeStartUtc)
             ->where('orders.created_at', '<', $rangeEndExclusiveUtc);
@@ -1021,7 +1010,10 @@ class SalesReportController
         $cogsPaise = $posCogsPaise + $onlineCogsPaise;
 
         $stockUnitsQ = DB::table('stock_balances')
-            ->join('store_items', 'store_items.id', '=', 'stock_balances.store_item_id')
+            ->join('store_items', function ($join) {
+                $join->on('store_items.id', '=', 'stock_balances.store_item_id')
+                    ->on('store_items.store_id', '=', 'stock_balances.store_id');
+            })
             ->where('store_items.tenant_id', $tenantId)
             ->whereNull('store_items.deleted_at');
         if ($storeFilter && $storeFilter->isNotEmpty()) {
@@ -1030,7 +1022,10 @@ class SalesReportController
         $stockUnitsCount = (float) $stockUnitsQ->sum('stock_balances.on_hand');
 
         $outOfStockQ = DB::table('store_items')
-            ->leftJoin('stock_balances', 'stock_balances.store_item_id', '=', 'store_items.id')
+            ->leftJoin('stock_balances', function ($join) {
+                $join->on('stock_balances.store_item_id', '=', 'store_items.id')
+                    ->on('stock_balances.store_id', '=', 'store_items.store_id');
+            })
             ->where('store_items.tenant_id', $tenantId)
             ->whereNull('store_items.deleted_at')
             ->whereRaw('coalesce(stock_balances.on_hand, 0) <= 0');
@@ -1085,7 +1080,7 @@ class SalesReportController
         });
 
         $mappedOrders = $recentOrders->map(function ($order) use ($stores, $defaultStoreName) {
-            $isPaid = $order->payment_status === 'captured';
+            $isPaid = in_array((string) ($order->payment_status ?? ''), ['captured', 'paid'], true);
 
             return [
                 'id' => $order->id,
@@ -1107,6 +1102,10 @@ class SalesReportController
             ? $fromLocal->format('D, j M Y')
             : $fromLocal->format('j M Y').' - '.$toLocal->format('j M Y');
 
+        // Ex-tax P&L: subtract GST collected ONCE (never double-subtracted, and never counting GST as profit).
+        $netSalesExTaxPaise = ($salesPaise - $taxPeriod) - ($returns - $returnsTaxPaise);
+        $exTaxProfitPaise = $netSalesExTaxPaise - $cogsPaise;
+
         return ApiResponse::ok([
             'range' => [
                 'from' => $fromLocal->format('Y-m-d'),
@@ -1121,10 +1120,11 @@ class SalesReportController
             'sales_due_paise' => $salesDue,
             'purchase_due_paise' => $purchaseDue,
             'bills' => $bills,
-            'profit_paise' => ($salesPaise - $returns) - $cogsPaise,
+            'profit_paise' => $exTaxProfitPaise,
             'today_summary' => [
                 'date_label' => $dateLabel,
                 'net_sales_paise' => $salesPaise - $returns,
+                'net_sales_ex_tax_paise' => $netSalesExTaxPaise,
                 'gross_sales_paise' => $grossSalesPeriod,
                 'discount_paise' => $discountPeriod,
                 'tax_paise' => $taxPeriod,
@@ -1137,8 +1137,8 @@ class SalesReportController
                 'purchases_bills_count' => $purchasesBillsPeriod,
                 'purchases_sent_paise' => $purchasesSentPeriod,
                 'cogs_paise' => $cogsPaise,
-                'gross_profit_paise' => ($salesPaise - $returns) - $cogsPaise,
-                'net_profit_paise' => ($salesPaise - $returns) - $cogsPaise,
+                'gross_profit_paise' => $exTaxProfitPaise,
+                'net_profit_paise' => $exTaxProfitPaise,
                 'stock_units_count' => $stockUnitsCount,
                 'out_of_stock_count' => $outOfStockCount,
                 'low_stock_count' => $alerts->count(),
@@ -1272,14 +1272,21 @@ class SalesReportController
         $tenantId = (string) $request->session()->get('tenant_id');
         $storeIds = $this->resolveStoreFilter($request, $tenantId);
 
-        $prefs = is_array(TenantSettings::forTenant($tenantId)['report_preferences'] ?? null)
-            ? TenantSettings::forTenant($tenantId)['report_preferences']
+        $profile = TenantSettings::forTenant($tenantId);
+        $prefs = is_array($profile['report_preferences'] ?? null)
+            ? $profile['report_preferences']
             : [];
         $includeZeroStock = (bool) ($prefs['include_zero_stock'] ?? false);
+        $requestedValuation = strtolower(trim((string) ($request->query('valuation') ?: $request->query('valuation_method') ?: '')));
+        $valuationMethod = $requestedValuation !== ''
+            ? $requestedValuation
+            : strtolower((string) ($prefs['cost_valuation_method'] ?? $profile['valuation_method'] ?? 'weighted_avg'));
+        $isFifo = $valuationMethod === 'fifo';
 
         $query = DB::table('store_items')
             ->leftJoin('stock_balances', function ($j) use ($storeIds) {
-                $j->on('store_items.id', '=', 'stock_balances.store_item_id');
+                $j->on('store_items.id', '=', 'stock_balances.store_item_id')
+                    ->on('store_items.store_id', '=', 'stock_balances.store_id');
                 if ($storeIds && $storeIds->isNotEmpty()) {
                     $j->whereIn('stock_balances.store_id', $storeIds);
                 }
@@ -1316,13 +1323,34 @@ class SalesReportController
                 ->keyBy('store_item_id')
             : collect();
 
+        $fifoValuation = $isFifo
+            ? $this->computeFifoValuationForItems(
+                $tenantId,
+                $balances->map(function ($b) use ($grnMeta): array {
+                    $meta = $grnMeta->get($b->id);
+                    $fallback = $b->fallback_cost_paise ? (int) $b->fallback_cost_paise : ($meta && $meta->unit_cost_paise !== null ? (int) $meta->unit_cost_paise : 0);
+
+                    return [
+                        'id' => (string) $b->id,
+                        'on_hand' => (float) $b->on_hand,
+                        'fallback_cost_paise' => $fallback,
+                    ];
+                })->all(),
+            )
+            : [];
+
         $lines = [];
         $total = 0;
         foreach ($balances as $balance) {
             $meta = $grnMeta->get($balance->id);
-            $unitCost = $meta && $meta->unit_cost_paise !== null ? (int) $meta->unit_cost_paise : null;
-            $cost = $unitCost !== null ? $unitCost : ($balance->fallback_cost_paise ? (int) $balance->fallback_cost_paise : null);
-            $value = $cost === null ? 0 : (int) round(((float) $balance->on_hand) * $cost);
+            if ($isFifo && isset($fifoValuation[$balance->id])) {
+                $value = $fifoValuation[$balance->id]['value_paise'];
+                $cost = $fifoValuation[$balance->id]['unit_cost_paise'];
+            } else {
+                $unitCost = $meta && $meta->unit_cost_paise !== null ? (int) $meta->unit_cost_paise : null;
+                $cost = $unitCost !== null ? $unitCost : ($balance->fallback_cost_paise ? (int) $balance->fallback_cost_paise : null);
+                $value = $cost === null ? 0 : (int) round(((float) $balance->on_hand) * $cost);
+            }
             $total += $value;
 
             $expiresOn = $meta->expires_on ?? null;
@@ -1355,6 +1383,7 @@ class SalesReportController
         }
 
         return ApiResponse::ok([
+            'valuation_method' => $isFifo ? 'fifo' : 'weighted_avg',
             'total_paise' => $total,
             'lines' => $lines,
         ]);
@@ -1374,7 +1403,7 @@ class SalesReportController
             ->leftJoin('tenant_brands', 'tenant_brands.id', '=', 'store_items.brand_id')
             ->leftJoin('tenant_units', 'tenant_units.id', '=', 'store_items.unit_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->whereNotNull('sale_lines.store_item_id');
 
         if ($warehouse && $warehouse !== 'ALL') {
@@ -1413,7 +1442,10 @@ class SalesReportController
 
         $sold = $best->pluck('id')->all();
         $slow = DB::table('stock_balances')
-            ->join('store_items', 'store_items.id', '=', 'stock_balances.store_item_id')
+            ->join('store_items', function ($join) {
+                $join->on('store_items.id', '=', 'stock_balances.store_item_id')
+                    ->on('store_items.store_id', '=', 'stock_balances.store_id');
+            })
             ->leftJoin('tenant_categories', 'tenant_categories.id', '=', 'store_items.category_id')
             ->leftJoin('tenant_brands', 'tenant_brands.id', '=', 'store_items.brand_id')
             ->where('store_items.tenant_id', $tenantId)
@@ -1462,7 +1494,7 @@ class SalesReportController
         $query = DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
 
         if ($warehouse && $warehouse !== 'ALL') {
             $storeIds = DB::table('stores')
@@ -1492,8 +1524,8 @@ class SalesReportController
                 fputcsv($stream, ['invoice', 'method', 'amount_paise', 'change_paise']);
                 foreach ($payCursorQuery->cursor() as $line) {
                     fputcsv($stream, [
-                        SpreadsheetSanitizer::cell($line->number),
-                        SpreadsheetSanitizer::cell($line->method),
+                        self::sanitizeCsvCell($line->number),
+                        self::sanitizeCsvCell($line->method),
                         (int) $line->amount_paise,
                         (int) $line->change_paise,
                     ]);
@@ -1528,59 +1560,79 @@ class SalesReportController
         $to = $request->query('to');
         $warehouse = $request->query('warehouse');
 
-        $salesQ = DB::table('sales')->where('tenant_id', $tenantId)->where('status', '!=', 'voided');
+        $profile = TenantSettings::forTenant($tenantId);
+        $prefs = is_array($profile['report_preferences'] ?? null) ? $profile['report_preferences'] : [];
+        $requestedValuation = strtolower(trim((string) ($request->query('valuation') ?: $request->query('valuation_method') ?: '')));
+        $valuationMethod = $requestedValuation !== ''
+            ? $requestedValuation
+            : strtolower((string) ($prefs['cost_valuation_method'] ?? $profile['valuation_method'] ?? 'weighted_avg'));
+
+        $storeIds = null;
         if ($warehouse && $warehouse !== 'ALL') {
-            $storeIds = DB::table('stores')
+            $matched = DB::table('stores')
                 ->where('tenant_id', $tenantId)
                 ->where(function ($q) use ($warehouse) {
                     $q->where('id', $warehouse)->orWhere('name', $warehouse);
                 })
                 ->pluck('id');
-            if ($storeIds->isNotEmpty()) {
-                $salesQ->whereIn('store_id', $storeIds);
+            if ($matched->isNotEmpty()) {
+                $storeIds = $matched;
             }
         }
-        if ($from) {
-            $salesQ->where('created_at', '>=', strlen((string) $from) === 10 ? $from.' 00:00:00' : $from);
+
+        $fromBound = $from ? (strlen((string) $from) === 10 ? $from.' 00:00:00' : (string) $from) : null;
+        $toBound = $to ? (strlen((string) $to) === 10 ? $to.' 23:59:59' : (string) $to) : null;
+
+        $salesQ = DB::table('sales')
+            ->where('tenant_id', $tenantId)
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES);
+        if ($storeIds !== null) {
+            $salesQ->whereIn('store_id', $storeIds);
         }
-        if ($to) {
-            $salesQ->where('created_at', '<=', strlen((string) $to) === 10 ? $to.' 23:59:59' : $to);
+        if ($fromBound !== null) {
+            $salesQ->where('created_at', '>=', $fromBound);
+        }
+        if ($toBound !== null) {
+            $salesQ->where('created_at', '<=', $toBound);
         }
 
-        $sales = (int) $salesQ->sum('total_paise');
+        $salesTotals = $salesQ->selectRaw('COALESCE(SUM(total_paise), 0) as total_paise, COALESCE(SUM(COALESCE(cgst_paise, 0) + COALESCE(sgst_paise, 0) + COALESCE(igst_paise, 0) + COALESCE(cess_paise, 0)), 0) as tax_paise')->first();
+        $sales = (int) ($salesTotals->total_paise ?? 0);
+        $taxPaise = (int) ($salesTotals->tax_paise ?? 0);
+        $exTaxSales = max(0, $sales - $taxPaise);
 
         $cogsQ = DB::table('sale_lines')
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->join('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
 
-        if ($warehouse && $warehouse !== 'ALL') {
-            $storeIds = DB::table('stores')
-                ->where('tenant_id', $tenantId)
-                ->where(function ($q) use ($warehouse) {
-                    $q->where('id', $warehouse)->orWhere('name', $warehouse);
-                })
-                ->pluck('id');
-            if ($storeIds->isNotEmpty()) {
-                $cogsQ->whereIn('sales.store_id', $storeIds);
-            }
+        if ($storeIds !== null) {
+            $cogsQ->whereIn('sales.store_id', $storeIds);
         }
-        if ($from) {
-            $cogsQ->where('sales.created_at', '>=', strlen((string) $from) === 10 ? $from.' 00:00:00' : $from);
+        if ($fromBound !== null) {
+            $cogsQ->where('sales.created_at', '>=', $fromBound);
         }
-        if ($to) {
-            $cogsQ->where('sales.created_at', '<=', strlen((string) $to) === 10 ? $to.' 23:59:59' : $to);
+        if ($toBound !== null) {
+            $cogsQ->where('sales.created_at', '<=', $toBound);
         }
 
-        $cogs = (int) round((float) $cogsQ->sum(DB::raw(
+        $cogs = (int) round((float) (clone $cogsQ)->sum(DB::raw(
             'sale_lines.qty * COALESCE(NULLIF(store_items.cost_paise, 0), (SELECT unit_cost_paise FROM stock_ledger_entries WHERE stock_ledger_entries.store_item_id = store_items.id AND stock_ledger_entries.unit_cost_paise IS NOT NULL AND stock_ledger_entries.unit_cost_paise > 0 ORDER BY stock_ledger_entries.occurred_at DESC LIMIT 1), 0)'
         )));
 
+        $fifoCogs = $this->computeFifoCogsForPeriod($tenantId, $storeIds, $fromBound, $toBound);
+
         return ApiResponse::ok([
             'sales_paise' => $sales,
+            'tax_paise' => $taxPaise,
+            'ex_tax_sales_paise' => $exTaxSales,
             'cogs_paise' => $cogs,
             'profit_paise' => $sales - $cogs,
+            'gross_profit_ex_tax_paise' => $exTaxSales - $cogs,
+            'fifo_cogs_paise' => $fifoCogs,
+            'fifo_profit_paise' => $exTaxSales - $fifoCogs,
+            'valuation_method' => $valuationMethod === 'fifo' ? 'fifo' : 'weighted_avg',
         ]);
     }
 
@@ -1611,7 +1663,7 @@ class SalesReportController
         $rows = DB::table('customers')
             ->leftJoin('sales', function ($join) {
                 $join->on('sales.customer_id', '=', 'customers.id')
-                    ->where('sales.status', '!=', 'voided');
+                    ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
             })
             ->where('customers.tenant_id', $tenantId)
             ->whereNull('customers.deleted_at')
@@ -1705,7 +1757,7 @@ class SalesReportController
         $lastSales = DB::table('sales')
             ->where('tenant_id', $tenantId)
             ->whereIn('customer_id', $customerIds)
-            ->where('status', '!=', 'voided')
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->groupBy('customer_id')
             ->selectRaw('customer_id, count(id) as bills_count, coalesce(sum(total_paise), 0) as total_spend_paise, max(created_at) as last_sale_at')
             ->get()
@@ -1750,7 +1802,7 @@ class SalesReportController
             ->join('sales', 'sales.customer_id', '=', 'customers.id')
             ->where('customers.tenant_id', $tenantId)
             ->whereNull('customers.deleted_at')
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->groupBy('customers.id', 'customers.name', 'customers.phone_e164', 'customers.loyalty_points')
             ->orderByDesc(DB::raw('sum(sales.total_paise)'))
             ->limit($limit)
@@ -1884,7 +1936,7 @@ class SalesReportController
             ->join('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->leftJoin('tenant_categories', 'tenant_categories.id', '=', 'store_items.category_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->whereNotNull('sale_lines.store_item_id');
 
         if ($from) {
@@ -1955,7 +2007,7 @@ class SalesReportController
             ->join('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->leftJoin('tenant_units', 'tenant_units.id', '=', 'store_items.unit_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
 
         if ($from) {
             $query->where('sales.created_at', '>=', $from);
@@ -1975,6 +2027,7 @@ class SalesReportController
                 DB::raw('sum(sale_lines.cgst_paise) as cgst_paise'),
                 DB::raw('sum(sale_lines.sgst_paise) as sgst_paise'),
                 DB::raw('sum(sale_lines.igst_paise) as igst_paise'),
+                DB::raw('sum(coalesce(sale_lines.cess_paise, 0)) as cess_paise'),
                 DB::raw('sum(sale_lines.line_total_paise) as total_paise'),
             ]);
 
@@ -1997,7 +2050,7 @@ class SalesReportController
         $cashSales = (int) DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->where('sale_payments.method', 'cash')
             ->whereBetween('sales.created_at', [$start, $end])
             ->sum(DB::raw('sale_payments.amount_paise - sale_payments.change_paise'));
@@ -2005,15 +2058,15 @@ class SalesReportController
         $upiSales = (int) DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
-            ->where('sale_payments.method', 'upi')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+            ->whereIn('sale_payments.method', ['upi', 'upi_qr'])
             ->whereBetween('sales.created_at', [$start, $end])
             ->sum('sale_payments.amount_paise');
 
         $cardSales = (int) DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->where('sale_payments.method', 'card')
             ->whereBetween('sales.created_at', [$start, $end])
             ->sum('sale_payments.amount_paise');
@@ -2040,7 +2093,7 @@ class SalesReportController
             ->leftJoin('shifts', 'shifts.id', '=', 'sales.shift_id')
             ->leftJoin('users', 'users.id', '=', 'shifts.user_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->groupBy(DB::raw("coalesce(users.name, 'Store Staff')"))
             ->orderByDesc(DB::raw('sum(sales.total_paise)'))
             ->get([
@@ -2091,7 +2144,7 @@ class SalesReportController
 
         // Query documents per user across real database tables
         $userStats = [];
-        $totalSalesAll = (int) DB::table('sales')->where('tenant_id', $tenantId)->where('status', '!=', 'voided')->count();
+        $totalSalesAll = (int) DB::table('sales')->where('tenant_id', $tenantId)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->count();
         $totalPurchasesAll = (int) DB::table('purchase_orders')->where('tenant_id', $tenantId)->count();
         $totalQuotationsAll = 0; // Live count when quotations are generated
         $totalReturnSalesAll = (int) DB::table('sale_credit_notes')->where('tenant_id', $tenantId)->count();
@@ -2103,7 +2156,7 @@ class SalesReportController
         $salesByUser = DB::table('sales')
             ->leftJoin('shifts', 'shifts.id', '=', 'sales.shift_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->groupBy('shifts.user_id')
             ->select(['shifts.user_id', DB::raw('count(sales.id) as count')])
             ->pluck('count', 'shifts.user_id');
@@ -2254,7 +2307,7 @@ class SalesReportController
         $tenantId = (string) $request->session()->get('tenant_id');
         $discounts = DB::table('sales')
             ->where('tenant_id', $tenantId)
-            ->where('status', '!=', 'voided')
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->where('discount_paise', '>', 0)
             ->orderByDesc('created_at')
             ->limit(20)
@@ -2262,7 +2315,7 @@ class SalesReportController
 
         $voids = DB::table('sales')
             ->where('tenant_id', $tenantId)
-            ->where('status', 'voided')
+            ->whereIn('status', ['voided', 'void'])
             ->orderByDesc('created_at')
             ->limit(20)
             ->get(['id', 'number', 'total_paise', 'created_at']);
@@ -2270,8 +2323,8 @@ class SalesReportController
         return ApiResponse::ok([
             'discounts' => $discounts,
             'voids' => $voids,
-            'total_discount_paise' => (int) DB::table('sales')->where('tenant_id', $tenantId)->sum('discount_paise'),
-            'total_void_count' => (int) DB::table('sales')->where('tenant_id', $tenantId)->where('status', 'voided')->count(),
+            'total_discount_paise' => (int) DB::table('sales')->where('tenant_id', $tenantId)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->sum('discount_paise'),
+            'total_void_count' => (int) DB::table('sales')->where('tenant_id', $tenantId)->whereIn('status', ['voided', 'void'])->count(),
         ]);
     }
 
@@ -2283,7 +2336,7 @@ class SalesReportController
             ->join('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->leftJoin('tenant_categories', 'tenant_categories.id', '=', 'store_items.category_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
             ->groupBy(DB::raw("coalesce(tenant_categories.name, 'Uncategorized')"))
             ->orderByDesc(DB::raw('sum(sale_lines.line_total_paise)'))
             ->get([
@@ -2544,6 +2597,11 @@ class SalesReportController
         $from = $request->query('from', now()->subDays(30)->startOfDay()->toIso8601String());
         $to = $request->query('to', now()->endOfDay()->toIso8601String());
         $supplierId = $request->query('supplier_id');
+        $storeFilter = $this->resolveStoreFilter($request, $tenantId);
+
+        $hasPoOrderTax = Schema::hasColumn('purchase_orders', 'order_tax_paise');
+        $hasPoTotal = Schema::hasColumn('purchase_orders', 'total_paise');
+        $hasPoDiscount = Schema::hasColumn('purchase_orders', 'discount_paise');
 
         $query = DB::table('purchase_orders')
             ->leftJoin('suppliers', 'suppliers.id', '=', 'purchase_orders.supplier_id')
@@ -2553,18 +2611,45 @@ class SalesReportController
         if ($supplierId) {
             $query->where('purchase_orders.supplier_id', $supplierId);
         }
+        if ($storeFilter && $storeFilter->isNotEmpty()) {
+            $query->whereIn('purchase_orders.store_id', $storeFilter);
+        }
+
+        $select = [
+            'purchase_orders.id',
+            'purchase_orders.store_id',
+            'purchase_orders.number',
+            'purchase_orders.status',
+            'purchase_orders.created_at',
+            'suppliers.name as supplier_name',
+            'suppliers.gstin as supplier_gstin',
+            'suppliers.phone as supplier_phone',
+        ];
+        if ($hasPoOrderTax) {
+            $select[] = DB::raw('COALESCE(purchase_orders.order_tax_paise, 0) as order_tax_paise');
+        }
+        if ($hasPoTotal) {
+            $select[] = DB::raw('COALESCE(purchase_orders.total_paise, 0) as total_paise');
+        }
+        if ($hasPoDiscount) {
+            $select[] = DB::raw('COALESCE(purchase_orders.discount_paise, 0) as discount_paise');
+        }
 
         $orders = $query->orderByDesc('purchase_orders.created_at')
-            ->select([
-                'purchase_orders.id',
-                'purchase_orders.number',
-                'purchase_orders.status',
-                'purchase_orders.created_at',
-                'suppliers.name as supplier_name',
-                'suppliers.gstin as supplier_gstin',
-                'suppliers.phone as supplier_phone',
-            ])
+            ->select($select)
             ->get();
+
+        $storeStates = DB::table('stores')
+            ->where('tenant_id', $tenantId)
+            ->get(['id', 'state', 'gstin'])
+            ->mapWithKeys(fn ($s) => [
+                (string) $s->id => IndianStates::normalizeCode($s->state) ?: IndianStates::fromGstin($s->gstin),
+            ])
+            ->all();
+
+        $profile = TenantSettings::forTenant($tenantId);
+        $tenantHomeState = IndianStates::fromGstin((string) ($profile['gstin'] ?? ''))
+            ?: IndianStates::normalizeCode((string) ($profile['state'] ?? ''));
 
         $orderIds = $orders->pluck('id')->all();
         $linesByOrder = collect();
@@ -2587,32 +2672,61 @@ class SalesReportController
         foreach ($orders as $order) {
             $orderLines = $linesByOrder->get($order->id, collect());
             $orderTaxable = 0;
-            $orderQty = 0;
+            $lineTaxPaise = 0;
+            $orderQty = 0.0;
 
             foreach ($orderLines as $line) {
                 $q = (float) $line->qty;
                 $cost = (int) $line->cost_paise;
-                $orderTaxable += (int) round($q * $cost);
+                $lineDisc = (int) ($line->discount_paise ?? 0);
+                $lineBase = max(0, (int) round($q * $cost) - $lineDisc);
+                $lineTaxBps = max(0, (int) ($line->tax_bps ?? 0));
+                $orderTaxable += $lineBase;
+                $lineTaxPaise += (int) round($lineBase * ($lineTaxBps / 10000));
                 $orderQty += $q;
             }
 
-            // Assume standard 18% GST (9% CGST + 9% SGST)
-            $cgst = (int) round($orderTaxable * 0.09);
-            $sgst = (int) round($orderTaxable * 0.09);
+            $orderDiscount = (int) ($order->discount_paise ?? 0);
+            $orderTaxable = max(0, $orderTaxable - $orderDiscount);
+            $orderHeaderTax = max(0, (int) ($order->order_tax_paise ?? 0));
+            // Real line-level + header tax only; NEVER fabricate 18% GST on 0%/exempt POs!
+            $taxTotal = $lineTaxPaise + $orderHeaderTax;
+
+            $supGstin = strtoupper(trim((string) ($order->supplier_gstin ?? '')));
+            $supState = IndianStates::fromGstin($supGstin);
+            $homeState = ($storeStates[(string) ($order->store_id ?? '')] ?? '') ?: $tenantHomeState;
+            $isInterstate = $homeState !== '' && $supState !== '' && $homeState !== $supState;
+
+            $cgst = 0;
+            $sgst = 0;
             $igst = 0;
-            $orderTotal = $orderTaxable + $cgst + $sgst + $igst;
+            if ($taxTotal > 0) {
+                if ($isInterstate) {
+                    $igst = $taxTotal;
+                } else {
+                    $cgst = intdiv($taxTotal, 2);
+                    $sgst = $taxTotal - $cgst;
+                }
+            }
+
+            $storedTotal = (int) ($order->total_paise ?? 0);
+            $orderTotal = $storedTotal > 0 ? $storedTotal : ($orderTaxable + $taxTotal);
 
             $totalTaxable += $orderTaxable;
-            $totalGst += ($cgst + $sgst + $igst);
+            $totalGst += $taxTotal;
             $totalInvoicesPaise += $orderTotal;
             $totalQty += $orderQty;
+
+            $itcStatus = $taxTotal <= 0
+                ? 'Exempt / Zero-Rated'
+                : ($supGstin !== '' ? 'Eligible' : 'Ineligible (Unregistered)');
 
             $rows[] = [
                 'id' => $order->id,
                 'number' => $order->number,
                 'date' => $order->created_at,
                 'supplier_name' => $order->supplier_name ?? 'Local Vendor',
-                'supplier_gstin' => $order->supplier_gstin ?? 'Unregistered',
+                'supplier_gstin' => $supGstin !== '' ? $supGstin : 'Unregistered',
                 'status' => $order->status,
                 'items_count' => $orderLines->count(),
                 'qty' => $orderQty,
@@ -2621,7 +2735,7 @@ class SalesReportController
                 'sgst_paise' => $sgst,
                 'igst_paise' => $igst,
                 'total_paise' => $orderTotal,
-                'itc_status' => 'Eligible',
+                'itc_status' => $itcStatus,
             ];
         }
 
@@ -2680,13 +2794,18 @@ class SalesReportController
 
     private function stockValue(string $tenantId, string $basis, ?Collection $storeFilter = null): int
     {
-        $prefs = is_array(TenantSettings::forTenant($tenantId)['report_preferences'] ?? null)
-            ? TenantSettings::forTenant($tenantId)['report_preferences']
+        $profile = TenantSettings::forTenant($tenantId);
+        $prefs = is_array($profile['report_preferences'] ?? null)
+            ? $profile['report_preferences']
             : [];
         $includeZeroStock = (bool) ($prefs['include_zero_stock'] ?? false);
+        $valuationMethod = strtolower((string) ($prefs['cost_valuation_method'] ?? $profile['valuation_method'] ?? 'weighted_avg'));
 
         $query = DB::table('stock_balances')
-            ->join('store_items', 'store_items.id', '=', 'stock_balances.store_item_id')
+            ->join('store_items', function ($join) {
+                $join->on('store_items.id', '=', 'stock_balances.store_item_id')
+                    ->on('store_items.store_id', '=', 'stock_balances.store_id');
+            })
             ->where('store_items.tenant_id', $tenantId)
             ->whereNull('store_items.deleted_at')
             ->when(! $includeZeroStock, fn ($q) => $q->where('stock_balances.on_hand', '>', 0));
@@ -2694,6 +2813,17 @@ class SalesReportController
             $query->whereIn('store_items.store_id', $storeFilter);
         }
         $rows = $query->get(['stock_balances.store_item_id', 'stock_balances.on_hand', 'store_items.cost_paise', 'store_items.details']);
+
+        if ($basis === 'cost' && $valuationMethod === 'fifo') {
+            $fifoInput = $rows->groupBy('store_item_id')->map(fn ($grp, $itemId) => [
+                'id' => (string) $itemId,
+                'on_hand' => (float) $grp->sum('on_hand'),
+                'fallback_cost_paise' => (int) ($grp->first()->cost_paise ?? 0),
+            ])->values()->all();
+            $fifoMap = $this->computeFifoValuationForItems($tenantId, $fifoInput);
+
+            return (int) array_sum(array_column($fifoMap, 'value_paise'));
+        }
 
         // DB-35 / PERF-02: Batch-resolve prices in chunks instead of per-SKU N+1 queries.
         $pricesByItem = $basis === 'cost'
@@ -2719,18 +2849,282 @@ class SalesReportController
         return $total;
     }
 
+    /**
+     * True FIFO remaining-inventory valuation (`ASC` oldest-first layer deduction).
+     *
+     * Example: Batch 1 (10 @ ₹100) + Batch 2 (10 @ ₹150), 12 sold → 8 remaining.
+     * Oldest 10 from Batch 1 + 2 from Batch 2 are consumed first, leaving 8 units
+     * valued at ₹150 = ₹1,200 (never ₹800 LIFO!).
+     *
+     * @param  list<array{id: string, on_hand: float, fallback_cost_paise: int}>  $items
+     * @return array<string, array{value_paise: int, unit_cost_paise: int}>
+     */
+    private function computeFifoValuationForItems(string $tenantId, array $items): array
+    {
+        if ($items === []) {
+            return [];
+        }
+
+        $itemIds = array_values(array_unique(array_map(static fn (array $i): string => $i['id'], $items)));
+        $layersByItem = $this->loadChronologicalCostLayers($tenantId, $itemIds);
+
+        $results = [];
+        foreach ($items as $item) {
+            $id = $item['id'];
+            $onHand = max(0.0, (float) $item['on_hand']);
+            $fallback = max(0, (int) $item['fallback_cost_paise']);
+
+            if ($onHand <= 0.0001) {
+                $results[$id] = ['value_paise' => 0, 'unit_cost_paise' => $fallback];
+
+                continue;
+            }
+
+            $layers = $layersByItem[$id] ?? [];
+            if ($layers === []) {
+                $results[$id] = [
+                    'value_paise' => (int) round($onHand * $fallback),
+                    'unit_cost_paise' => $fallback,
+                ];
+
+                continue;
+            }
+
+            // Deduct consumed units strictly oldest-first (ASC) so remaining stock reflects true FIFO.
+            $totalReceived = 0.0;
+            foreach ($layers as $layer) {
+                $totalReceived += $layer['qty'];
+            }
+
+            $consumed = max(0.0, $totalReceived - $onHand);
+            $valuedQty = 0.0;
+            $totalValuePaise = 0.0;
+
+            foreach ($layers as $layer) {
+                $layerQty = $layer['qty'];
+                if ($consumed > 0.0001) {
+                    $deduct = min($layerQty, $consumed);
+                    $consumed -= $deduct;
+                    $layerQty -= $deduct;
+                }
+                if ($layerQty > 0.0001) {
+                    $take = min($layerQty, max(0.0, $onHand - $valuedQty));
+                    if ($take > 0.0001) {
+                        $totalValuePaise += $take * $layer['cost_paise'];
+                        $valuedQty += $take;
+                    }
+                }
+            }
+
+            $unmatchedQty = max(0.0, $onHand - $valuedQty);
+            if ($unmatchedQty > 0.0001) {
+                $totalValuePaise += $unmatchedQty * $fallback;
+            }
+
+            $valPaise = (int) round($totalValuePaise);
+            $results[$id] = [
+                'value_paise' => $valPaise,
+                'unit_cost_paise' => (int) round($totalValuePaise / $onHand),
+            ];
+        }
+
+        return $results;
+    }
+
+    /**
+     * Compute true FIFO COGS (`ASC` oldest-first layer consumption) for sales within a period.
+     */
+    private function computeFifoCogsForPeriod(
+        string $tenantId,
+        ?Collection $storeIds,
+        ?string $fromBound,
+        ?string $toBound,
+    ): int {
+        $periodSoldQ = DB::table('sale_lines')
+            ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
+            ->join('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
+            ->where('sales.tenant_id', $tenantId)
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+            ->whereNotNull('sale_lines.store_item_id');
+
+        if ($storeIds !== null && $storeIds->isNotEmpty()) {
+            $periodSoldQ->whereIn('sales.store_id', $storeIds);
+        }
+        if ($fromBound !== null) {
+            $periodSoldQ->where('sales.created_at', '>=', $fromBound);
+        }
+        if ($toBound !== null) {
+            $periodSoldQ->where('sales.created_at', '<=', $toBound);
+        }
+
+        $periodRows = $periodSoldQ
+            ->groupBy('sale_lines.store_item_id')
+            ->get([
+                'sale_lines.store_item_id as id',
+                DB::raw('SUM(sale_lines.qty) as sold_qty'),
+                DB::raw('MAX(store_items.cost_paise) as fallback_cost_paise'),
+            ]);
+
+        if ($periodRows->isEmpty()) {
+            return 0;
+        }
+
+        $itemIds = $periodRows->pluck('id')->map(fn ($id) => (string) $id)->all();
+        $priorSoldByItem = [];
+        if ($fromBound !== null) {
+            $priorQ = DB::table('sale_lines')
+                ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
+                ->where('sales.tenant_id', $tenantId)
+                ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+                ->whereIn('sale_lines.store_item_id', $itemIds)
+                ->where('sales.created_at', '<', $fromBound);
+            if ($storeIds !== null && $storeIds->isNotEmpty()) {
+                $priorQ->whereIn('sales.store_id', $storeIds);
+            }
+            $priorSoldByItem = $priorQ
+                ->groupBy('sale_lines.store_item_id')
+                ->selectRaw('sale_lines.store_item_id as id, SUM(sale_lines.qty) as sold_qty')
+                ->pluck('sold_qty', 'id')
+                ->map(fn ($v) => (float) $v)
+                ->all();
+        }
+
+        $layersByItem = $this->loadChronologicalCostLayers($tenantId, $itemIds);
+        $totalCogs = 0.0;
+
+        foreach ($periodRows as $row) {
+            $id = (string) $row->id;
+            $periodQty = max(0.0, (float) $row->sold_qty);
+            $priorQty = max(0.0, (float) ($priorSoldByItem[$id] ?? 0.0));
+            $fallback = max(0, (int) ($row->fallback_cost_paise ?? 0));
+            $layers = $layersByItem[$id] ?? [];
+
+            if ($layers === []) {
+                $totalCogs += $periodQty * $fallback;
+
+                continue;
+            }
+
+            $skipPrior = $priorQty;
+            $remainingToCost = $periodQty;
+
+            foreach ($layers as $layer) {
+                $avail = $layer['qty'];
+                if ($skipPrior > 0.0001) {
+                    $skipped = min($avail, $skipPrior);
+                    $skipPrior -= $skipped;
+                    $avail -= $skipped;
+                }
+                if ($avail > 0.0001 && $remainingToCost > 0.0001) {
+                    $take = min($avail, $remainingToCost);
+                    $totalCogs += $take * $layer['cost_paise'];
+                    $remainingToCost -= $take;
+                }
+                if ($remainingToCost <= 0.0001) {
+                    break;
+                }
+            }
+
+            if ($remainingToCost > 0.0001) {
+                $totalCogs += $remainingToCost * $fallback;
+            }
+        }
+
+        return (int) round($totalCogs);
+    }
+
+    /**
+     * Load chronological (ASC oldest-first) inward cost layers per store item:
+     * stock_batches → fallback goods_receipt_lines → fallback stock_ledger_entries.
+     *
+     * @param  list<string>  $itemIds
+     * @return array<string, list<array{qty: float, cost_paise: int}>>
+     */
+    private function loadChronologicalCostLayers(string $tenantId, array $itemIds): array
+    {
+        $layersByItem = [];
+
+        if (Schema::hasTable('stock_batches')) {
+            foreach (array_chunk($itemIds, 1000) as $chunk) {
+                $batches = DB::table('stock_batches')
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('store_item_id', $chunk)
+                    ->where('qty_purchased', '>', 0)
+                    ->where('cost_paise', '>', 0)
+                    ->whereNotIn('status', ['recalled'])
+                    ->orderBy('created_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->get(['store_item_id', 'qty_purchased', 'cost_paise']);
+
+                foreach ($batches as $b) {
+                    $layersByItem[(string) $b->store_item_id][] = [
+                        'qty' => (float) $b->qty_purchased,
+                        'cost_paise' => (int) $b->cost_paise,
+                    ];
+                }
+            }
+        }
+
+        $missingIds = array_values(array_diff($itemIds, array_keys($layersByItem)));
+        if ($missingIds !== [] && Schema::hasTable('goods_receipt_lines')) {
+            foreach (array_chunk($missingIds, 1000) as $chunk) {
+                $grnLines = DB::table('goods_receipt_lines')
+                    ->whereIn('store_item_id', $chunk)
+                    ->where('qty', '>', 0)
+                    ->where('cost_paise', '>', 0)
+                    ->orderBy('created_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->get(['store_item_id', 'qty', 'cost_paise']);
+
+                foreach ($grnLines as $gl) {
+                    $layersByItem[(string) $gl->store_item_id][] = [
+                        'qty' => (float) $gl->qty,
+                        'cost_paise' => (int) $gl->cost_paise,
+                    ];
+                }
+            }
+        }
+
+        $stillMissing = array_values(array_diff($itemIds, array_keys($layersByItem)));
+        if ($stillMissing !== [] && Schema::hasTable('stock_ledger_entries')) {
+            foreach (array_chunk($stillMissing, 1000) as $chunk) {
+                $ledgerIn = DB::table('stock_ledger_entries')
+                    ->where('tenant_id', $tenantId)
+                    ->whereIn('store_item_id', $chunk)
+                    ->where('qty_delta', '>', 0)
+                    ->where('unit_cost_paise', '>', 0)
+                    ->orderBy('occurred_at', 'asc')
+                    ->orderBy('id', 'asc')
+                    ->get(['store_item_id', 'qty_delta', 'unit_cost_paise']);
+
+                foreach ($ledgerIn as $le) {
+                    $layersByItem[(string) $le->store_item_id][] = [
+                        'qty' => (float) $le->qty_delta,
+                        'cost_paise' => (int) $le->unit_cost_paise,
+                    ];
+                }
+            }
+        }
+
+        return $layersByItem;
+    }
+
     public function gstAuditPack(Request $request): BinaryFileResponse|JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        $from = $request->query('from', now()->startOfMonth()->toDateString());
-        $to = $request->query('to', now()->toDateString());
+        $from = (string) $request->query('from', now()->startOfMonth()->toDateString());
+        $to = (string) $request->query('to', now()->toDateString());
+        $storeFilter = $this->resolveStoreFilter($request, $tenantId);
+        $storeIdsList = $storeFilter && $storeFilter->isNotEmpty()
+            ? $storeFilter->map(fn ($id) => (string) $id)->values()->all()
+            : null;
 
         $tempDir = storage_path('app/temp_exports');
         if (! is_dir($tempDir)) {
             mkdir($tempDir, 0755, true);
         }
 
-        $zipFilename = "gst_audit_pack_{$tenantId}_{$from}_{$to}.zip";
+        $zipFilename = "gst_audit_pack_{$tenantId}_".Str::uuid7().'.zip';
         $zipPath = "{$tempDir}/{$zipFilename}";
 
         $zip = new \ZipArchive;
@@ -2742,7 +3136,8 @@ class SalesReportController
         $sales = DB::table('sales')
             ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->where('sales.tenant_id', $tenantId)
-            ->whereNotIn('sales.status', ['voided', 'cancelled'])
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+            ->when($storeIdsList !== null, fn ($q) => $q->whereIn('sales.store_id', $storeIdsList))
             ->whereBetween('sales.created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])
             ->orderBy('sales.created_at')
             ->get([
@@ -2755,14 +3150,16 @@ class SalesReportController
             ]);
 
         $saleIds = $sales->pluck('id')->all();
-        $trueTaxableBySale = $saleIds !== []
-            ? DB::table('sale_lines')
-                ->whereIn('sale_id', $saleIds)
+        $trueTaxableBySale = [];
+        foreach (array_chunk($saleIds, 1000) as $chunk) {
+            foreach (DB::table('sale_lines')
+                ->whereIn('sale_id', $chunk)
                 ->groupBy('sale_id')
                 ->selectRaw('sale_id, SUM(taxable_paise) as sum_taxable')
-                ->pluck('sum_taxable', 'sale_id')
-                ->all()
-            : [];
+                ->pluck('sum_taxable', 'sale_id') as $sid => $sumTaxable) {
+                $trueTaxableBySale[$sid] = (int) $sumTaxable;
+            }
+        }
 
         $gstr1Stream = fopen('php://temp', 'r+');
         fputcsv($gstr1Stream, ['Invoice Number', 'Date', 'Type', 'Customer Name', 'Customer GSTIN', 'Customer Contact', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Cess (INR)', 'Total Value (INR)', 'Status'], ',', '"', '');
@@ -2788,30 +3185,31 @@ class SalesReportController
                 : max(0, $totalPaise - $cgstPaise - $sgstPaise - $igstPaise - $cessPaise - $roundOffPaise);
 
             fputcsv($gstr1Stream, [
-                SpreadsheetSanitizer::cell($s->number),
-                SpreadsheetSanitizer::cell($s->created_at),
+                self::sanitizeCsvCell($s->number),
+                self::sanitizeCsvCell($s->created_at),
                 $type,
-                SpreadsheetSanitizer::cell($s->customer_name ?? 'Walk-in'),
-                SpreadsheetSanitizer::cell($custGstin),
-                SpreadsheetSanitizer::cell($s->customer_phone ?? ''),
+                self::sanitizeCsvCell($s->customer_name ?? 'Walk-in'),
+                self::sanitizeCsvCell($custGstin),
+                self::sanitizeCsvCell($s->customer_phone ?? ''),
                 round($taxablePaise / 100, 2),
                 round($cgstPaise / 100, 2),
                 round($sgstPaise / 100, 2),
                 round($igstPaise / 100, 2),
                 round($cessPaise / 100, 2),
                 round($totalPaise / 100, 2),
-                SpreadsheetSanitizer::cell($s->status),
+                self::sanitizeCsvCell($s->status),
             ], ',', '"', '');
         }
         rewind($gstr1Stream);
         $zip->addFromString('1_GSTR1_Outward_Supplies.csv', (string) stream_get_contents($gstr1Stream));
         fclose($gstr1Stream);
 
-        // 2. GSTR-1 HSN Summary
+        // 2. GSTR-1 HSN Summary (includes Cess & filters all excluded sale statuses)
         $hsnRows = DB::table('sale_lines')
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+            ->when($storeIdsList !== null, fn ($q) => $q->whereIn('sales.store_id', $storeIdsList))
             ->whereBetween('sales.created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])
             ->groupBy(DB::raw("coalesce(sale_lines.hsn_snapshot, '999999')"), 'sale_lines.gst_bps')
             ->get([
@@ -2822,70 +3220,72 @@ class SalesReportController
                 DB::raw('sum(sale_lines.cgst_paise) as total_cgst'),
                 DB::raw('sum(sale_lines.sgst_paise) as total_sgst'),
                 DB::raw('sum(sale_lines.igst_paise) as total_igst'),
+                DB::raw('sum(coalesce(sale_lines.cess_paise, 0)) as total_cess'),
                 DB::raw('sum(sale_lines.line_total_paise) as total_amount'),
             ]);
 
         $hsnStream = fopen('php://temp', 'r+');
-        fputcsv($hsnStream, ['HSN/SAC Code', 'Rate %', 'Total Quantity', 'UQC', 'Total Value (INR)', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)'], ',', '"', '');
+        fputcsv($hsnStream, ['HSN/SAC Code', 'Rate %', 'Total Quantity', 'UQC', 'Total Value (INR)', 'Taxable Value (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Cess (INR)'], ',', '"', '');
         foreach ($hsnRows as $h) {
             $rate = ($h->gst_bps ?? 0) / 100;
-            $taxable = $h->total_taxable / 100;
-            $cgst = $h->total_cgst / 100;
-            $sgst = $h->total_sgst / 100;
-            $igst = $h->total_igst / 100;
-            $tot = $h->total_amount / 100;
             fputcsv($hsnStream, [
-                SpreadsheetSanitizer::cell($h->hsn_code),
+                self::sanitizeCsvCell($h->hsn_code),
                 $rate.'%',
                 (float) $h->total_qty,
                 'NOS',
-                $tot,
-                $taxable,
-                $cgst,
-                $sgst,
-                $igst,
+                round(((int) $h->total_amount) / 100, 2),
+                round(((int) $h->total_taxable) / 100, 2),
+                round(((int) $h->total_cgst) / 100, 2),
+                round(((int) $h->total_sgst) / 100, 2),
+                round(((int) $h->total_igst) / 100, 2),
+                round(((int) $h->total_cess) / 100, 2),
             ], ',', '"', '');
         }
         rewind($hsnStream);
         $zip->addFromString('2_HSN_Summary_Table12.csv', (string) stream_get_contents($hsnStream));
         fclose($hsnStream);
 
-        // 3. Purchase ITC Register (GSTR-2B / Inward Supplies) — DB-33: join purchase_orders for supplier_id and use real grn_number / good_total_paise.
-        $purchases = DB::table('goods_receipts')
-            ->join('purchase_orders', 'purchase_orders.id', '=', 'goods_receipts.purchase_order_id')
-            ->leftJoin('suppliers', 'suppliers.id', '=', 'purchase_orders.supplier_id')
-            ->where('purchase_orders.tenant_id', $tenantId)
-            ->whereBetween('goods_receipts.created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])
-            ->get([
-                DB::raw('COALESCE(goods_receipts.grn_number, purchase_orders.number) as grn_number'),
-                'goods_receipts.created_at',
-                DB::raw('COALESCE(goods_receipts.good_total_paise, 0) as good_total_paise'),
-                DB::raw('COALESCE(purchase_orders.order_tax_paise, 0) as order_tax_paise'),
-                'suppliers.name as supplier_name',
-                'suppliers.gstin as supplier_gstin',
-            ]);
+        // 3. Purchase ITC Register (GSTR-2B / Inward Supplies) — CRIT-18: real proportional line + header tax only; NEVER fabricate 18% on exempt GRNs!
+        $profile = TenantSettings::forTenant($tenantId);
+        $homeState = IndianStates::fromGstin((string) ($profile['gstin'] ?? ''))
+            ?: IndianStates::normalizeCode((string) ($profile['state'] ?? ''));
+        if ($storeIdsList !== null && count($storeIdsList) === 1) {
+            $scopedStore = DB::table('stores')->where('id', $storeIdsList[0])->first(['gstin', 'state']);
+            if ($scopedStore) {
+                $homeState = IndianStates::fromGstin($scopedStore->gstin)
+                    ?: IndianStates::normalizeCode($scopedStore->state)
+                    ?: $homeState;
+            }
+        }
+
+        $itcRows = app(GSTRReportService::class)->computeGrnItcRows(
+            $tenantId,
+            Carbon::parse($from)->startOfDay(),
+            Carbon::parse($to)->endOfDay(),
+            $homeState,
+            $storeIdsList,
+        );
 
         $itcStream = fopen('php://temp', 'r+');
-        fputcsv($itcStream, ['GRN / Invoice Number', 'Date', 'Supplier Name', 'Supplier GSTIN', 'Taxable (INR)', 'Estimated CGST (INR)', 'Estimated SGST (INR)', 'Total ITC Claimable (INR)'], ',', '"', '');
-        foreach ($purchases as $p) {
-            $tot = ((int) $p->good_total_paise) / 100;
-            $tax = ((int) $p->order_tax_paise) / 100;
-            if ($tax > 0 && $tax < $tot) {
-                $taxable = round($tot - $tax, 2);
-                $halfTax = round($tax / 2, 2);
-            } else {
-                $taxable = round($tot / 1.18, 2);
-                $halfTax = round(($tot - $taxable) / 2, 2);
-            }
+        fputcsv($itcStream, ['GRN / Invoice Number', 'Date', 'Supplier Name', 'Supplier GSTIN', 'Taxable (INR)', 'CGST (INR)', 'SGST (INR)', 'IGST (INR)', 'Total ITC Claimable (INR)', 'ITC Eligibility'], ',', '"', '');
+        foreach ($itcRows as $row) {
+            $eligible = (bool) $row['itc_eligible'];
+            $claimablePaise = $eligible ? ((int) $row['cgst_paise'] + (int) $row['sgst_paise'] + (int) $row['igst_paise'] + (int) $row['cess_paise']) : 0;
+            $eligibilityLabel = $eligible
+                ? 'Eligible'
+                : (((int) $row['tax_paise']) <= 0 ? 'Exempt / Zero-Rated' : 'Ineligible (Unregistered)');
+
             fputcsv($itcStream, [
-                SpreadsheetSanitizer::cell($p->grn_number),
-                SpreadsheetSanitizer::cell($p->created_at),
-                SpreadsheetSanitizer::cell($p->supplier_name ?? 'Vendor'),
-                SpreadsheetSanitizer::cell($p->supplier_gstin ?? ''),
-                $taxable,
-                $halfTax,
-                $halfTax,
-                $tot,
+                self::sanitizeCsvCell($row['grn_number']),
+                self::sanitizeCsvCell($row['created_at']),
+                self::sanitizeCsvCell($row['supplier_name']),
+                self::sanitizeCsvCell($row['supplier_gstin']),
+                round(((int) $row['taxable_paise']) / 100, 2),
+                round(((int) $row['cgst_paise']) / 100, 2),
+                round(((int) $row['sgst_paise']) / 100, 2),
+                round(((int) $row['igst_paise']) / 100, 2),
+                round($claimablePaise / 100, 2),
+                $eligibilityLabel,
             ], ',', '"', '');
         }
         rewind($itcStream);
@@ -2896,7 +3296,8 @@ class SalesReportController
         $payments = DB::table('sale_payments')
             ->join('sales', 'sales.id', '=', 'sale_payments.sale_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided')
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES)
+            ->when($storeIdsList !== null, fn ($q) => $q->whereIn('sales.store_id', $storeIdsList))
             ->whereBetween('sales.created_at', ["{$from} 00:00:00", "{$to} 23:59:59"])
             ->groupBy(DB::raw('date(sales.created_at)'), 'sale_payments.method')
             ->get([
@@ -2908,10 +3309,10 @@ class SalesReportController
         $dayBookStream = fopen('php://temp', 'r+');
         fputcsv($dayBookStream, ['Date', 'Payment Tender / Method', 'Total Received (INR)'], ',', '"', '');
         foreach ($payments as $pay) {
-            $amt = ((int) $pay->total_paise) / 100;
+            $amt = round(((int) $pay->total_paise) / 100, 2);
             fputcsv($dayBookStream, [
-                SpreadsheetSanitizer::cell($pay->sale_date),
-                strtoupper((string) $pay->method),
+                self::sanitizeCsvCell($pay->sale_date),
+                self::sanitizeCsvCell(strtoupper((string) $pay->method)),
                 $amt,
             ], ',', '"', '');
         }
@@ -3046,6 +3447,12 @@ class SalesReportController
             } elseif (Schema::hasColumn('report_schedules', 'frequency')) {
                 DB::table('report_schedules')->where('id', $exists->id)->update(['frequency' => $digestFreq]);
             }
+        } elseif (isset($data['scheduled_digest_frequency']) || array_key_exists('scheduled_digest_email', $data)) {
+            $deleteQ = DB::table('report_schedules')->where('tenant_id', $tenantId);
+            if ($digestEmail !== '') {
+                $deleteQ->where('email', $digestEmail);
+            }
+            $deleteQ->delete();
         }
 
         return ApiResponse::ok($merged);
@@ -3061,7 +3468,7 @@ class SalesReportController
             ->join('sales', 'sales.id', '=', 'sale_lines.sale_id')
             ->leftJoin('store_items', 'store_items.id', '=', 'sale_lines.store_item_id')
             ->where('sales.tenant_id', $tenantId)
-            ->where('sales.status', '!=', 'voided');
+            ->whereNotIn('sales.status', self::EXCLUDED_SALE_STATUSES);
 
         if ($from) {
             $query->where('sales.created_at', '>=', $from);

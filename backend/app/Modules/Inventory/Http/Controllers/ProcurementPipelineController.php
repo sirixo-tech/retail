@@ -2,6 +2,7 @@
 
 namespace App\Modules\Inventory\Http\Controllers;
 
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReceivePurchase;
 use App\Modules\Inventory\Models\StoreItem;
@@ -97,7 +98,6 @@ class ProcurementPipelineController
                 'suppliers.name as supplier_name',
                 'suppliers.email as supplier_email',
                 'suppliers.whatsapp_number',
-                'suppliers.portal_token',
             ])
             ->groupBy('rfq_id');
 
@@ -767,6 +767,8 @@ class ProcurementPipelineController
             return ApiResponse::error('auth.unauthorized', 'Tenant session required.', 401);
         }
 
+        $assignedStoreIds = app(PermissionResolver::class)->assignedStoreIdsForRequest($request, $tenantId);
+
         $rows = DB::table('supplier_return_replacements as r')
             ->leftJoin('suppliers as s', 's.id', '=', 'r.supplier_id')
             ->leftJoin('store_items as si', 'si.id', '=', 'r.store_item_id')
@@ -774,6 +776,7 @@ class ProcurementPipelineController
             ->leftJoin('purchase_orders as po', 'po.id', '=', 'r.purchase_order_id')
             ->leftJoin('goods_receipts as grn', 'grn.id', '=', 'r.goods_receipt_id')
             ->where('r.tenant_id', $tenantId)
+            ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('r.store_id', $assignedStoreIds))
             ->orderByDesc('r.created_at')
             ->limit(100)
             ->get([
@@ -818,52 +821,60 @@ class ProcurementPipelineController
             'segregate_from_sellable' => ['nullable', 'boolean'],
         ]);
 
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $data['store_id'], $tenantId)) {
+            return $denied;
+        }
+
+        $storeExists = DB::table('stores')
+            ->where('id', $data['store_id'])
+            ->where('tenant_id', $tenantId)
+            ->whereNull('deleted_at')
+            ->exists();
+        if (! $storeExists) {
+            return ApiResponse::error('resource.not_found', 'Store location not found.', 404);
+        }
+
+        if (! empty($data['supplier_id'])) {
+            $supplierExists = DB::table('suppliers')
+                ->where('id', $data['supplier_id'])
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (! $supplierExists) {
+                return ApiResponse::error('validation.failed', 'Selected supplier does not belong to this workspace.', 422);
+            }
+        }
+
+        if (! empty($data['purchase_order_id'])) {
+            $poExists = DB::table('purchase_orders')
+                ->where('id', $data['purchase_order_id'])
+                ->where('tenant_id', $tenantId)
+                ->exists();
+            if (! $poExists) {
+                return ApiResponse::error('validation.failed', 'Selected purchase order does not belong to this workspace.', 422);
+            }
+        }
+
+        if (! empty($data['goods_receipt_id'])) {
+            $grnExists = DB::table('goods_receipts')
+                ->where('id', $data['goods_receipt_id'])
+                ->where('tenant_id', $tenantId)
+                ->exists();
+            if (! $grnExists) {
+                return ApiResponse::error('validation.failed', 'Selected goods receipt does not belong to this workspace.', 422);
+            }
+        }
+
         $isInternalSpoilage = $data['request_type'] === 'internal_spoilage';
         $qtyRequested = (float) $data['qty'];
         $segregate = $isInternalSpoilage ? (bool) ($data['segregate_from_sellable'] ?? true) : (bool) ($data['segregate_from_sellable'] ?? false);
 
-        // Verify damaged bucket has available qty (or atomically segregate from sellable stock if requested)
-        $damagedAvailable = (float) DB::table('stock_condition_buckets')
-            ->where('tenant_id', $tenantId)
-            ->where('store_id', $data['store_id'])
-            ->where('store_item_id', $data['store_item_id'])
-            ->where('condition', 'damaged')
-            ->sum('qty');
-
-        if ($damagedAvailable + 0.0001 < $qtyRequested) {
-            if (! $segregate) {
-                return ApiResponse::error(
-                    'conflict.insufficient_damaged_stock',
-                    "Only {$damagedAvailable} damaged unit(s) available in condition bucket for this item. Enable 'Segregate damaged stock now' to move units from sellable stock automatically.",
-                    422
-                );
-            }
-            $shortfall = round($qtyRequested - $damagedAvailable, 4);
-            $item = StoreItem::query()
-                ->where('tenant_id', $tenantId)
-                ->where('store_id', $data['store_id'])
-                ->find($data['store_item_id']);
-            if (! $item) {
-                return ApiResponse::error('resource.not_found', 'Selected item does not exist in this location.', 404);
-            }
-            $sellable = (float) (DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand') ?? 0);
-            if ($sellable + 0.0001 < $shortfall) {
-                return ApiResponse::error(
-                    'conflict.insufficient_stock',
-                    "Need {$shortfall} unit(s) from sellable stock to segregate, but only {$sellable} available on hand.",
-                    422
-                );
-            }
-        }
-
         $id = (string) Str::uuid7();
-        $seq = DB::table('supplier_return_replacements')->where('tenant_id', $tenantId)->count() + 1;
         $prefix = match ($data['request_type']) {
             'replacement' => 'REP',
             'internal_spoilage' => 'SPL',
             default => 'RET',
         };
-        $returnNumber = "{$prefix}-".str_pad((string) $seq, 5, '0', STR_PAD_LEFT);
         $totalPaise = (int) round($qtyRequested * (int) $data['unit_cost_paise']);
         $initialStatus = $isInternalSpoilage ? 'written_off' : 'requested';
         $timeline = [
@@ -875,79 +886,200 @@ class ProcurementPipelineController
             ],
         ];
 
-        DB::transaction(function () use ($id, $tenantId, $data, $qtyRequested, $damagedAvailable, $segregate, $isInternalSpoilage, $returnNumber, $totalPaise, $initialStatus, $timeline, $request): void {
-            if ($segregate && $damagedAvailable + 0.0001 < $qtyRequested) {
-                $shortfall = round($qtyRequested - $damagedAvailable, 4);
+        try {
+            DB::transaction(function () use ($id, $tenantId, $data, $qtyRequested, $segregate, $isInternalSpoilage, $prefix, $totalPaise, $initialStatus, $timeline, $request): void {
+                // CRIT-16 / CRIT-11: Lock item, damaged buckets, and open claims inside a single transaction to prevent double-recovery
                 $item = StoreItem::query()
                     ->where('tenant_id', $tenantId)
                     ->where('store_id', $data['store_id'])
-                    ->findOrFail($data['store_item_id']);
-                $this->stock->post(
-                    item: $item,
-                    qtyDelta: -$shortfall,
-                    reason: $isInternalSpoilage ? 'spoilage_write_off' : 'damaged_segregation',
-                    unitCostPaise: (int) $data['unit_cost_paise'],
-                    allowNegative: false,
-                    referenceType: 'return_replacement',
-                    referenceId: $id,
-                    actorId: $request->user()?->id ? (string) $request->user()->id : null,
-                    warehouseHubId: null,
-                    reasonCode: $isInternalSpoilage ? 'spoilage' : 'damaged',
-                    notes: ($isInternalSpoilage ? 'Internal spoilage write-off ' : 'Segregated for supplier claim ').$returnNumber.': '.$data['reason'],
-                );
-                if (! empty($data['batch_id']) && Schema::hasTable('stock_batches')) {
-                    $batchRow = DB::table('stock_batches')
-                        ->where('id', $data['batch_id'])
-                        ->where('tenant_id', $tenantId)
-                        ->where('store_item_id', $item->id)
-                        ->lockForUpdate()
-                        ->first();
-                    if ($batchRow) {
-                        $nextRem = max(0.0, (float) $batchRow->qty_remaining - $shortfall);
-                        DB::table('stock_batches')->where('id', $batchRow->id)->update([
-                            'qty_remaining' => $nextRem <= 0.0001 ? 0.0 : $nextRem,
-                            'status' => $nextRem <= 0.0001 ? 'depleted' : $batchRow->status,
+                    ->where('id', $data['store_item_id'])
+                    ->lockForUpdate()
+                    ->first();
+                if (! $item) {
+                    throw new RuntimeException('resource.not_found:Selected item does not exist in this location.');
+                }
+
+                $damagedRows = DB::table('stock_condition_buckets')
+                    ->where('tenant_id', $tenantId)
+                    ->where('store_id', $data['store_id'])
+                    ->where('store_item_id', $data['store_item_id'])
+                    ->where('condition', 'damaged')
+                    ->where('qty', '>', 0)
+                    ->lockForUpdate()
+                    ->get(['id', 'qty']);
+                $damagedTotal = (float) $damagedRows->sum('qty');
+
+                $openClaims = DB::table('supplier_return_replacements')
+                    ->where('tenant_id', $tenantId)
+                    ->where('store_id', $data['store_id'])
+                    ->where('store_item_id', $data['store_item_id'])
+                    ->whereNotIn('status', ['resolved', 'rejected', 'written_off', 'replacement_received', 'debit_note_issued'])
+                    ->lockForUpdate()
+                    ->get(['id', 'qty']);
+                $openClaimedQty = (float) $openClaims->sum('qty');
+                $unclaimedDamaged = max(0.0, round($damagedTotal - $openClaimedQty, 4));
+
+                $seq = DB::table('supplier_return_replacements')->where('tenant_id', $tenantId)->count() + 1;
+                $returnNumber = "{$prefix}-".str_pad((string) $seq, 5, '0', STR_PAD_LEFT);
+
+                if ($isInternalSpoilage) {
+                    // Internal spoilage writes off stock strictly as loss ('write_off') and NEVER adds units to the claimable 'damaged' supplier bucket!
+                    if ($segregate) {
+                        $balRow = DB::table('stock_balances')
+                            ->where('store_item_id', $item->id)
+                            ->where('store_id', $data['store_id'])
+                            ->lockForUpdate()
+                            ->first();
+                        $sellable = (float) ($balRow->on_hand ?? 0);
+                        if ($sellable + 0.0001 < $qtyRequested) {
+                            throw new RuntimeException("conflict.insufficient_stock:Need {$qtyRequested} unit(s) from sellable stock to write off, but only {$sellable} available on hand.");
+                        }
+
+                        $this->stock->post(
+                            item: $item,
+                            qtyDelta: -$qtyRequested,
+                            reason: 'spoilage_write_off',
+                            unitCostPaise: (int) $data['unit_cost_paise'],
+                            allowNegative: false,
+                            referenceType: 'return_replacement',
+                            referenceId: $id,
+                            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                            warehouseHubId: null,
+                            reasonCode: 'spoilage',
+                            notes: 'Internal spoilage write-off '.$returnNumber.': '.$data['reason'],
+                        );
+
+                        if (! empty($data['batch_id']) && Schema::hasTable('stock_batches')) {
+                            $batchRow = DB::table('stock_batches')
+                                ->where('id', $data['batch_id'])
+                                ->where('tenant_id', $tenantId)
+                                ->where('store_item_id', $item->id)
+                                ->lockForUpdate()
+                                ->first();
+                            if ($batchRow) {
+                                $nextRem = max(0.0, (float) $batchRow->qty_remaining - $qtyRequested);
+                                DB::table('stock_batches')->where('id', $batchRow->id)->update([
+                                    'qty_remaining' => $nextRem <= 0.0001 ? 0.0 : $nextRem,
+                                    'status' => $nextRem <= 0.0001 ? 'depleted' : $batchRow->status,
+                                    'updated_at' => now(),
+                                ]);
+                            }
+                        }
+                    } else {
+                        if ($unclaimedDamaged + 0.0001 < $qtyRequested) {
+                            throw new RuntimeException("conflict.insufficient_damaged_stock:Only {$unclaimedDamaged} unclaimed damaged unit(s) available to write off.");
+                        }
+                        $this->deductDamagedBucket($tenantId, (string) $data['store_id'], (string) $data['store_item_id'], $qtyRequested);
+                    }
+
+                    DB::table('stock_condition_buckets')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'store_id' => $data['store_id'],
+                        'store_item_id' => $data['store_item_id'],
+                        'batch_id' => $data['batch_id'] ?? null,
+                        'condition' => 'write_off',
+                        'qty' => $qtyRequested,
+                        'reason' => 'Internal spoilage '.$returnNumber.': '.$data['reason'],
+                        'reference_type' => 'return_replacement',
+                        'reference_id' => $id,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    if ($unclaimedDamaged + 0.0001 < $qtyRequested) {
+                        if (! $segregate) {
+                            throw new RuntimeException("conflict.insufficient_damaged_stock:Only {$unclaimedDamaged} unclaimed damaged unit(s) available in condition bucket for this item. Enable 'Segregate damaged stock now' to move units from sellable stock automatically.");
+                        }
+                        $shortfall = round($qtyRequested - $unclaimedDamaged, 4);
+                        $balRow = DB::table('stock_balances')
+                            ->where('store_item_id', $item->id)
+                            ->where('store_id', $data['store_id'])
+                            ->lockForUpdate()
+                            ->first();
+                        $sellable = (float) ($balRow->on_hand ?? 0);
+                        if ($sellable + 0.0001 < $shortfall) {
+                            throw new RuntimeException("conflict.insufficient_stock:Need {$shortfall} unit(s) from sellable stock to segregate, but only {$sellable} available on hand.");
+                        }
+
+                        $this->stock->post(
+                            item: $item,
+                            qtyDelta: -$shortfall,
+                            reason: 'damaged_segregation',
+                            unitCostPaise: (int) $data['unit_cost_paise'],
+                            allowNegative: false,
+                            referenceType: 'return_replacement',
+                            referenceId: $id,
+                            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                            warehouseHubId: null,
+                            reasonCode: 'damaged',
+                            notes: 'Segregated for supplier claim '.$returnNumber.': '.$data['reason'],
+                        );
+                        if (! empty($data['batch_id']) && Schema::hasTable('stock_batches')) {
+                            $batchRow = DB::table('stock_batches')
+                                ->where('id', $data['batch_id'])
+                                ->where('tenant_id', $tenantId)
+                                ->where('store_item_id', $item->id)
+                                ->lockForUpdate()
+                                ->first();
+                            if ($batchRow) {
+                                $nextRem = max(0.0, (float) $batchRow->qty_remaining - $shortfall);
+                                DB::table('stock_batches')->where('id', $batchRow->id)->update([
+                                    'qty_remaining' => $nextRem <= 0.0001 ? 0.0 : $nextRem,
+                                    'status' => $nextRem <= 0.0001 ? 'depleted' : $batchRow->status,
+                                    'updated_at' => now(),
+                                ]);
+                            }
+                        }
+                        DB::table('stock_condition_buckets')->insert([
+                            'id' => (string) Str::uuid7(),
+                            'tenant_id' => $tenantId,
+                            'store_id' => $data['store_id'],
+                            'store_item_id' => $data['store_item_id'],
+                            'batch_id' => $data['batch_id'] ?? null,
+                            'condition' => 'damaged',
+                            'qty' => $shortfall,
+                            'reason' => 'Segregated for '.$returnNumber.': '.$data['reason'],
+                            'reference_type' => 'return_replacement',
+                            'reference_id' => $id,
+                            'created_at' => now(),
                             'updated_at' => now(),
                         ]);
                     }
                 }
-                DB::table('stock_condition_buckets')->insert([
-                    'id' => (string) Str::uuid7(),
+
+                DB::table('supplier_return_replacements')->insert([
+                    'id' => $id,
                     'tenant_id' => $tenantId,
                     'store_id' => $data['store_id'],
+                    'supplier_id' => $isInternalSpoilage ? ($data['supplier_id'] ?? null) : $data['supplier_id'],
+                    'purchase_order_id' => $data['purchase_order_id'] ?? null,
+                    'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
                     'store_item_id' => $data['store_item_id'],
-                    'batch_id' => $data['batch_id'] ?? null,
-                    'condition' => 'damaged',
-                    'qty' => $shortfall,
-                    'reason' => ($isInternalSpoilage ? 'Internal spoilage ' : 'Segregated for ').$returnNumber.': '.$data['reason'],
-                    'reference_type' => 'return_replacement',
-                    'reference_id' => $id,
+                    'return_number' => $returnNumber,
+                    'request_type' => $data['request_type'],
+                    'status' => $initialStatus,
+                    'qty' => $qtyRequested,
+                    'unit_cost_paise' => (int) $data['unit_cost_paise'],
+                    'total_paise' => $totalPaise,
+                    'reason' => $data['reason'],
+                    'timeline_json' => json_encode($timeline),
+                    'created_by' => $request->user()?->id,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
+            });
+        } catch (RuntimeException $e) {
+            if (str_starts_with($e->getMessage(), 'resource.not_found:')) {
+                return ApiResponse::error('resource.not_found', substr($e->getMessage(), strlen('resource.not_found:')), 404);
             }
+            if (str_starts_with($e->getMessage(), 'conflict.')) {
+                [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
 
-            DB::table('supplier_return_replacements')->insert([
-                'id' => $id,
-                'tenant_id' => $tenantId,
-                'store_id' => $data['store_id'],
-                'supplier_id' => $isInternalSpoilage ? ($data['supplier_id'] ?? null) : $data['supplier_id'],
-                'purchase_order_id' => $data['purchase_order_id'] ?? null,
-                'goods_receipt_id' => $data['goods_receipt_id'] ?? null,
-                'store_item_id' => $data['store_item_id'],
-                'return_number' => $returnNumber,
-                'request_type' => $data['request_type'],
-                'status' => $initialStatus,
-                'qty' => $qtyRequested,
-                'unit_cost_paise' => (int) $data['unit_cost_paise'],
-                'total_paise' => $totalPaise,
-                'reason' => $data['reason'],
-                'timeline_json' => json_encode($timeline),
-                'created_by' => $request->user()?->id,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        });
+                return ApiResponse::error($code, $msg, 422);
+            }
+            throw $e;
+        }
 
         $created = DB::table('supplier_return_replacements')->where('id', $id)->first();
         $created->timeline = $timeline;
@@ -979,6 +1111,12 @@ class ProcurementPipelineController
                     return ApiResponse::error('auth.forbidden', 'This return request belongs to another supplier.', 403);
                 }
                 $actor = 'supplier';
+            }
+        }
+
+        if ($actor === 'retailer') {
+            if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) ($row->store_id ?? ''), $tenantId)) {
+                return $denied;
             }
         }
 
@@ -1029,6 +1167,7 @@ class ProcurementPipelineController
             'debit_note_issued' => ['resolved'],
             'resolved' => [],
             'rejected' => [],
+            'written_off' => [],
         ];
 
         try {
@@ -1196,6 +1335,10 @@ class ProcurementPipelineController
                 'updated_at' => now(),
             ]);
             $rem -= $deduct;
+        }
+
+        if ($rem > 0.0001) {
+            throw new RuntimeException('conflict.insufficient_damaged_stock:Insufficient damaged stock available in condition bucket to fulfill this claim.');
         }
     }
 

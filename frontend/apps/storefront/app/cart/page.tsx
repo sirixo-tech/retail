@@ -5,7 +5,6 @@ import Link from "next/link";
 import QRCode from "qrcode";
 import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Home, Lock, MapPin, Plus, ShoppingBag, Truck, X } from "lucide-react";
 import type { PrintableStorefrontOrderLine } from "../../lib/invoice-actions";
-import { computeVerificationCode } from "../live-shop-helpers";
 import { StorefrontCartView, type LiveDeliverySlotOption } from "../components/checkout/storefront-cart-view";
 import { StorefrontAddressSheet } from "../components/checkout/storefront-address-sheet";
 import { StorefrontAuthGateModal } from "../components/checkout/storefront-auth-gate-modal";
@@ -433,16 +432,41 @@ export default function UnifiedStorefrontCartPage() {
     };
   }, [slug, hasDeliverySlots, slotDate]);
 
+  const resolvedDeliveryState = useMemo(() => {
+    const guestState = (guestDetails as (GuestDeliveryDetails & { state?: string; state_code?: string }) | null)?.state;
+    return (customer ? activeAddress?.state : guestState || "")?.trim() || "";
+  }, [customer, activeAddress?.state, guestDetails]);
+
+  const resolvedDeliveryPincode = useMemo(() => {
+    return (customer ? activeAddress?.pincode : guestDetails?.pincode || "")?.trim() || "";
+  }, [customer, activeAddress?.pincode, guestDetails?.pincode]);
+
+  const resolvedQuoteGstin = useMemo(() => {
+    return (gstin.trim() || customer?.gstin || "").trim();
+  }, [gstin, customer?.gstin]);
+
   const cartSig = useMemo(() => {
     const ls = Object.entries(cart)
       .filter(([, c]) => c > 0)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([id, c]) => `${id}:${c}`)
       .join("|");
-    return `${slug}::${ls}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}`;
-  }, [slug, cart, appliedCouponCode, appliedGiftCardCode, appliedGiftCardPin, useLoyaltyPoints, selectedSlotId, slotDate]);
+    return `${slug}::${ls}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}::${resolvedDeliveryState}::${resolvedDeliveryPincode}::${resolvedQuoteGstin}`;
+  }, [
+    slug,
+    cart,
+    appliedCouponCode,
+    appliedGiftCardCode,
+    appliedGiftCardPin,
+    useLoyaltyPoints,
+    selectedSlotId,
+    slotDate,
+    resolvedDeliveryState,
+    resolvedDeliveryPincode,
+    resolvedQuoteGstin,
+  ]);
 
-  // Live server /cart/quote
+  // Live server /cart/quote (CRIT-19: passes buyer state, gstin & pincode so inter-state IGST matches checkout 1:1)
   useEffect(() => {
     if (!slug) return;
     const entries = Object.entries(cart).filter(([, c]) => c > 0);
@@ -457,15 +481,33 @@ export default function UnifiedStorefrontCartPage() {
     const t = window.setTimeout(() => {
       setQuoteLoading(true);
       setQuoteError(null);
-      void fetchCartQuote(slug, {
-        lines: entries.map(([id, qty]) => ({ store_item_id: id, qty })),
-        coupon_code: appliedCouponCode || null,
-        gift_card_code: appliedGiftCardCode || null,
-        gift_card_pin: appliedGiftCardPin || null,
-        loyalty_points: useLoyaltyPoints && customer ? customer.loyalty_points : 0,
-        delivery_slot_date: selectedSlotId ? slotDate : null,
-        delivery_slot_label: selectedSlotId ? selectedSlotLabel : null,
+      const quoteLat = customer ? activeAddress?.latitude ?? null : guestDetails?.latitude ?? null;
+      const quoteLng = customer ? activeAddress?.longitude ?? null : guestDetails?.longitude ?? null;
+      void fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/cart/quote`, {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          lines: entries.map(([id, qty]) => ({ store_item_id: id, qty })),
+          coupon_code: appliedCouponCode || null,
+          gift_card_code: appliedGiftCardCode || null,
+          gift_card_pin: appliedGiftCardPin || null,
+          loyalty_points: useLoyaltyPoints && customer ? customer.loyalty_points : 0,
+          delivery_slot_date: selectedSlotId ? slotDate : null,
+          delivery_slot_label: selectedSlotId ? selectedSlotLabel : null,
+          is_scheduled: Boolean(selectedSlotId),
+          pincode: resolvedDeliveryPincode || null,
+          state: resolvedDeliveryState || null,
+          gstin: resolvedQuoteGstin || null,
+          latitude: quoteLat,
+          longitude: quoteLng,
+        }),
       })
+        .then(async (res) => {
+          if (!res.ok) return null;
+          const json = await res.json().catch(() => null);
+          return (json?.data ?? null) as CartQuote | null;
+        })
         .then((q) => {
           if (!active) return;
           if (q) {
@@ -496,7 +538,27 @@ export default function UnifiedStorefrontCartPage() {
       active = false;
       window.clearTimeout(t);
     };
-  }, [slug, cart, cartSig, quoteRetryTick, appliedCouponCode, appliedGiftCardCode, appliedGiftCardPin, useLoyaltyPoints, customer, selectedSlotId, slotDate, selectedSlotLabel]);
+  }, [
+    slug,
+    cart,
+    cartSig,
+    quoteRetryTick,
+    appliedCouponCode,
+    appliedGiftCardCode,
+    appliedGiftCardPin,
+    useLoyaltyPoints,
+    customer,
+    selectedSlotId,
+    slotDate,
+    selectedSlotLabel,
+    resolvedDeliveryState,
+    resolvedDeliveryPincode,
+    resolvedQuoteGstin,
+    activeAddress?.latitude,
+    activeAddress?.longitude,
+    guestDetails?.latitude,
+    guestDetails?.longitude,
+  ]);
 
   const effectiveQuote = useMemo<CartQuote | null>(() => {
     if (quote && quoteSig === cartSig) return quote;
@@ -575,6 +637,12 @@ export default function UnifiedStorefrontCartPage() {
       const orderId = params.get("payment_order_id") || pending?.orderId || null;
       if (!orderId) return;
 
+      const trackTok =
+        pending?.trackingToken ||
+        params.get("tracking_token") ||
+        params.get("token") ||
+        "";
+
       setProcessingState((prev) =>
         prev && prev.orderId === orderId
           ? prev
@@ -582,15 +650,22 @@ export default function UnifiedStorefrontCartPage() {
               orderId,
               orderNumber: pending?.orderNumber || params.get("order_number") || "",
               provider: pending?.provider || "razorpay",
-              trackingToken: pending?.trackingToken || "",
+              trackingToken: trackTok,
             },
       );
 
       try {
+        // CRIT-14: Pass tracking_token in both header & body so guest prepaid verification succeeds without 403
         const res = await fetch(`/api/v1/public/orders/${encodeURIComponent(orderId)}/verify-payment`, {
           method: "POST",
           credentials: "include",
-          headers: authHeaders({ "Content-Type": "application/json" }),
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            ...(trackTok ? { "X-Order-Tracking-Token": trackTok } : {}),
+          }),
+          body: JSON.stringify({
+            tracking_token: trackTok || undefined,
+          }),
         });
         const body = await res.json().catch(() => null);
         if (stopped) return;
@@ -628,7 +703,7 @@ export default function UnifiedStorefrontCartPage() {
             deliveryOtp:
               body?.data?.delivery_otp_hint ||
               body?.data?.delivery_otp ||
-              computeVerificationCode(body?.data?.number || pending?.orderNumber || "", orderId),
+              null,
             totalPaise: body?.data?.total_paise ?? pending?.totalPaise ?? 0,
             giftCardDiscountPaise: body?.data?.gift_card_discount_paise ?? null,
             payableTotalPaise:
@@ -889,6 +964,8 @@ export default function UnifiedStorefrontCartPage() {
           customer_auth_mode: isSignedIn ? "signed_in" : "guest",
           address_id: isSignedIn && activeAddress ? activeAddress.id : undefined,
           address: chosenAddress,
+          city: isSignedIn ? activeAddress?.city || undefined : guestDetails?.city || undefined,
+          state: resolvedDeliveryState || undefined,
           landmark: isSignedIn ? activeAddress?.landmark || undefined : guestDetails?.landmark || undefined,
           pincode: isSignedIn ? activeAddress?.pincode || undefined : guestDetails?.pincode || undefined,
           latitude: isSignedIn ? activeAddress?.latitude ?? undefined : guestDetails?.latitude ?? undefined,
@@ -1021,7 +1098,7 @@ export default function UnifiedStorefrontCartPage() {
         deliveryOtp:
           orderData.delivery_otp_hint ||
           orderData.delivery_otp ||
-          computeVerificationCode(orderData.number, orderData.id),
+          null,
         totalPaise: orderTotalPaise,
         giftCardDiscountPaise: orderGiftCardDiscountPaise,
         payableTotalPaise: orderPayableTotalPaise,
@@ -1145,10 +1222,7 @@ export default function UnifiedStorefrontCartPage() {
             storeName={storeName}
             storeAddress={storeAddress}
             orderNumber={confirmedOrder.number}
-            deliveryOtp={
-              confirmedOrder.deliveryOtp ||
-              computeVerificationCode(confirmedOrder.number, confirmedOrder.id)
-            }
+            deliveryOtp={confirmedOrder.deliveryOtp || null}
             estimatedDeliveryLabel={confirmedOrder.estimatedDeliveryLabel}
             trackHref={trackHref}
             onContinueShopping={navigateToStore}

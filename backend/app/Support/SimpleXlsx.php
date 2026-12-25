@@ -17,6 +17,8 @@ final class SimpleXlsx
 
     private const MAX_ROWS = 50_000;
 
+    private const MAX_COLUMNS = 256;
+
     private const MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
     private const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -136,6 +138,9 @@ final class SimpleXlsx
         while (($raw = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
             if ($raw === [null] || $raw === []) {
                 continue;
+            }
+            if (count($raw) > self::MAX_COLUMNS) {
+                throw new RuntimeException('Spreadsheet exceeds the maximum allowed limit of '.self::MAX_COLUMNS.' columns.');
             }
 
             if ($headers === []) {
@@ -320,6 +325,9 @@ final class SimpleXlsx
                     $attrs = $c->attributes();
                     $ref = (string) ($attrs['r'] ?? '');
                     $colIdx = $ref !== '' ? self::colRefToIndex($ref) : $colCursor;
+                    if ($colIdx >= self::MAX_COLUMNS) {
+                        throw new RuntimeException('Spreadsheet exceeds the maximum allowed limit of '.self::MAX_COLUMNS.' columns.');
+                    }
                     $colCursor = $colIdx + 1;
 
                     $type = (string) ($attrs['t'] ?? '');
@@ -655,6 +663,14 @@ final class SimpleXlsx
 
     private static function readZipEntryBounded(ZipArchive $zip, string $entryName, int &$bytesRead): ?string
     {
+        $stat = $zip->statName($entryName);
+        if (is_array($stat)) {
+            $declaredSize = (int) ($stat['size'] ?? 0);
+            if ($declaredSize > self::MAX_DECOMPRESSED_BYTES || ($bytesRead + $declaredSize) > self::MAX_DECOMPRESSED_BYTES) {
+                throw new RuntimeException('Spreadsheet archive exceeds the 25MB decompressed size limit.');
+            }
+        }
+
         $stream = $zip->getStream($entryName);
         if (! is_resource($stream)) {
             return null;
@@ -710,13 +726,26 @@ final class SimpleXlsx
     private static function colRefToIndex(string $cellRef): int
     {
         $letters = preg_replace('/[^A-Z]/', '', strtoupper($cellRef)) ?? '';
-        $idx = 0;
         $len = strlen($letters);
+        if ($len === 0) {
+            return 0;
+        }
+        // CRIT-24 / CRIT-08: Guard against sparse-column OOM DoS (e.g. ZZZZZ1 -> 12.3M elements)
+        if ($len > 3) {
+            throw new RuntimeException('Spreadsheet exceeds the maximum allowed limit of '.self::MAX_COLUMNS.' columns.');
+        }
+
+        $idx = 0;
         for ($i = 0; $i < $len; $i++) {
             $idx = $idx * 26 + (ord($letters[$i]) - ord('A') + 1);
         }
 
-        return max(0, $idx - 1);
+        $zeroBased = max(0, $idx - 1);
+        if ($zeroBased >= self::MAX_COLUMNS) {
+            throw new RuntimeException('Spreadsheet exceeds the maximum allowed limit of '.self::MAX_COLUMNS.' columns.');
+        }
+
+        return $zeroBased;
     }
 
     private static function indexToColRef(int $index): string

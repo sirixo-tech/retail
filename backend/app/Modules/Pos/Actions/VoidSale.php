@@ -7,6 +7,7 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Support\AuditLog;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -113,6 +114,11 @@ class VoidSale
             }
 
             $this->loyalty->reverseSale($sale->id);
+            app(PromotionEngineService::class)->releaseRedemptions(
+                $tenantId,
+                ! empty($sale->order_id) ? (string) $sale->order_id : null,
+                (string) $sale->id,
+            );
 
             // Pack 3: Atomically restore any Gift Card balance redeemed on this sale.
             $giftCardRestoredPaise = app(GiftCardService::class)->restoreForSaleOrOrder(

@@ -131,23 +131,60 @@ class ReserveStock
         $isCrossTenant = ! empty($order->fulfilling_tenant_id) && (string) $order->fulfilling_tenant_id !== (string) $order->tenant_id;
         $run = function () use ($order, $isCrossTenant): void {
             DB::transaction(function () use ($order, $isCrossTenant): void {
-                DB::table('orders')->where('id', $order->id)->lockForUpdate()->first();
+                $lockedOrder = DB::table('orders')->where('id', $order->id)->lockForUpdate()->first();
+                if (! $lockedOrder) {
+                    return;
+                }
 
-                $held = DB::table('stock_reservations')
+                // CRIT-11: Prepaid/already-invoiced orders already converted stock reservations into sales/ledger deductions.
+                // Short-circuit idempotently so accepted -> packing never double-reserves or throws 422 insufficient stock.
+                if (! empty($lockedOrder->sale_id)) {
+                    return;
+                }
+
+                $heldOrConverted = DB::table('stock_reservations')
                     ->where('order_id', $order->id)
-                    ->where('status', 'reserved')
+                    ->whereIn('status', ['reserved', 'converted'])
                     ->lockForUpdate()
                     ->exists();
-                if ($held) {
+                if ($heldOrConverted) {
+                    return;
+                }
+
+                $ledgerAlreadyPosted = DB::table('stock_ledger_entries')
+                    ->where('reference_type', 'order')
+                    ->where('reference_id', (string) $order->id)
+                    ->where('reason', 'sale')
+                    ->exists();
+                if ($ledgerAlreadyPosted) {
                     return;
                 }
 
                 $lines = DB::table('order_lines')->where('order_id', $order->id)->get();
-                $targetStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id;
-                $reservationTenantId = $isCrossTenant ? (string) $order->fulfilling_tenant_id : (string) $order->tenant_id;
+                $targetStoreId = ! empty($lockedOrder->allocated_store_id) ? (string) $lockedOrder->allocated_store_id : (string) $lockedOrder->store_id;
+                $reservationTenantId = $isCrossTenant ? (string) $lockedOrder->fulfilling_tenant_id : (string) $lockedOrder->tenant_id;
                 $comboStock = app(ComboStockService::class);
 
-                $lineIds = $lines->pluck('store_item_id')->filter()->unique()->values()->all();
+                $effectiveLineEntries = [];
+                foreach ($lines as $line) {
+                    $pickResult = property_exists($line, 'pick_result') ? strtolower(trim((string) ($line->pick_result ?? ''))) : '';
+                    $subDecision = property_exists($line, 'substitution_decision') ? strtolower(trim((string) ($line->substitution_decision ?? ''))) : '';
+                    if (in_array($pickResult, ['unavailable', 'damaged'], true)) {
+                        continue;
+                    }
+                    if ($pickResult === 'substituted' && $subDecision === 'removed') {
+                        continue;
+                    }
+                    $effectiveItemId = ($pickResult === 'substituted' && $subDecision === 'accepted' && ! empty($line->substitute_item_id))
+                        ? (string) $line->substitute_item_id
+                        : (string) $line->store_item_id;
+                    $effectiveLineEntries[] = [
+                        'item_id' => $effectiveItemId,
+                        'qty' => (float) $line->qty,
+                    ];
+                }
+
+                $lineIds = array_values(array_unique(array_filter(array_column($effectiveLineEntries, 'item_id'))));
                 $lineModels = $lineIds === []
                     ? collect()
                     : StoreItem::query()
@@ -160,12 +197,15 @@ class ReserveStock
                 $qtyByItem = [];
                 /** @var array<string, string> $comboSourceLabelByItem */
                 $comboSourceLabelByItem = [];
-                foreach ($lines as $line) {
-                    $itemId = (string) $line->store_item_id;
-                    $lineQty = (float) $line->qty;
+                foreach ($effectiveLineEntries as $entry) {
+                    $itemId = $entry['item_id'];
+                    $lineQty = $entry['qty'];
                     $lineModel = $lineModels->get($itemId);
                     if ($lineModel && $comboStock->isCombo($lineModel)) {
-                        $components = $comboStock->resolveComponents($lineModel, $targetStoreId);
+                        $comboStoreId = ! empty($lockedOrder->is_split_order) && ! empty($lineModel->store_id)
+                            ? (string) $lineModel->store_id
+                            : $targetStoreId;
+                        $components = $comboStock->resolveComponents($lineModel, $comboStoreId);
                         foreach ($components as $comp) {
                             $cid = (string) $comp['item']->id;
                             $qtyByItem[$cid] = ($qtyByItem[$cid] ?? 0.0) + ($lineQty * $comp['qty_per_combo']);
@@ -351,7 +391,27 @@ class ReserveStock
                 $targetStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id;
                 $comboStock = app(ComboStockService::class);
                 $lines = DB::table('order_lines')->where('order_id', $order->id)->get();
-                $lineIds = $lines->pluck('store_item_id')->filter()->unique()->values()->all();
+
+                $effectiveLines = [];
+                foreach ($lines as $line) {
+                    $pickResult = property_exists($line, 'pick_result') ? strtolower(trim((string) ($line->pick_result ?? ''))) : '';
+                    $subDecision = property_exists($line, 'substitution_decision') ? strtolower(trim((string) ($line->substitution_decision ?? ''))) : '';
+                    if (in_array($pickResult, ['unavailable', 'damaged'], true)) {
+                        continue;
+                    }
+                    if ($pickResult === 'substituted' && $subDecision === 'removed') {
+                        continue;
+                    }
+                    $effectiveItemId = ($pickResult === 'substituted' && $subDecision === 'accepted' && ! empty($line->substitute_item_id))
+                        ? (string) $line->substitute_item_id
+                        : (string) $line->store_item_id;
+                    $effectiveLines[] = [
+                        'item_id' => $effectiveItemId,
+                        'qty' => (float) $line->qty,
+                    ];
+                }
+
+                $lineIds = array_values(array_unique(array_filter(array_column($effectiveLines, 'item_id'))));
                 $lineModels = $lineIds === []
                     ? collect()
                     : StoreItem::withTrashed()
@@ -364,12 +424,14 @@ class ReserveStock
                 $needed = [];
                 /** @var array<string, string> $comboNotesByItem */
                 $comboNotesByItem = [];
-                foreach ($lines as $line) {
-                    $itemId = (string) $line->store_item_id;
-                    $lineQty = (float) $line->qty;
+                foreach ($effectiveLines as $entry) {
+                    $itemId = $entry['item_id'];
+                    $lineQty = $entry['qty'];
                     $lineModel = $lineModels->get($itemId);
                     if ($lineModel && $comboStock->isCombo($lineModel)) {
-                        $components = $comboStock->resolveComponents($lineModel, $targetStoreId, withTrashed: true);
+                        // B-CRIT-14: Resolve split-order combo components against the line's own fulfilling store_id.
+                        $comboStoreId = ! empty($lineModel->store_id) ? (string) $lineModel->store_id : $targetStoreId;
+                        $components = $comboStock->resolveComponents($lineModel, $comboStoreId, withTrashed: true);
                         $comboSku = (string) ($lineModel->sku ?: $lineModel->id);
                         foreach ($components as $comp) {
                             $cid = (string) $comp['item']->id;

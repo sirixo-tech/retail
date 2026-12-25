@@ -440,6 +440,33 @@ class ReceiptDispatch
         $customerLine = trim((string) ($returnPayload['customer_name'] ?? '').' '.(string) ($returnPayload['customer_phone'] ?? ''));
         $localWhen = OrderNumberGenerator::formatStoreTimestamp($store, $returnPayload['created_at'] ?? now());
 
+        $retCgst = (int) ($returnPayload['cgst_paise'] ?? 0);
+        $retSgst = (int) ($returnPayload['sgst_paise'] ?? 0);
+        $retIgst = (int) ($returnPayload['igst_paise'] ?? 0);
+        $retCess = (int) ($returnPayload['cess_paise'] ?? 0);
+        $retTaxable = (int) ($returnPayload['taxable_paise'] ?? 0);
+        $retTaxTotal = (int) ($returnPayload['tax_paise'] ?? ($retCgst + $retSgst + $retIgst + $retCess));
+        $retGstParts = [];
+        if ($retTaxable > 0 && ($retTaxTotal > 0 || $retCgst > 0 || $retSgst > 0 || $retIgst > 0 || $retCess > 0)) {
+            $retGstParts[] = 'Taxbl '.$this->money($retTaxable);
+        }
+        if ($retIgst > 0) {
+            $retGstParts[] = 'IGST '.$this->money($retIgst);
+        } else {
+            if ($retCgst > 0) {
+                $retGstParts[] = 'CGST '.$this->money($retCgst);
+            }
+            if ($retSgst > 0) {
+                $retGstParts[] = 'SGST '.$this->money($retSgst);
+            }
+        }
+        if ($retCess > 0) {
+            $retGstParts[] = 'Cess '.$this->money($retCess);
+        }
+        $retGstBreakup = $retGstParts !== []
+            ? 'GST Reversal: '.implode(' | ', $retGstParts)
+            : ($retTaxTotal > 0 ? 'GST Reversal: '.$this->money($retTaxTotal) : '');
+
         $context = $this->baseContext(
             dispatchStore: $store,
             brandStore: $store,
@@ -448,7 +475,7 @@ class ReceiptDispatch
             number: $cnNumber,
             items: $items,
             total: $totalPaise,
-            subtotal: $totalPaise,
+            subtotal: $retTaxable > 0 ? $retTaxable : $totalPaise,
             discount: 0,
             when: $localWhen,
             qr: $cnNumber,
@@ -459,9 +486,7 @@ class ReceiptDispatch
                 '_force_show_token_meta' => $origNumber !== '',
                 'register_cashier_line' => trim('POS RETURN'.($origNumber !== '' ? ' | Orig Bill: '.$origNumber : '').(! empty($returnPayload['staff_name']) ? ' | By: '.$returnPayload['staff_name'] : '')),
                 'subtotal_discounts_text' => 'Reason: '.$reason,
-                'gst_breakup_text' => (int) ($returnPayload['tax_paise'] ?? 0) > 0
-                    ? 'GST Reversal: '.$this->money((int) $returnPayload['tax_paise'])
-                    : '',
+                'gst_breakup_text' => $retGstBreakup,
             ],
         );
 
@@ -2644,31 +2669,47 @@ class ReceiptDispatch
             $cgst = (int) ($line->cgst_paise ?? 0);
             $sgst = (int) ($line->sgst_paise ?? 0);
             $igst = (int) ($line->igst_paise ?? 0);
-            if ($bps > 0 || ($cgst + $sgst + $igst) > 0) {
+            $cess = (int) ($line->cess_paise ?? 0);
+            if ($bps > 0 || ($cgst + $sgst + $igst + $cess) > 0) {
                 $rateKey = number_format($bps / 100, 1);
                 if (! isset($gstBuckets[$rateKey])) {
-                    $gstBuckets[$rateKey] = ['taxable' => 0, 'cgst' => 0, 'sgst' => 0, 'igst' => 0];
+                    $gstBuckets[$rateKey] = ['taxable' => 0, 'cgst' => 0, 'sgst' => 0, 'igst' => 0, 'cess' => 0];
                 }
                 $gstBuckets[$rateKey]['taxable'] += (int) ($line->taxable_paise ?? 0);
                 $gstBuckets[$rateKey]['cgst'] += $cgst;
                 $gstBuckets[$rateKey]['sgst'] += $sgst;
                 $gstBuckets[$rateKey]['igst'] += $igst;
+                $gstBuckets[$rateKey]['cess'] += $cess;
             }
         }
 
         $gstLines = [];
         foreach ($gstBuckets as $rate => $b) {
+            $cessSuffix = $b['cess'] > 0 ? ' Cess '.$this->money($b['cess']) : '';
             if ($b['igst'] > 0) {
-                $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' IGST '.$this->money($b['igst']);
-            } else {
-                $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' CGST '.$this->money($b['cgst']).' SGST '.$this->money($b['sgst']);
+                $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' IGST '.$this->money($b['igst']).$cessSuffix;
+            } elseif ($b['cgst'] > 0 || $b['sgst'] > 0) {
+                $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' CGST '.$this->money($b['cgst']).' SGST '.$this->money($b['sgst']).$cessSuffix;
+            } elseif ($b['cess'] > 0) {
+                $gstLines[] = 'Cess: Taxbl '.$this->money($b['taxable']).$cessSuffix;
             }
         }
-        if ($gstLines === [] && (((int) ($sale->cgst_paise ?? 0)) + ((int) ($sale->sgst_paise ?? 0)) + ((int) ($sale->igst_paise ?? 0))) > 0) {
-            if ((int) ($sale->igst_paise ?? 0) > 0) {
-                $gstLines[] = 'IGST: '.$this->money((int) $sale->igst_paise);
-            } else {
-                $gstLines[] = 'CGST: '.$this->money((int) ($sale->cgst_paise ?? 0)).' | SGST: '.$this->money((int) ($sale->sgst_paise ?? 0));
+        $saleCgst = (int) ($sale->cgst_paise ?? 0);
+        $saleSgst = (int) ($sale->sgst_paise ?? 0);
+        $saleIgst = (int) ($sale->igst_paise ?? 0);
+        $saleCess = (int) ($sale->cess_paise ?? 0);
+        if ($gstLines === [] && ($saleCgst + $saleSgst + $saleIgst + $saleCess) > 0) {
+            $parts = [];
+            if ($saleIgst > 0) {
+                $parts[] = 'IGST: '.$this->money($saleIgst);
+            } elseif (($saleCgst + $saleSgst) > 0) {
+                $parts[] = 'CGST: '.$this->money($saleCgst).' | SGST: '.$this->money($saleSgst);
+            }
+            if ($saleCess > 0) {
+                $parts[] = 'Cess: '.$this->money($saleCess);
+            }
+            if ($parts !== []) {
+                $gstLines[] = implode(' | ', $parts);
             }
         }
 
@@ -2774,6 +2815,10 @@ class ReceiptDispatch
                 ->all()
             : [];
 
+        $hsnMap = ($itemIds !== [] && Schema::hasColumn('store_items', 'hsn_code'))
+            ? DB::table('store_items')->whereIn('id', $itemIds)->pluck('hsn_code', 'id')->all()
+            : [];
+
         $items = [];
         $mrpLines = [];
         $totalQty = 0.0;
@@ -2789,6 +2834,9 @@ class ReceiptDispatch
 
             $itemId = (string) ($line->store_item_id ?? '');
             $sku = $itemId !== '' ? (string) ($skuMap[$itemId] ?? '') : '';
+            $lineHsn = property_exists($line, 'hsn_snapshot') && is_string($line->hsn_snapshot) && trim($line->hsn_snapshot) !== ''
+                ? trim($line->hsn_snapshot)
+                : ($itemId !== '' ? (string) ($hsnMap[$itemId] ?? '') : '');
 
             $items[] = [
                 'name' => $name,
@@ -2798,7 +2846,7 @@ class ReceiptDispatch
                 'amount_paise' => $lineTotal,
                 'amount' => $this->money($lineTotal),
                 'sku' => $sku,
-                'hsn' => '',
+                'hsn' => $lineHsn,
             ];
 
             $mrpUnit = $itemId !== '' ? (int) ($mrpMap[$itemId] ?? 0) : 0;
@@ -2825,18 +2873,71 @@ class ReceiptDispatch
         $gstLines = [];
         if (! empty($order->sale_id)) {
             $sale = DB::table('sales')->where('id', $order->sale_id)->first();
-            if ($sale) {
-                if ((int) ($sale->igst_paise ?? 0) > 0) {
-                    $gstLines[] = 'IGST: '.$this->money((int) $sale->igst_paise);
-                } elseif (((int) ($sale->cgst_paise ?? 0)) + ((int) ($sale->sgst_paise ?? 0)) > 0) {
-                    $gstLines[] = 'CGST: '.$this->money((int) $sale->cgst_paise).' | SGST: '.$this->money((int) $sale->sgst_paise);
+            $saleLines = $sale ? DB::table('sale_lines')->where('sale_id', $sale->id)->get() : collect();
+            $saleBuckets = [];
+            foreach ($saleLines as $sl) {
+                $bps = (int) ($sl->gst_bps ?? 0);
+                $cgst = (int) ($sl->cgst_paise ?? 0);
+                $sgst = (int) ($sl->sgst_paise ?? 0);
+                $igst = (int) ($sl->igst_paise ?? 0);
+                $cess = (int) ($sl->cess_paise ?? 0);
+                if ($bps > 0 || ($cgst + $sgst + $igst + $cess) > 0) {
+                    $rk = number_format($bps / 100, 1);
+                    if (! isset($saleBuckets[$rk])) {
+                        $saleBuckets[$rk] = ['taxable' => 0, 'cgst' => 0, 'sgst' => 0, 'igst' => 0, 'cess' => 0];
+                    }
+                    $saleBuckets[$rk]['taxable'] += (int) ($sl->taxable_paise ?? 0);
+                    $saleBuckets[$rk]['cgst'] += $cgst;
+                    $saleBuckets[$rk]['sgst'] += $sgst;
+                    $saleBuckets[$rk]['igst'] += $igst;
+                    $saleBuckets[$rk]['cess'] += $cess;
                 }
             }
-        } elseif (((int) ($snap['cgst_paise'] ?? 0)) + ((int) ($snap['sgst_paise'] ?? 0)) > 0) {
-            $cgstPct = $snap['cgst_pct'] ?? '';
-            $sgstPct = $snap['sgst_pct'] ?? '';
-            $gstLines[] = 'CGST'.($cgstPct !== '' ? " ({$cgstPct}%)" : '').': '.$this->money((int) $snap['cgst_paise'])
-                .' | SGST'.($sgstPct !== '' ? " ({$sgstPct}%)" : '').': '.$this->money((int) $snap['sgst_paise']);
+            foreach ($saleBuckets as $rate => $b) {
+                $cessSuffix = $b['cess'] > 0 ? ' Cess '.$this->money($b['cess']) : '';
+                if ($b['igst'] > 0) {
+                    $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' IGST '.$this->money($b['igst']).$cessSuffix;
+                } elseif ($b['cgst'] > 0 || $b['sgst'] > 0) {
+                    $gstLines[] = "GST {$rate}%: Taxbl ".$this->money($b['taxable']).' CGST '.$this->money($b['cgst']).' SGST '.$this->money($b['sgst']).$cessSuffix;
+                } elseif ($b['cess'] > 0) {
+                    $gstLines[] = 'Cess: Taxbl '.$this->money($b['taxable']).$cessSuffix;
+                }
+            }
+            if ($gstLines === [] && $sale) {
+                $parts = [];
+                if ((int) ($sale->igst_paise ?? 0) > 0) {
+                    $parts[] = 'IGST: '.$this->money((int) $sale->igst_paise);
+                } elseif (((int) ($sale->cgst_paise ?? 0)) + ((int) ($sale->sgst_paise ?? 0)) > 0) {
+                    $parts[] = 'CGST: '.$this->money((int) $sale->cgst_paise).' | SGST: '.$this->money((int) $sale->sgst_paise);
+                }
+                if ((int) ($sale->cess_paise ?? 0) > 0) {
+                    $parts[] = 'Cess: '.$this->money((int) $sale->cess_paise);
+                }
+                if ($parts !== []) {
+                    $gstLines[] = implode(' | ', $parts);
+                }
+            }
+        } else {
+            $snapIgst = (int) ($snap['igst_paise'] ?? 0);
+            $snapCgst = (int) ($snap['cgst_paise'] ?? 0);
+            $snapSgst = (int) ($snap['sgst_paise'] ?? 0);
+            $snapCess = (int) ($snap['cess_paise'] ?? 0);
+            $parts = [];
+            if ($snapIgst > 0) {
+                $igstPct = $snap['igst_pct'] ?? '';
+                $parts[] = 'IGST'.($igstPct !== '' ? " ({$igstPct}%)" : '').': '.$this->money($snapIgst);
+            } elseif (($snapCgst + $snapSgst) > 0) {
+                $cgstPct = $snap['cgst_pct'] ?? '';
+                $sgstPct = $snap['sgst_pct'] ?? '';
+                $parts[] = 'CGST'.($cgstPct !== '' ? " ({$cgstPct}%)" : '').': '.$this->money($snapCgst)
+                    .' | SGST'.($sgstPct !== '' ? " ({$sgstPct}%)" : '').': '.$this->money($snapSgst);
+            }
+            if ($snapCess > 0) {
+                $parts[] = 'Cess: '.$this->money($snapCess);
+            }
+            if ($parts !== []) {
+                $gstLines[] = implode(' | ', $parts);
+            }
         }
 
         $qr = (string) ($order->pickup_qr ?: $order->number);

@@ -583,9 +583,17 @@ class ReceivePurchase
                     throw new RuntimeException('Received and damaged quantity cannot exceed dispatched quantity.');
                 }
 
-                $shortQty = isset($lineInput['short_qty'])
-                    ? max(0.0, (float) $lineInput['short_qty'])
-                    : max(0.0, $dispatchedQty - $cumulativeReceived - $cumulativeDamaged);
+                // CRIT-16 / TRF-02: Strictly bound short_qty <= max(0, dispatched_qty - received_qty - damaged_qty) so restock_source can never mint phantom stock
+                $maxShortQty = max(0.0, $dispatchedQty - $cumulativeReceived - $cumulativeDamaged);
+                if (array_key_exists('short_qty', $lineInput) && $lineInput['short_qty'] !== null) {
+                    $requestedShort = (float) $lineInput['short_qty'];
+                    if ($requestedShort < 0.0 || $requestedShort > ($maxShortQty + 0.0001)) {
+                        throw new RuntimeException('Short quantity cannot exceed remaining unreceived dispatched quantity.');
+                    }
+                    $shortQty = min($requestedShort, $maxShortQty);
+                } else {
+                    $shortQty = $maxShortQty;
+                }
                 $excessQty = 0.0;
                 $variance = $dispatchedQty - $cumulativeReceived;
 
@@ -2471,6 +2479,9 @@ class ReceivePurchase
                         $poUpdate['grn_accepted_at'] = now();
                         $poUpdate['payment_clearance_at'] = now();
                     }
+                }
+                if ($allLinesComplete && Schema::hasColumn('purchase_orders', 'delivery_qr_token')) {
+                    $poUpdate['delivery_qr_token'] = null;
                 }
                 DB::table('purchase_orders')->where('id', $po->id)->update($poUpdate);
 

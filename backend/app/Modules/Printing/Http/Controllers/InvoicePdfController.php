@@ -8,9 +8,11 @@ use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Documents\Services\DocumentPdfService;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Orders\Support\OrderNumberGenerator;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
+use App\Support\IndianStates;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -179,6 +181,10 @@ class InvoicePdfController extends Controller
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
 
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, $storeId, $tenantId)) {
+            return $denied;
+        }
+
         $store = Store::query()->withoutGlobalScopes()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -201,11 +207,50 @@ class InvoicePdfController extends Controller
             $cnLines = DB::table('sale_credit_note_lines as cnl')
                 ->leftJoin('sale_lines as sl', 'sl.id', '=', 'cnl.sale_line_id')
                 ->where('cnl.credit_note_id', $creditNote->id)
-                ->get(['cnl.qty', 'cnl.total_paise', 'sl.description_snapshot']);
+                ->get([
+                    'cnl.qty',
+                    'cnl.total_paise',
+                    'sl.description_snapshot',
+                    'sl.hsn_snapshot',
+                    'sl.qty as sold_qty',
+                    'sl.taxable_paise',
+                    'sl.cgst_paise',
+                    'sl.sgst_paise',
+                    'sl.igst_paise',
+                    'sl.cess_paise',
+                ]);
+
+            $cnTaxable = (int) ($creditNote->taxable_paise ?? 0);
+            $cnCgst = (int) ($creditNote->cgst_paise ?? 0);
+            $cnSgst = (int) ($creditNote->sgst_paise ?? 0);
+            $cnIgst = (int) ($creditNote->igst_paise ?? 0);
+            $cnCess = (int) ($creditNote->cess_paise ?? 0);
+            $cnTax = (int) ($creditNote->tax_paise ?? 0);
+
+            // Fall back to proportional derivation from parent sale_lines for historical rows predating tax columns.
+            if ($cnTaxable === 0 && $cnTax === 0 && $cnCgst === 0 && $cnSgst === 0 && $cnIgst === 0 && $cnCess === 0) {
+                foreach ($cnLines as $cl) {
+                    $soldQty = max(0.0001, (float) ($cl->sold_qty ?? 1));
+                    $ratio = min(1.0, (float) ($cl->qty ?? 0) / $soldQty);
+                    $cnTaxable += (int) round(((int) ($cl->taxable_paise ?? 0)) * $ratio);
+                    $cnCgst += (int) round(((int) ($cl->cgst_paise ?? 0)) * $ratio);
+                    $cnSgst += (int) round(((int) ($cl->sgst_paise ?? 0)) * $ratio);
+                    $cnIgst += (int) round(((int) ($cl->igst_paise ?? 0)) * $ratio);
+                    $cnCess += (int) round(((int) ($cl->cess_paise ?? 0)) * $ratio);
+                }
+                $cnTax = $cnCgst + $cnSgst + $cnIgst + $cnCess;
+            } elseif ($cnTax === 0) {
+                $cnTax = $cnCgst + $cnSgst + $cnIgst + $cnCess;
+            }
 
             $customer = ! empty($sale->customer_id)
                 ? DB::table('customers')->where('id', $sale->customer_id)->first()
                 : null;
+
+            $totalPaise = (int) ($creditNote->total_paise ?? 0);
+            if ($totalPaise === 0 && $cnLines->isNotEmpty()) {
+                $totalPaise = (int) $cnLines->sum('total_paise');
+            }
 
             $jobs = $this->receiptDispatch->forReturn((string) $store->id, [
                 'credit_note_id' => (string) $creditNote->id,
@@ -214,9 +259,17 @@ class InvoicePdfController extends Controller
                 'sale_number' => (string) $sale->number,
                 'counter_id' => $sale->counter_id ?? null,
                 'reason' => (string) ($creditNote->reason ?? 'Return'),
-                'total_paise' => (int) ($creditNote->total_paise ?? 0),
+                'subtotal_paise' => (int) ($creditNote->subtotal_paise ?? $cnTaxable),
+                'taxable_paise' => $cnTaxable,
+                'tax_paise' => $cnTax,
+                'cgst_paise' => $cnCgst,
+                'sgst_paise' => $cnSgst,
+                'igst_paise' => $cnIgst,
+                'cess_paise' => $cnCess,
+                'total_paise' => $totalPaise,
                 'lines' => $cnLines->map(fn ($l) => [
                     'name' => (string) ($l->description_snapshot ?? 'Returned Item'),
+                    'hsn' => (string) ($l->hsn_snapshot ?? ''),
                     'qty' => (float) ($l->qty ?? 1),
                     'total_paise' => (int) ($l->total_paise ?? 0),
                 ])->values()->all(),
@@ -254,20 +307,77 @@ class InvoicePdfController extends Controller
                 ? DB::table('order_return_lines')->where('order_return_id', $orderReturn->id)->get()
                 : collect();
 
+            $linkedCn = (! empty($orderReturn->credit_note_id) && Schema::hasTable('sale_credit_notes'))
+                ? DB::table('sale_credit_notes')->where('id', $orderReturn->credit_note_id)->first()
+                : null;
+
+            $mappedLines = $retLines->map(function ($l): array {
+                $qtyApproved = (float) ($l->qty_approved ?? 0);
+                $qtyRequested = (float) ($l->qty_requested ?? 0);
+                $qty = $qtyApproved > 0 ? $qtyApproved : ($qtyRequested > 0 ? $qtyRequested : (float) ($l->qty ?? 1));
+                $lineRefund = (int) ($l->line_refund_paise ?? 0);
+                if ($lineRefund <= 0) {
+                    $lineRefund = (int) ($l->refund_paise ?? $l->line_total_paise ?? 0);
+                }
+                if ($lineRefund <= 0 && (int) ($l->unit_price_paise ?? 0) > 0) {
+                    $lineRefund = (int) round($qty * (int) $l->unit_price_paise);
+                }
+
+                return [
+                    'name' => (string) ($l->name_snapshot ?? 'Returned Item'),
+                    'qty' => $qty,
+                    'total_paise' => $lineRefund,
+                ];
+            })->values()->all();
+
+            $retTaxable = (int) ($orderReturn->taxable_paise ?? ($linkedCn->taxable_paise ?? 0));
+            $retCgst = (int) ($orderReturn->cgst_paise ?? ($linkedCn->cgst_paise ?? 0));
+            $retSgst = (int) ($orderReturn->sgst_paise ?? ($linkedCn->sgst_paise ?? 0));
+            $retIgst = (int) ($orderReturn->igst_paise ?? ($linkedCn->igst_paise ?? 0));
+            $retCess = (int) ($orderReturn->cess_paise ?? ($linkedCn->cess_paise ?? 0));
+            $retTax = (int) ($orderReturn->tax_paise ?? ($linkedCn->tax_paise ?? ($retCgst + $retSgst + $retIgst + $retCess)));
+            if ($retTax === 0) {
+                $retTax = $retCgst + $retSgst + $retIgst + $retCess;
+            }
+
+            $totalPaise = (int) ($orderReturn->refund_amount_paise ?? 0);
+            if ($totalPaise <= 0) {
+                $totalPaise = (int) ($linkedCn->total_paise ?? 0);
+            }
+            if ($totalPaise <= 0) {
+                $totalPaise = array_sum(array_column($mappedLines, 'total_paise'));
+            }
+
+            $cnNumber = (string) (
+                ($linkedCn->number ?? '')
+                ?: ($orderReturn->rma_number ?? '')
+                ?: ($orderReturn->return_number ?? '')
+                ?: ('RMA-'.substr((string) $orderReturn->id, 0, 8))
+            );
+            $reason = (string) (
+                ($orderReturn->reason_code ?? '')
+                ?: ($orderReturn->reason ?? '')
+                ?: ($orderReturn->customer_notes ?? '')
+                ?: 'Online return'
+            );
+
             $jobs = $this->receiptDispatch->forReturn((string) $store->id, [
-                'credit_note_id' => (string) $orderReturn->id,
-                'credit_note_number' => (string) ($orderReturn->return_number ?? $orderReturn->credit_note_number ?? ('RMA-'.substr((string) $orderReturn->id, 0, 8))),
+                'credit_note_id' => (string) ($linkedCn->id ?? $orderReturn->id),
+                'credit_note_number' => $cnNumber,
                 'order_id' => (string) $orderReturn->order_id,
                 'order_number' => (string) ($order->number ?? ''),
-                'reason' => (string) ($orderReturn->reason ?? 'Online return'),
-                'total_paise' => (int) ($orderReturn->refund_amount_paise ?? $orderReturn->requested_refund_paise ?? 0),
-                'lines' => $retLines->map(fn ($l) => [
-                    'name' => (string) ($l->name_snapshot ?? 'Returned Item'),
-                    'qty' => (float) ($l->qty ?? 1),
-                    'total_paise' => (int) ($l->refund_paise ?? $l->line_total_paise ?? 0),
-                ])->values()->all(),
-                'customer_name' => (string) ($order->customer_name ?? ''),
-                'customer_phone' => (string) ($order->customer_phone ?? ''),
+                'reason' => $reason,
+                'subtotal_paise' => (int) ($orderReturn->subtotal_paise ?? $retTaxable),
+                'taxable_paise' => $retTaxable,
+                'tax_paise' => $retTax,
+                'cgst_paise' => $retCgst,
+                'sgst_paise' => $retSgst,
+                'igst_paise' => $retIgst,
+                'cess_paise' => $retCess,
+                'total_paise' => $totalPaise,
+                'lines' => $mappedLines,
+                'customer_name' => (string) ($orderReturn->requester_name ?? $order->customer_name ?? ''),
+                'customer_phone' => (string) ($orderReturn->requester_phone ?? $order->customer_phone ?? ''),
                 'staff_name' => $request->user()?->name ?? 'Staff',
                 'refund_mode' => strtoupper(str_replace('_', ' ', (string) ($orderReturn->refund_method ?? 'REFUND'))),
                 'trigger_source' => 'online_return_print',
@@ -327,22 +437,61 @@ class InvoicePdfController extends Controller
 
         $rawLines = DB::table('sale_lines')->where('sale_id', $sale->id)->get();
         $lines = [];
+        $lineCommercialDiscountPaise = 0;
+        $lineGrossSumPaise = 0;
         foreach ($rawLines as $l) {
+            $qty = (float) ($l->qty ?? 1);
+            $unitPrice = (int) ($l->unit_price_paise ?? 0);
+            $lineDisc = max(0, (int) ($l->discount_paise ?? 0));
+            $lineGross = (int) round($qty * $unitPrice);
+            $lineCommercialDiscountPaise += $lineDisc;
+            $lineGrossSumPaise += $lineGross;
+
             $lines[] = [
                 'name' => (string) ($l->description_snapshot ?? 'Item'),
                 'hsn' => (string) ($l->hsn_snapshot ?? '—'),
-                'qty' => (float) ($l->qty ?? 1),
-                'unit_price_paise' => (int) ($l->unit_price_paise ?? 0),
+                'qty' => $qty,
+                'unit_price_paise' => $unitPrice,
+                'gross_paise' => $lineGross,
+                'discount_paise' => $lineDisc,
                 'gst_bps' => (int) ($l->gst_bps ?? 0),
-                'total_paise' => (int) ($l->line_total_paise ?? ((int) ($l->unit_price_paise ?? 0) * (float) ($l->qty ?? 1))),
+                'cess_bps' => (int) ($l->cess_bps ?? 0),
+                'taxable_paise' => (int) ($l->taxable_paise ?? 0),
+                'cgst_paise' => (int) ($l->cgst_paise ?? 0),
+                'sgst_paise' => (int) ($l->sgst_paise ?? 0),
+                'igst_paise' => (int) ($l->igst_paise ?? 0),
+                'cess_paise' => (int) ($l->cess_paise ?? 0),
+                'total_paise' => (int) ($l->line_total_paise ?? $lineGross),
             ];
         }
 
         $customerAddress = trim(implode(', ', array_filter([
             $snap['address'] ?? null,
             $snap['city'] ?? null,
+            $snap['state'] ?? null,
             $snap['pincode'] ?? null,
         ])));
+
+        $buyerGstin = strtoupper(trim((string) ($customer->gstin ?? ($snap['gstin'] ?? ''))));
+        $buyerRawState = trim((string) ($snap['state_code'] ?? $snap['state'] ?? ($customer->state_code ?? $customer->state ?? '')));
+        $sellerRawState = (string) ($store->state_code ?: ($tenantCfg['stateCode'] ?? ''));
+        $sellerGstin = strtoupper(trim((string) ($store->gstin ?: ($tenantCfg['gstin'] ?? '') ?: ($printerCfg['headerGstin'] ?? ''))));
+
+        $buyerPos = IndianStates::normalizeCode($buyerRawState, $buyerGstin);
+        $placeOfSupply = $buyerPos !== ''
+            ? IndianStates::formatPlaceOfSupply($buyerPos)
+            : IndianStates::formatPlaceOfSupply($sellerRawState, $sellerGstin);
+
+        $shippingPaise = max(0, (int) ($sale->shipping_paise ?? 0));
+        $tipPaise = max(0, (int) ($sale->tip_paise ?? ($order->tip_paise ?? ($snap['tip_paise'] ?? 0))));
+        $loyaltyDiscountPaise = $order
+            ? max(0, (int) ($snap['loyalty_discount_paise'] ?? 0))
+            : max(0, (int) ($sale->discount_paise ?? 0) - $lineCommercialDiscountPaise);
+        $commercialDiscountPaise = $order
+            ? (array_key_exists('commercial_discount_paise', $snap)
+                ? max(0, (int) $snap['commercial_discount_paise'])
+                : max(0, (int) ($sale->discount_paise ?? 0) - $loyaltyDiscountPaise))
+            : $lineCommercialDiscountPaise;
 
         return [
             'business_name' => (string) ($tenantCfg['businessName'] ?? $printerCfg['headerStoreName'] ?? $store->name),
@@ -351,14 +500,15 @@ class InvoicePdfController extends Controller
             'address' => (string) ($printerCfg['headerAddress'] ?? $tenantCfg['registeredAddress'] ?? trim(implode(', ', array_filter([$store->address_line, $store->city, $store->pincode])))),
             'support_phone' => (string) ($printerCfg['headerPhone'] ?? $tenantCfg['supportPhone'] ?? $store->phone ?? ''),
             'support_email' => (string) ($tenantCfg['supportEmail'] ?? $store->email ?? ''),
-            'gstin' => (string) ($printerCfg['headerGstin'] ?? $store->gstin ?? $tenantCfg['gstin'] ?? ''),
-            'pan' => (string) ($store->pan_number ?? $tenantCfg['pan'] ?? ''),
-            'fssai' => (string) ($printerCfg['headerFssai'] ?? $store->fssai_number ?? $tenantCfg['fssai'] ?? ''),
-            'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
-            'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
-            'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
+            'gstin' => $sellerGstin,
+            'pan' => (string) ($store->pan_number ?: ($tenantCfg['pan'] ?? '')),
+            'fssai' => (string) ($store->fssai_number ?: ($tenantCfg['fssai'] ?? '') ?: ($printerCfg['headerFssai'] ?? '')),
+            'cin' => (string) ($store->cin_number ?: ($tenantCfg['cin'] ?? '')),
+            'drug_license' => (string) ($store->drug_license_number ?: ($tenantCfg['drugLicense'] ?? '') ?: ($printerCfg['headerDrugLic'] ?? '')),
+            'place_of_supply' => $placeOfSupply,
             'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
             'reverse_charge' => (bool) ($store->reverse_charge_default ?? false) || (bool) ($tenantCfg['reverseChargeDefault'] ?? false),
+            'is_tax_inclusive' => ($sale->gst_pricing_mode ?? 'inclusive') !== 'exclusive',
             'invoice_number' => (string) ($sale->number ?? $sale->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $sale->created_at ?? now()),
             'payment_mode' => $paymentMode,
@@ -366,12 +516,17 @@ class InvoicePdfController extends Controller
             'customer_name' => (string) ($customer->name ?? ($order->customer_name ?? 'Walk-in Customer')),
             'customer_phone' => (string) ($customer->phone_e164 ?? ($order->customer_phone ?? '')),
             'customer_email' => (string) ($customer->email ?? ($snap['email'] ?? '')),
-            'customer_gstin' => (string) ($customer->gstin ?? ($snap['gstin'] ?? '')),
+            'customer_gstin' => $buyerGstin,
             'customer_address' => $customerAddress,
             'lines' => $lines,
             'logo_data_uri' => $this->resolveStoreLogoDataUri($store),
+            'gross_before_discount_paise' => $lineGrossSumPaise,
             'subtotal_paise' => (int) ($sale->subtotal_paise ?? $sale->total_paise ?? 0),
             'discount_paise' => (int) ($sale->discount_paise ?? 0),
+            'commercial_discount_paise' => $commercialDiscountPaise,
+            'loyalty_discount_paise' => $loyaltyDiscountPaise,
+            'shipping_paise' => $shippingPaise,
+            'tip_paise' => $tipPaise,
             'cgst_paise' => (int) ($sale->cgst_paise ?? 0),
             'sgst_paise' => (int) ($sale->sgst_paise ?? 0),
             'igst_paise' => (int) ($sale->igst_paise ?? 0),
@@ -399,8 +554,15 @@ class InvoicePdfController extends Controller
 
         $rawLines = DB::table('order_lines')->where('order_id', $order->id)->get();
         $itemIds = $rawLines->pluck('store_item_id')->filter()->unique()->values()->all();
+        $itemCols = ['id', 'master_product_id', 'gst_bps'];
+        if (Schema::hasColumn('store_items', 'cess_bps')) {
+            $itemCols[] = 'cess_bps';
+        }
+        if (Schema::hasColumn('store_items', 'hsn_code')) {
+            $itemCols[] = 'hsn_code';
+        }
         $itemsById = $itemIds !== []
-            ? DB::table('store_items')->whereIn('id', $itemIds)->get(['id', 'master_product_id', 'gst_bps'])->keyBy('id')
+            ? DB::table('store_items')->whereIn('id', $itemIds)->get($itemCols)->keyBy('id')
             : collect();
         $masterIds = $itemsById->pluck('master_product_id')->filter()->unique()->values()->all();
         $taxClassIdsByMaster = $masterIds !== []
@@ -409,71 +571,142 @@ class InvoicePdfController extends Controller
         $taxClassIds = array_values(array_unique(array_filter($taxClassIdsByMaster)));
         $taxTableName = DB::getDriverName() === 'pgsql' ? 'catalog.tax_classes' : 'catalog_tax_classes';
         $taxById = ($taxClassIds !== [] && Schema::hasTable($taxTableName))
-            ? DB::table($taxTableName)->whereIn('id', $taxClassIds)->get(['id', 'hsn', 'gst_bps'])->keyBy('id')
+            ? DB::table($taxTableName)->whereIn('id', $taxClassIds)->get(['id', 'hsn', 'gst_bps', 'cess_bps'])->keyBy('id')
             : collect();
 
-        $defaultGstBps = max(0, (int) ($store->default_gst_bps ?? 0));
+        $dispatchStore = ! empty($order->allocated_store_id)
+            ? (Store::query()->withoutGlobalScopes()->find($order->allocated_store_id) ?? $store)
+            : $store;
 
-        $lines = [];
+        $taxInputs = [];
+        $lineNames = [];
         foreach ($rawLines as $l) {
             $item = $itemsById->get($l->store_item_id);
             $taxId = ($item && $item->master_product_id) ? ($taxClassIdsByMaster[$item->master_product_id] ?? null) : null;
             $taxRow = $taxId ? $taxById->get($taxId) : null;
-            $gstBps = (property_exists($l, 'gst_bps') && $l->gst_bps !== null)
-                ? (int) $l->gst_bps
-                : (int) ($taxRow->gst_bps ?? $item->gst_bps ?? $defaultGstBps);
-            $hsnSnapshot = property_exists($l, 'hsn_snapshot') ? trim((string) ($l->hsn_snapshot ?? '')) : '';
-            $hsn = $hsnSnapshot !== '' ? $hsnSnapshot : (string) ($taxRow->hsn ?? '—');
             $qty = (float) ($l->qty ?? 1);
             $unitPrice = (int) ($l->unit_price_paise ?? 0);
 
-            $lines[] = [
-                'name' => (string) ($l->name_snapshot ?? 'Item'),
-                'hsn' => $hsn,
+            $input = [
+                'item' => $item,
+                'tax_class' => $taxRow,
                 'qty' => $qty,
                 'unit_price_paise' => $unitPrice,
-                'gst_bps' => $gstBps,
-                'total_paise' => (int) round($qty * $unitPrice),
+            ];
+            if (property_exists($l, 'gst_bps') && $l->gst_bps !== null) {
+                $input['gst_bps'] = (int) $l->gst_bps;
+            }
+            if (property_exists($l, 'cess_bps') && $l->cess_bps !== null) {
+                $input['cess_bps'] = (int) $l->cess_bps;
+            }
+            if (property_exists($l, 'hsn_snapshot') && is_string($l->hsn_snapshot) && trim($l->hsn_snapshot) !== '') {
+                $input['hsn_snapshot'] = trim($l->hsn_snapshot);
+            }
+            $taxInputs[] = $input;
+            $lineNames[] = (string) ($l->name_snapshot ?? 'Item');
+        }
+
+        $deliveryFeePaise = max(0, (int) ($order->delivery_fee_paise ?? 0));
+        $packagingFeePaise = max(0, (int) ($snap['packaging_fee_paise'] ?? 0));
+        $tipPaise = max(0, (int) ($order->tip_paise ?? ($snap['tip_paise'] ?? 0)));
+        $loyaltyDiscountPaise = max(0, (int) ($snap['loyalty_discount_paise'] ?? 0));
+        $commercialDiscountPaise = array_key_exists('commercial_discount_paise', $snap)
+            ? max(0, (int) $snap['commercial_discount_paise'])
+            : max(0, (int) ($order->discount_paise ?? 0) - $loyaltyDiscountPaise);
+
+        $taxCalc = app(OrderTaxCalculator::class)->calculate(
+            store: $store,
+            lines: $taxInputs,
+            discountPaise: $commercialDiscountPaise,
+            deliveryFeePaise: $deliveryFeePaise,
+            packagingFeePaise: $packagingFeePaise,
+            dispatchStore: $dispatchStore,
+            addressSnapshot: $snap,
+        );
+
+        $lines = [];
+        foreach ($taxCalc['lines'] as $idx => $cl) {
+            $lines[] = [
+                'name' => $lineNames[$idx] ?? 'Item',
+                'hsn' => (string) ($cl['hsn'] ?? '—'),
+                'qty' => (float) ($taxInputs[$idx]['qty'] ?? 1),
+                'unit_price_paise' => (int) ($taxInputs[$idx]['unit_price_paise'] ?? 0),
+                'gross_paise' => $cl['gross_paise'],
+                'discount_paise' => $cl['discount_paise'],
+                'gst_bps' => $cl['gst_bps'],
+                'cess_bps' => $cl['cess_bps'],
+                'taxable_paise' => $cl['taxable_paise'],
+                'cgst_paise' => $cl['cgst_paise'],
+                'sgst_paise' => $cl['sgst_paise'],
+                'igst_paise' => $cl['igst_paise'],
+                'cess_paise' => $cl['cess_paise'],
+                'total_paise' => $cl['line_total_paise'],
             ];
         }
 
-        if ((int) ($order->delivery_fee_paise ?? 0) > 0) {
+        $taxableSubtotal = $taxCalc['taxable_subtotal_paise'];
+        if ($deliveryFeePaise > 0) {
             $lines[] = [
                 'name' => 'Delivery Charge',
                 'hsn' => '9968',
                 'qty' => 1,
-                'unit_price_paise' => (int) $order->delivery_fee_paise,
+                'unit_price_paise' => $deliveryFeePaise,
+                'gross_paise' => $deliveryFeePaise,
+                'discount_paise' => 0,
                 'gst_bps' => 0,
-                'total_paise' => (int) $order->delivery_fee_paise,
+                'cess_bps' => 0,
+                'taxable_paise' => $deliveryFeePaise,
+                'cgst_paise' => 0,
+                'sgst_paise' => 0,
+                'igst_paise' => 0,
+                'cess_paise' => 0,
+                'total_paise' => $deliveryFeePaise,
             ];
+            $taxableSubtotal += $deliveryFeePaise;
         }
-
-        $tipPaise = max(0, (int) ($order->tip_paise ?? ($snap['tip_paise'] ?? 0)));
-        if ($tipPaise > 0) {
+        if ($packagingFeePaise > 0) {
             $lines[] = [
-                'name' => 'Rider Tip (100% to Driver)',
-                'hsn' => '',
+                'name' => 'Packaging Charge',
+                'hsn' => '9985',
                 'qty' => 1,
-                'unit_price_paise' => $tipPaise,
+                'unit_price_paise' => $packagingFeePaise,
+                'gross_paise' => $packagingFeePaise,
+                'discount_paise' => 0,
                 'gst_bps' => 0,
-                'total_paise' => $tipPaise,
+                'cess_bps' => 0,
+                'taxable_paise' => $packagingFeePaise,
+                'cgst_paise' => 0,
+                'sgst_paise' => 0,
+                'igst_paise' => 0,
+                'cess_paise' => 0,
+                'total_paise' => $packagingFeePaise,
             ];
+            $taxableSubtotal += $packagingFeePaise;
         }
 
-        $cgstPaise = (int) ($snap['cgst_paise'] ?? 0);
-        $sgstPaise = (int) ($snap['sgst_paise'] ?? 0);
-        $igstPaise = (int) ($snap['igst_paise'] ?? 0);
-        $cessPaise = (int) ($snap['cess_paise'] ?? 0);
-        $isTaxInclusive = ($snap['is_tax_inclusive'] ?? true) !== false;
-        $rawSubtotal = (int) ($order->subtotal_paise ?? $order->total_paise ?? 0);
-        $totalTaxPaise = $igstPaise > 0 ? ($igstPaise + $cessPaise) : ($cgstPaise + $sgstPaise + $cessPaise);
-        $taxableSubtotal = $isTaxInclusive ? max(0, $rawSubtotal - $totalTaxPaise) : $rawSubtotal;
+        $cgstPaise = $taxCalc['cgst_paise'];
+        $sgstPaise = $taxCalc['sgst_paise'];
+        $igstPaise = $taxCalc['igst_paise'];
+        $cessPaise = $taxCalc['cess_paise'];
 
         $customerAddress = trim(implode(', ', array_filter([
             $snap['address'] ?? null,
             $snap['city'] ?? null,
+            $snap['state'] ?? null,
             $snap['pincode'] ?? null,
         ])));
+
+        $buyerGstin = strtoupper(trim((string) ($snap['gstin'] ?? '')));
+        $buyerRawState = trim((string) ($snap['state_code'] ?? $snap['state'] ?? ''));
+        $sellerRawState = (string) ($store->state_code ?: ($tenantCfg['stateCode'] ?? ''));
+        $sellerGstin = strtoupper(trim((string) ($store->gstin ?: ($tenantCfg['gstin'] ?? '') ?: ($printerCfg['headerGstin'] ?? ''))));
+        $buyerPos = IndianStates::normalizeCode($buyerRawState, $buyerGstin);
+        $placeOfSupply = $buyerPos !== ''
+            ? IndianStates::formatPlaceOfSupply($buyerPos)
+            : IndianStates::formatPlaceOfSupply($sellerRawState, $sellerGstin);
+
+        $computedRounding = (int) ($order->total_paise ?? 0)
+            - (max(0, ($taxableSubtotal + $cgstPaise + $sgstPaise + $igstPaise + $cessPaise) - $loyaltyDiscountPaise) + $tipPaise);
 
         return [
             'business_name' => (string) ($tenantCfg['businessName'] ?? $printerCfg['headerStoreName'] ?? $store->name),
@@ -482,14 +715,15 @@ class InvoicePdfController extends Controller
             'address' => (string) ($printerCfg['headerAddress'] ?? $tenantCfg['registeredAddress'] ?? trim(implode(', ', array_filter([$store->address_line, $store->city, $store->pincode])))),
             'support_phone' => (string) ($printerCfg['headerPhone'] ?? $tenantCfg['supportPhone'] ?? $store->phone ?? ''),
             'support_email' => (string) ($tenantCfg['supportEmail'] ?? $store->email ?? ''),
-            'gstin' => (string) ($printerCfg['headerGstin'] ?? $store->gstin ?? $tenantCfg['gstin'] ?? ''),
-            'pan' => (string) ($store->pan_number ?? $tenantCfg['pan'] ?? ''),
-            'fssai' => (string) ($printerCfg['headerFssai'] ?? $store->fssai_number ?? $tenantCfg['fssai'] ?? ''),
-            'cin' => (string) ($store->cin_number ?? $tenantCfg['cin'] ?? ''),
-            'drug_license' => (string) ($printerCfg['headerDrugLic'] ?? $store->drug_license_number ?? $tenantCfg['drugLicense'] ?? ''),
-            'place_of_supply' => (string) ($store->state_code ?? $tenantCfg['stateCode'] ?? ''),
+            'gstin' => $sellerGstin,
+            'pan' => (string) ($store->pan_number ?: ($tenantCfg['pan'] ?? '')),
+            'fssai' => (string) ($store->fssai_number ?: ($tenantCfg['fssai'] ?? '') ?: ($printerCfg['headerFssai'] ?? '')),
+            'cin' => (string) ($store->cin_number ?: ($tenantCfg['cin'] ?? '')),
+            'drug_license' => (string) ($store->drug_license_number ?: ($tenantCfg['drugLicense'] ?? '') ?: ($printerCfg['headerDrugLic'] ?? '')),
+            'place_of_supply' => $placeOfSupply,
             'is_composition_dealer' => (bool) ($store->is_composition_dealer ?? false) || (bool) ($tenantCfg['isCompositionDealer'] ?? false),
             'reverse_charge' => (bool) ($store->reverse_charge_default ?? false) || (bool) ($tenantCfg['reverseChargeDefault'] ?? false),
+            'is_tax_inclusive' => $taxCalc['is_tax_inclusive'],
             'invoice_number' => (string) ($order->number ?? $order->id),
             'invoice_date' => OrderNumberGenerator::formatStoreTimestamp($store, $order->created_at ?? now()),
             'payment_mode' => strtoupper(str_replace('_', ' ', (string) ($order->payment_method ?? 'COD'))).' ('.strtoupper((string) ($order->payment_status ?? 'UNPAID')).')',
@@ -497,17 +731,22 @@ class InvoicePdfController extends Controller
             'customer_name' => (string) ($order->customer_name ?? 'Online Customer'),
             'customer_phone' => (string) ($order->customer_phone ?? ''),
             'customer_email' => (string) ($snap['email'] ?? ''),
-            'customer_gstin' => (string) ($snap['gstin'] ?? ''),
+            'customer_gstin' => $buyerGstin,
             'customer_address' => $customerAddress,
             'lines' => $lines,
             'logo_data_uri' => $this->resolveStoreLogoDataUri($store),
+            'gross_before_discount_paise' => $taxCalc['gross_subtotal_paise'] + $deliveryFeePaise + $packagingFeePaise,
             'subtotal_paise' => $taxableSubtotal,
             'discount_paise' => (int) ($order->discount_paise ?? 0),
+            'commercial_discount_paise' => $commercialDiscountPaise,
+            'loyalty_discount_paise' => $loyaltyDiscountPaise,
+            'shipping_paise' => 0,
+            'tip_paise' => $tipPaise,
             'cgst_paise' => $cgstPaise,
             'sgst_paise' => $sgstPaise,
             'igst_paise' => $igstPaise,
             'cess_paise' => $cessPaise,
-            'rounding_paise' => (int) ($snap['rounding_paise'] ?? 0),
+            'rounding_paise' => (int) ($snap['rounding_paise'] ?? $computedRounding),
             'total_paise' => (int) ($order->total_paise ?? 0),
             'footer' => (string) ($printerCfg['footerThankYou'] ?? $settings['receipt_footer'] ?? 'Thank you for shopping with us!'),
         ];
@@ -515,37 +754,67 @@ class InvoicePdfController extends Controller
 
     /**
      * Load tenant/store logo from local disk as a base64 data URI so DomPDF renders it reliably
-     * with isRemoteEnabled=false (`FLOW-23`).
+     * with isRemoteEnabled=false (`FLOW-23`). Strictly confines file reads within `storage_path('app/public')`
+     * to prevent directory traversal (`B-HIGH-62`).
      */
     private function resolveStoreLogoDataUri(Store $store): ?string
     {
         $settings = is_array($store->settings) ? $store->settings : [];
-        $logoUrl = (string) ($settings['branding']['logo_light_url'] ?? $settings['logo_url'] ?? $store->logo_url ?? '');
+        $logoUrl = trim((string) ($settings['branding']['logo_light_url'] ?? $settings['logo_url'] ?? $store->logo_url ?? ''));
         if ($logoUrl === '') {
             return null;
         }
         if (str_starts_with($logoUrl, 'data:image/')) {
-            return $logoUrl;
+            // Allow only raster PNG/JPEG/WEBP data URIs (block SVG / XSS vectors) within 512 KB.
+            if (preg_match('/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+\/=]+$/', $logoUrl) === 1 && strlen($logoUrl) <= 700_000) {
+                return $logoUrl;
+            }
+
+            return null;
         }
+
         $path = parse_url($logoUrl, PHP_URL_PATH) ?: $logoUrl;
-        $candidates = [
-            public_path(ltrim($path, '/')),
-            storage_path('app/public/'.ltrim(str_replace('/storage/', '', $path), '/')),
-        ];
-        foreach ($candidates as $file) {
-            if (is_file($file) && filesize($file) > 0 && filesize($file) <= 512 * 1024) {
-                $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
-                $mime = match ($ext) {
-                    'png' => 'image/png',
-                    'jpg', 'jpeg' => 'image/jpeg',
-                    'webp' => 'image/webp',
-                    default => null,
-                };
-                if ($mime !== null) {
-                    $raw = @file_get_contents($file);
-                    if (is_string($raw) && $raw !== '') {
-                        return 'data:'.$mime.';base64,'.base64_encode($raw);
-                    }
+        $decodedPath = rawurldecode((string) $path);
+        if (str_contains($decodedPath, "\0") || str_contains($decodedPath, '..')) {
+            return null;
+        }
+
+        $allowedRoot = realpath(storage_path('app/public'));
+        if ($allowedRoot === false) {
+            return null;
+        }
+
+        // Normalize common public asset URL prefixes to a relative path inside storage/app/public.
+        $relative = ltrim($decodedPath, '/');
+        foreach (['api/v1/public/asset/storage/', 'storage/'] as $prefix) {
+            if (str_starts_with($relative, $prefix)) {
+                $relative = substr($relative, strlen($prefix));
+                break;
+            }
+        }
+        $relative = ltrim($relative, '/');
+        if ($relative === '' || str_contains($relative, '..')) {
+            return null;
+        }
+
+        $candidate = $allowedRoot.DIRECTORY_SEPARATOR.$relative;
+        $realFile = realpath($candidate);
+        if ($realFile === false || ! str_starts_with($realFile, $allowedRoot.DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+
+        if (is_file($realFile) && filesize($realFile) > 0 && filesize($realFile) <= 512 * 1024) {
+            $ext = strtolower(pathinfo($realFile, PATHINFO_EXTENSION));
+            $mime = match ($ext) {
+                'png' => 'image/png',
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                default => null,
+            };
+            if ($mime !== null) {
+                $raw = @file_get_contents($realFile);
+                if (is_string($raw) && $raw !== '') {
+                    return 'data:'.$mime.';base64,'.base64_encode($raw);
                 }
             }
         }

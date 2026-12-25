@@ -425,7 +425,10 @@ class Batch5PosQuoteDeltaSyncAndCanonicalTest extends TestCase
                     'updated_at' => now(),
                 ]);
                 $masterItemId = $this->createItemWithPriceAndStock('Q-MASTER-1', 'Catalog Spice Pack', 30000, 20, 5, 0, 0);
-                DB::table('store_items')->where('id', $masterItemId)->update(['master_product_id' => $masterId]);
+                DB::table('store_items')->where('id', $masterItemId)->update([
+                    'master_product_id' => $masterId,
+                    'gst_bps' => null, // Inherit master catalog tax class (HIGH-10: non-null 0 means explicit 0% exempt)
+                ]);
             }
         }
 

@@ -1640,22 +1640,56 @@ function StoreDisplayContent() {
     });
   };
 
-  // Reject Order Modal submit
+  // Reject Order Modal submit — CRIT-13: route through /cancel so prepaid refunds, gift cards, loyalty & coupons reverse atomically
   const handleConfirmReject = async () => {
     if (!rejectModalOrder) return;
     setRejectSubmitting(true);
     try {
-      const ok = await transitionOrder(
-        rejectModalOrder,
-        "rejected",
-        rejectReason.trim() ? { reason: rejectReason.trim() } : undefined,
-        `${rejectModalOrder.number} rejected`,
-      );
-      if (ok) {
-        setRejectModalOrder(null);
-      } else {
+      const res = await fetch(`/api/v1/orders/${encodeURIComponent(rejectModalOrder.id)}/cancel`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": readCsrf(),
+        },
+        body: JSON.stringify({
+          target_status: "rejected",
+          refund: true,
+          reason: rejectReason.trim() || "Rejected by store",
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        notify.error(body?.error?.message || "Could not reject order.");
         void loadBoardData();
+        return;
       }
+      const rejectedId = rejectModalOrder.id;
+      const rejectedNumber = rejectModalOrder.number;
+      const refundInfo = body?.data?.refund;
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === rejectedId
+            ? {
+                ...o,
+                status: "rejected",
+                updated_at: new Date().toISOString(),
+              }
+            : o,
+        ),
+      );
+      setRejectModalOrder(null);
+      notify.ok(
+        refundInfo?.refunded
+          ? `${rejectedNumber} rejected & refunded`
+          : `${rejectedNumber} rejected`,
+      );
+      notifySyncChannel();
+      void loadBoardData();
+    } catch {
+      notify.error("Network error while rejecting order.");
+      void loadBoardData();
     } finally {
       setRejectSubmitting(false);
     }
@@ -2170,14 +2204,15 @@ function StoreDisplayContent() {
     });
   }, [orders, kioskPickupEnabled, posOrdersEnabled, isWarehouseHub]);
 
-  // Step 2: 12-hour window filter (eliminates stale 30-day zombies by default!)
+  // Step 2: 12-hour window filter — CRIT-13: keep ALL active & scheduled open orders visible regardless of age;
+  // only apply the 12-hour cutoff to the completed/dispatched column so overnight & future-scheduled orders are never hidden.
   const timeScopedOrders = useMemo(() => {
     return channelScopedOrders.filter((order) => {
       const col = resolveOrderColumn(order);
-      const refTs =
-        col === "dispatched"
-          ? order.delivered_at || order.dispatched_at || order.updated_at || order.created_at
-          : order.created_at;
+      if (col !== "dispatched") {
+        return true;
+      }
+      const refTs = order.delivered_at || order.dispatched_at || order.updated_at || order.created_at;
       return isWithinHours(refTs, TWELVE_HOURS_MS);
     });
   }, [channelScopedOrders]);

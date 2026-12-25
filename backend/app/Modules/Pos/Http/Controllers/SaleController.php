@@ -1708,13 +1708,17 @@ class SaleController
             }
 
             $submittedGstin = $data['gstin'] ?? ($data['customer_gstin'] ?? null);
+            $normalizedGstin = ! empty($submittedGstin) ? strtoupper(trim((string) $submittedGstin)) : null;
+            if ($normalizedGstin !== null && ! preg_match('/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/', $normalizedGstin)) {
+                return ApiResponse::error('validation.failed', 'Please enter a valid 15-character GSTIN.', 422);
+            }
             $requestedLoyaltyPoints = (int) ($data['loyalty_points'] ?? ($data['redeem_points'] ?? 0));
             $requestedTipPaise = (int) ($data['tip_paise'] ?? 0);
             $addressData = [
                 'name' => $customerName,
                 'phone' => $customerPhone,
                 'email' => $data['customer_email'] ?? ($authCustomer?->email ?? null),
-                'gstin' => ! empty($submittedGstin) ? strtoupper(trim((string) $submittedGstin)) : ($authCustomer?->gstin ?? null),
+                'gstin' => $normalizedGstin ?? ($authCustomer?->gstin ?? null),
                 'address' => $resolvedAddress !== '' ? $resolvedAddress : null,
                 'landmark' => $data['landmark'] ?? ($inlineAddrObj['landmark'] ?? ($savedAddr?->landmark ?? null)),
                 'city' => $data['city'] ?? ($inlineAddrObj['city'] ?? ($savedAddr?->city ?? null)),
@@ -2043,7 +2047,11 @@ class SaleController
             '127.0.0.1',
             'retail.sirixo.com',
         ]);
-        $customDomain = DB::table('tenants')->where('id', $store->tenant_id)->value('custom_domain');
+        $customDomainQuery = DB::table('tenants')->where('id', $store->tenant_id);
+        if (Schema::hasColumn('tenants', 'custom_domain_verified_at')) {
+            $customDomainQuery->whereNotNull('custom_domain_verified_at');
+        }
+        $customDomain = $customDomainQuery->value('custom_domain');
         if (is_string($customDomain) && trim($customDomain) !== '') {
             $allowedHosts[] = strtolower(trim($customDomain));
         }
@@ -2174,15 +2182,34 @@ class SaleController
             ->orderByDesc('created_at')
             ->limit(30);
 
+        $hasOrderFulfillments = Schema::hasTable('order_fulfillments');
         if ($isWarehouseOnly) {
-            $onlineQuery->whereIn('allocated_store_id', $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds)
-                ->where(function ($q): void {
-                    $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
-                });
+            $whStoreIds = $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds;
+            $onlineQuery->where(function ($q) use ($whStoreIds, $hasOrderFulfillments): void {
+                $q->whereIn('allocated_store_id', $whStoreIds);
+                if ($hasOrderFulfillments) {
+                    $q->orWhereExists(function ($leg) use ($whStoreIds): void {
+                        $leg->selectRaw('1')
+                            ->from('order_fulfillments')
+                            ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                            ->whereIn('order_fulfillments.store_id', $whStoreIds);
+                    });
+                }
+            })->where(function ($q): void {
+                $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+            });
         } elseif ($targetStoreIds !== []) {
-            $onlineQuery->where(function ($q) use ($targetStoreIds): void {
+            $onlineQuery->where(function ($q) use ($targetStoreIds, $hasOrderFulfillments): void {
                 $q->whereIn('allocated_store_id', $targetStoreIds)
                     ->orWhereIn('store_id', $targetStoreIds);
+                if ($hasOrderFulfillments) {
+                    $q->orWhereExists(function ($leg) use ($targetStoreIds): void {
+                        $leg->selectRaw('1')
+                            ->from('order_fulfillments')
+                            ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                            ->whereIn('order_fulfillments.store_id', $targetStoreIds);
+                    });
+                }
             });
         }
         $online = $onlineQuery->get(['id', 'number', 'status', 'payment_status', 'fulfillment', 'total_paise', 'created_at'])
@@ -2290,10 +2317,22 @@ class SaleController
             && ! $isWarehouseOnly
             && (bool) ($activeStoreModel?->settings['store_display']['show_pos_orders'] ?? false);
 
+        $hasOrderFulfillments = Schema::hasTable('order_fulfillments');
+
         if ($isStoreDisplay) {
             if ($storeFilter !== '' && $isWarehouseStore) {
                 $rows = DB::table('orders')
-                    ->where('allocated_store_id', $storeFilter)
+                    ->where(function ($q) use ($storeFilter, $hasOrderFulfillments): void {
+                        $q->where('allocated_store_id', $storeFilter);
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($storeFilter): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->where('order_fulfillments.store_id', $storeFilter);
+                            });
+                        }
+                    })
                     ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
                         $q->where('tenant_id', $tenantId);
                         if ($hasFulfillingTenant) {
@@ -2304,12 +2343,28 @@ class SaleController
                         $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
                     });
             } elseif ($storeFilter !== '') {
+                // CRIT-13: Include store-to-store reassigned orders (allocated_store_id = $storeFilter)
+                // AND split-order Leg 2 allocations (order_fulfillments.store_id = $storeFilter) on Store Display!
                 $rows = DB::table('orders')
-                    ->where('tenant_id', $tenantId)
-                    ->where('store_id', $storeFilter)
-                    ->where(function ($q) use ($storeFilter): void {
-                        $q->whereNull('allocated_store_id')
-                            ->orWhere('allocated_store_id', $storeFilter);
+                    ->where(function ($q) use ($tenantId, $hasFulfillingTenant): void {
+                        $q->where('tenant_id', $tenantId);
+                        if ($hasFulfillingTenant) {
+                            $q->orWhere('fulfilling_tenant_id', $tenantId);
+                        }
+                    })
+                    ->where(function ($q) use ($storeFilter, $hasOrderFulfillments): void {
+                        $q->where('allocated_store_id', $storeFilter)
+                            ->orWhere(function ($sub) use ($storeFilter): void {
+                                $sub->whereNull('allocated_store_id')->where('store_id', $storeFilter);
+                            });
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($storeFilter): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->where('order_fulfillments.store_id', $storeFilter);
+                            });
+                        }
                     });
                 if (! $showKioskPickup) {
                     $rows->where(function ($q): void {
@@ -2325,16 +2380,33 @@ class SaleController
                         }
                     });
                 if ($isWarehouseOnly) {
-                    $rows->whereIn('allocated_store_id', $assignedStoreIds)
-                        ->where(function ($q): void {
-                            $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
-                        });
+                    $rows->where(function ($q) use ($assignedStoreIds, $hasOrderFulfillments): void {
+                        $q->whereIn('allocated_store_id', $assignedStoreIds);
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($assignedStoreIds): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->whereIn('order_fulfillments.store_id', $assignedStoreIds);
+                            });
+                        }
+                    })->where(function ($q): void {
+                        $q->whereNull('channel')->orWhere('channel', '!=', 'kiosk');
+                    });
                 } else {
-                    $rows->where(function ($q) use ($assignedStoreIds): void {
+                    $rows->where(function ($q) use ($assignedStoreIds, $hasOrderFulfillments): void {
                         $q->whereIn('allocated_store_id', $assignedStoreIds)
                             ->orWhere(function ($sub) use ($assignedStoreIds): void {
                                 $sub->whereNull('allocated_store_id')->whereIn('store_id', $assignedStoreIds);
                             });
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($assignedStoreIds): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->whereIn('order_fulfillments.store_id', $assignedStoreIds);
+                            });
+                        }
                     });
                     if (! $showKioskPickup) {
                         $rows->where(function ($q): void {
@@ -2359,7 +2431,10 @@ class SaleController
 
             if (! $request->boolean('include_older')) {
                 $cutoff = now()->subHours(12);
-                $rows->where(function ($q) use ($cutoff): void {
+                $hasDeliverySlotDate = Schema::hasColumn('orders', 'delivery_slot_date');
+                $todayIso = now()->toDateString();
+                $rows->where(function ($q) use ($cutoff, $hasDeliverySlotDate, $todayIso): void {
+                    // CRIT-13: Always show ALL open/active and scheduled orders regardless of 12h created_at age!
                     $q->whereIn('status', [
                         'placed',
                         'accepted',
@@ -2378,6 +2453,13 @@ class SaleController
                                     });
                             });
                     });
+                    if ($hasDeliverySlotDate) {
+                        $q->orWhere(function ($sched) use ($todayIso): void {
+                            $sched->whereNotNull('delivery_slot_date')
+                                ->where('delivery_slot_date', '>=', $todayIso)
+                                ->whereNotIn('status', ['cancelled', 'rejected', 'voided', 'awaiting_payment']);
+                        });
+                    }
                 });
             }
         } else {
@@ -2389,9 +2471,19 @@ class SaleController
             });
             if ($storeFilter !== '') {
                 if ($isWarehouseStore || $isWarehouseOnly) {
-                    $rows->where('allocated_store_id', $storeFilter);
+                    $rows->where(function ($q) use ($storeFilter, $hasOrderFulfillments): void {
+                        $q->where('allocated_store_id', $storeFilter);
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($storeFilter): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->where('order_fulfillments.store_id', $storeFilter);
+                            });
+                        }
+                    });
                 } else {
-                    $rows->where(function ($q) use ($storeFilter, $context): void {
+                    $rows->where(function ($q) use ($storeFilter, $context, $hasOrderFulfillments): void {
                         $q->where('allocated_store_id', $storeFilter);
                         if ($context === 'pos') {
                             $q->orWhere(function ($sub) use ($storeFilter): void {
@@ -2400,15 +2492,41 @@ class SaleController
                         } else {
                             $q->orWhere('store_id', $storeFilter);
                         }
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($storeFilter): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->where('order_fulfillments.store_id', $storeFilter);
+                            });
+                        }
                     });
                 }
             } elseif ($assignedStoreIds !== null) {
                 if ($isWarehouseOnly) {
-                    $rows->whereIn('allocated_store_id', $assignedStoreIds);
+                    $rows->where(function ($q) use ($assignedStoreIds, $hasOrderFulfillments): void {
+                        $q->whereIn('allocated_store_id', $assignedStoreIds);
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($assignedStoreIds): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->whereIn('order_fulfillments.store_id', $assignedStoreIds);
+                            });
+                        }
+                    });
                 } else {
-                    $rows->where(function ($q) use ($assignedStoreIds): void {
+                    $rows->where(function ($q) use ($assignedStoreIds, $hasOrderFulfillments): void {
                         $q->whereIn('allocated_store_id', $assignedStoreIds)
                             ->orWhereIn('store_id', $assignedStoreIds);
+                        if ($hasOrderFulfillments) {
+                            $q->orWhereExists(function ($leg) use ($assignedStoreIds): void {
+                                $leg->selectRaw('1')
+                                    ->from('order_fulfillments')
+                                    ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                                    ->whereIn('order_fulfillments.store_id', $assignedStoreIds);
+                            });
+                        }
                     });
                 }
             }
@@ -2513,6 +2631,9 @@ class SaleController
         if (Schema::hasColumn('order_lines', 'substitution_decision')) {
             $orderLineCols[] = 'order_lines.substitution_decision';
         }
+        if (Schema::hasColumn('order_lines', 'order_fulfillment_id')) {
+            $orderLineCols[] = 'order_lines.order_fulfillment_id';
+        }
 
         $orderLines = $orderIds === []
             ? collect()
@@ -2520,6 +2641,23 @@ class SaleController
                 ->leftJoin('store_items', 'store_items.id', '=', 'order_lines.store_item_id')
                 ->whereIn('order_lines.order_id', $orderIds)
                 ->get($orderLineCols);
+
+        $subItemIds = $orderLines->pluck('substitute_item_id')->filter()->unique()->values()->all();
+        $subNamesById = $subItemIds === []
+            ? []
+            : DB::table('store_items')
+                ->whereIn('id', $subItemIds)
+                ->get(['id', 'name_override', 'sku'])
+                ->mapWithKeys(static fn ($si): array => [(string) $si->id => (string) ($si->name_override ?: $si->sku)])
+                ->all();
+
+        $fulfillmentsByOrder = ($orderIds !== [] && $hasOrderFulfillments)
+            ? DB::table('order_fulfillments')
+                ->whereIn('order_id', $orderIds)
+                ->orderBy('leg_index')
+                ->get()
+                ->groupBy('order_id')
+            : collect();
 
         $deptResolver = $this->buildStoreDepartmentLookup($rows, $orderLines, 'order_id', 'online');
 
@@ -2583,6 +2721,10 @@ class SaleController
             $stores,
             $storeRoles,
             $orderLines,
+            $subNamesById,
+            $fulfillmentsByOrder,
+            $isStoreDisplay,
+            $storeFilter,
             $deptResolver,
             $binByStoreItem,
             $locCodeById,
@@ -2590,8 +2732,21 @@ class SaleController
             $slotLabelById,
             $showKioskPickup
         ) {
+            $orderFulfillmentRows = collect($fulfillmentsByOrder->get($order->id, []));
+            $activeFulfillment = ($isStoreDisplay && $storeFilter !== '' && $orderFulfillmentRows->isNotEmpty())
+                ? $orderFulfillmentRows->first(static fn ($f): bool => (string) $f->store_id === $storeFilter)
+                : null;
+
             $lines = $orderLines->where('order_id', $order->id)->values();
-            $effectiveStoreId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id;
+            if ($activeFulfillment !== null && $lines->contains(static fn ($l): bool => property_exists($l, 'order_fulfillment_id') && ! empty($l->order_fulfillment_id))) {
+                $legLines = $lines->filter(static fn ($l): bool => (string) ($l->order_fulfillment_id ?? '') === (string) $activeFulfillment->id)->values();
+                if ($legLines->isNotEmpty()) {
+                    $lines = $legLines;
+                }
+            }
+            $effectiveStoreId = $activeFulfillment !== null
+                ? (string) $activeFulfillment->store_id
+                : (! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : (string) $order->store_id);
             $storeDeptMap = $deptResolver[$effectiveStoreId] ?? [];
 
             $address = $order->address_snapshot ? (is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot) : [];
@@ -2602,7 +2757,7 @@ class SaleController
             $rawToken = isset($order->token_number) && $order->token_number !== null ? (int) $order->token_number : null;
             $tokenDisplay = OrderNumberGenerator::formatToken($rawToken, $order->number);
 
-            $mappedLines = $lines->map(function ($l) use ($storeDeptMap, $effectiveStoreId, $binByStoreItem, $locCodeById, $defaultPickBinByStore) {
+            $mappedLines = $lines->map(function ($l) use ($storeDeptMap, $effectiveStoreId, $binByStoreItem, $locCodeById, $defaultPickBinByStore, $subNamesById) {
                 $dept = ! empty($l->store_item_id) ? ($storeDeptMap[(string) $l->store_item_id] ?? null) : null;
                 $itemDetails = is_string($l->details ?? null)
                     ? (json_decode((string) $l->details, true) ?: [])
@@ -2612,6 +2767,7 @@ class SaleController
                     ? strtolower(trim((string) $l->pick_result))
                     : 'pending';
                 $pickedQty = in_array($rawPick, ['picked', 'substituted'], true) ? (float) $l->qty : 0.0;
+                $subItemId = property_exists($l, 'substitute_item_id') && ! empty($l->substitute_item_id) ? (string) $l->substitute_item_id : null;
                 $subDecision = property_exists($l, 'substitution_decision') ? $l->substitution_decision : null;
                 $substitutionStatus = $subDecision !== null
                     ? (string) $subDecision
@@ -2627,6 +2783,7 @@ class SaleController
                 return [
                     'id' => (string) $l->id,
                     'store_item_id' => $l->store_item_id ?? null,
+                    'order_fulfillment_id' => property_exists($l, 'order_fulfillment_id') ? ($l->order_fulfillment_id ?: null) : null,
                     'sku' => $l->sku ?? null,
                     'name' => $l->name_snapshot,
                     'qty' => (float) $l->qty,
@@ -2639,6 +2796,8 @@ class SaleController
                     'department_code' => $dept['code'] ?? null,
                     'pick_result' => $rawPick,
                     'picked_qty' => $pickedQty,
+                    'substitute_item_id' => $subItemId,
+                    'substitute_name' => $subItemId !== null ? ($subNamesById[$subItemId] ?? null) : null,
                     'substitution_status' => $substitutionStatus,
                     'bin_code' => $binCode,
                 ];
@@ -2673,6 +2832,22 @@ class SaleController
                 'allocated_store_id' => $allocatedStoreId,
                 'allocated_store_name' => $allocatedStoreId !== null ? (($__st = $stores->get($allocatedStoreId)) ? (is_object($__st) ? ($__st->name ?? null) : (string) $__st) : null) : null,
                 'allocated_store_role' => $allocatedStoreId !== null ? ($storeRoles->get($allocatedStoreId) ?? 'store') : ($storeRoles->get((string) $order->store_id) ?? 'store'),
+                'is_split_order' => (bool) ($order->is_split_order ?? ($orderFulfillmentRows->count() > 1)),
+                'fulfillment_count' => (int) ($order->fulfillment_count ?? max(1, $orderFulfillmentRows->count())),
+                'active_fulfillment' => $activeFulfillment ? [
+                    'id' => (string) $activeFulfillment->id,
+                    'store_id' => (string) $activeFulfillment->store_id,
+                    'fulfillment_number' => (string) $activeFulfillment->fulfillment_number,
+                    'leg_index' => (int) $activeFulfillment->leg_index,
+                    'status' => (string) $activeFulfillment->status,
+                ] : null,
+                'fulfillments' => $orderFulfillmentRows->map(static fn ($f): array => [
+                    'id' => (string) $f->id,
+                    'store_id' => (string) $f->store_id,
+                    'fulfillment_number' => (string) $f->fulfillment_number,
+                    'leg_index' => (int) $f->leg_index,
+                    'status' => (string) $f->status,
+                ])->values()->all(),
                 'routing_decision_log' => $routingDecisionLog,
                 'selling_store_name' => $sellingStoreName,
                 'show_kiosk_pickup' => $showKioskPickup,
@@ -3083,14 +3258,34 @@ class SaleController
             })
             ->whereIn('status', ['accepted', 'packing']);
 
+        $hasOrderFulfillments = Schema::hasTable('order_fulfillments');
         if ($isWarehouseOnly) {
-            $ordersQuery->whereIn('allocated_store_id', $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds);
+            $whIds = $targetStoreIds !== [] ? $targetStoreIds : $assignedStoreIds;
+            $ordersQuery->where(function ($q) use ($whIds, $hasOrderFulfillments): void {
+                $q->whereIn('allocated_store_id', $whIds);
+                if ($hasOrderFulfillments) {
+                    $q->orWhereExists(function ($leg) use ($whIds): void {
+                        $leg->selectRaw('1')
+                            ->from('order_fulfillments')
+                            ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                            ->whereIn('order_fulfillments.store_id', $whIds);
+                    });
+                }
+            });
         } elseif ($targetStoreIds !== [] && ($assignedStoreIds !== null || $request->query('all_branches') !== '1')) {
-            $ordersQuery->where(function ($q) use ($targetStoreIds): void {
+            $ordersQuery->where(function ($q) use ($targetStoreIds, $hasOrderFulfillments): void {
                 $q->whereIn('allocated_store_id', $targetStoreIds)
                     ->orWhere(function ($sub) use ($targetStoreIds): void {
                         $sub->whereNull('allocated_store_id')->whereIn('store_id', $targetStoreIds);
                     });
+                if ($hasOrderFulfillments) {
+                    $q->orWhereExists(function ($leg) use ($targetStoreIds): void {
+                        $leg->selectRaw('1')
+                            ->from('order_fulfillments')
+                            ->whereColumn('order_fulfillments.order_id', 'orders.id')
+                            ->whereIn('order_fulfillments.store_id', $targetStoreIds);
+                    });
+                }
             });
         }
         $orders = $ordersQuery
@@ -3164,10 +3359,17 @@ class SaleController
             ->where('id', $sale)
             ->where('tenant_id', $tenantId)
             ->whereNull('order_id')
-            ->first(['id', 'store_id']);
+            ->first(['id', 'store_id', 'status']);
         if ($existingSale) {
             if ($denied = $resolver->assertStoreAllowed($request, (string) $existingSale->store_id, $tenantId)) {
                 return $denied;
+            }
+            if (in_array((string) ($existingSale->status ?? ''), ['voided', 'void', 'cancelled'], true)) {
+                return ApiResponse::error(
+                    'conflict.invalid_status',
+                    'Cannot update packing status for a voided or cancelled sale.',
+                    409,
+                );
             }
         }
         $updated = $existingSale
@@ -3187,6 +3389,13 @@ class SaleController
                     return $denied;
                 }
                 $previousStatus = (string) $orderRow->status;
+                if (in_array($previousStatus, ['awaiting_payment', 'cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true)) {
+                    return ApiResponse::error(
+                        'conflict.invalid_status',
+                        'Cannot update packing status for an unpaid, terminal, or cancelled order.',
+                        409,
+                    );
+                }
                 $effectiveTenantId = (string) $orderRow->tenant_id;
                 $actorId = $request->user()?->id ? (string) $request->user()->id : null;
                 $nextOrderStatus = $previousStatus;
@@ -3281,6 +3490,7 @@ class SaleController
             };
             $message = match ($e->getMessage()) {
                 'conflict.insufficient_stock' => 'Not enough stock is available for this order.',
+                'conflict.unpaid_order' => 'Order cannot be accepted or fulfilled until online payment is captured.',
                 'resource.not_found' => 'Order not found.',
                 'auth.invalid_code' => 'That delivery code is not valid.',
                 'auth.locked' => 'Too many attempts. The delivery code is locked.',
@@ -3573,6 +3783,23 @@ class SaleController
                     ->all();
             }
 
+            $linkedSale = ! empty($row->sale_id)
+                ? DB::table('sales')->where('id', $row->sale_id)->first([
+                    'cgst_paise',
+                    'sgst_paise',
+                    'igst_paise',
+                    'cess_paise',
+                    'round_off_paise',
+                ])
+                : null;
+            $resolvedCgstPaise = $linkedSale ? (int) ($linkedSale->cgst_paise ?? 0) : (int) ($address['cgst_paise'] ?? ($row->cgst_paise ?? 0));
+            $resolvedSgstPaise = $linkedSale ? (int) ($linkedSale->sgst_paise ?? 0) : (int) ($address['sgst_paise'] ?? ($row->sgst_paise ?? 0));
+            $resolvedIgstPaise = $linkedSale ? (int) ($linkedSale->igst_paise ?? 0) : (int) ($address['igst_paise'] ?? ($row->igst_paise ?? 0));
+            $resolvedCessPaise = $linkedSale ? (int) ($linkedSale->cess_paise ?? 0) : (int) ($address['cess_paise'] ?? ($row->cess_paise ?? 0));
+            $resolvedRoundOffPaise = $linkedSale ? (int) ($linkedSale->round_off_paise ?? 0) : (int) ($row->round_off_paise ?? 0);
+            $resolvedPackagingFeePaise = (int) ($address['packaging_fee_paise'] ?? 0);
+            $resolvedStoreAddress = $store ? trim(($store->address_line ?? '').', '.($store->city ?? ''), ', ') : null;
+
             return ApiResponse::ok([
                 'id' => $row->id,
                 'number' => $row->number,
@@ -3593,11 +3820,13 @@ class SaleController
                 'subtotal_paise' => (int) ($row->subtotal_paise ?? $row->total_paise),
                 'discount_paise' => (int) ($row->discount_paise ?? 0),
                 'delivery_fee_paise' => (int) ($row->delivery_fee_paise ?? 0),
+                'packaging_fee_paise' => $resolvedPackagingFeePaise,
                 'tip_paise' => (int) ($row->tip_paise ?? 0),
-                'cgst_paise' => (int) ($row->cgst_paise ?? 0),
-                'sgst_paise' => (int) ($row->sgst_paise ?? 0),
-                'igst_paise' => (int) ($row->igst_paise ?? 0),
-                'round_off_paise' => (int) ($row->round_off_paise ?? 0),
+                'cgst_paise' => $resolvedCgstPaise,
+                'sgst_paise' => $resolvedSgstPaise,
+                'igst_paise' => $resolvedIgstPaise,
+                'cess_paise' => $resolvedCessPaise,
+                'round_off_paise' => $resolvedRoundOffPaise,
                 'total_paise' => (int) $row->total_paise,
                 'sale_id' => $row->sale_id,
                 'pickup_qr' => $row->pickup_qr ?? null,
@@ -3608,6 +3837,8 @@ class SaleController
                 'delivery_staff_phone' => $driverMeta['delivery_staff_phone'],
                 'delivery_vehicle_type' => $driverMeta['delivery_vehicle_type'],
                 'delivery_vehicle_number' => $driverMeta['delivery_vehicle_number'],
+                'delivery_staff_vehicle_type' => $driverMeta['delivery_vehicle_type'],
+                'delivery_staff_vehicle_number' => $driverMeta['delivery_vehicle_number'],
                 'driver_lat' => $driverMeta['driver_lat'],
                 'driver_lng' => $driverMeta['driver_lng'],
                 'has_delivery_otp' => ! empty($deliveryRow?->otp_hash),
@@ -3645,9 +3876,17 @@ class SaleController
                 'fulfillment_count' => (int) ($row->fulfillment_count ?? max(1, count($orderFulfillments))),
                 'fulfillments' => $orderFulfillments,
                 'store_name' => $store?->name ?? 'Default Store',
-                'store_address' => $store ? trim(($store->address_line ?? '').', '.($store->city ?? ''), ', ') : null,
+                'store_address' => $resolvedStoreAddress,
                 'store_phone' => $storePhone,
                 'store_gstin' => $store?->gstin ?? null,
+                'store' => $store ? [
+                    'id' => (string) $store->id,
+                    'name' => $store->name ?? 'Default Store',
+                    'address' => $resolvedStoreAddress,
+                    'city' => $store->city ?? null,
+                    'phone' => $storePhone,
+                    'gstin' => $store->gstin ?? null,
+                ] : null,
                 'items_count' => (float) $orderLines->sum('qty'),
                 'lines' => $mappedOrderLines,
                 'departments' => $this->distinctDepartmentsFromLines($mappedOrderLines),
@@ -4102,7 +4341,9 @@ class SaleController
     public function customerOrders(Request $request): JsonResponse
     {
         $customerAuth = app(StorefrontCustomerAuthService::class);
-        $resolved = $customerAuth->resolve($request);
+        $slug = trim((string) ($request->query('store_slug') ?: $request->query('slug') ?: ''));
+        $storeContext = $slug !== '' ? Store::resolvePublic($slug) : null;
+        $resolved = $customerAuth->resolve($request, $storeContext);
         if (! $resolved) {
             return ApiResponse::error('auth.unauthenticated', 'Please sign in to view your orders.', 401);
         }
@@ -4460,6 +4701,13 @@ class SaleController
         if ($denied = $this->assertOrderAccessible($request, $order, (string) $tenantId)) {
             return $denied;
         }
+        if ((string) ($order->fulfillment ?? '') !== 'delivery') {
+            return ApiResponse::error(
+                'conflict.not_delivery_order',
+                'A delivery partner can only be assigned to doorstep delivery orders.',
+                422
+            );
+        }
         if (in_array((string) $order->status, ['awaiting_payment', 'placed', 'cancelled', 'rejected', 'delivered', 'picked_up'], true)) {
             return ApiResponse::error(
                 'order.not_confirmed',
@@ -4629,6 +4877,8 @@ class SaleController
         }
 
         // SEC-20 + R2-H09: Enforce delivery OTP unconditionally on 'delivered' when delivery OTP is enabled (no deterministic fallback!)
+        $otpEnabled = true;
+        $providedOtp = trim((string) ($data['otp'] ?? ''));
         if ($data['status'] === 'delivered') {
             $storeForOtp = Store::query()->withoutGlobalScopes()->find($order->store_id);
             $storeSettings = is_array($storeForOtp?->settings) ? $storeForOtp->settings : [];
@@ -4639,7 +4889,6 @@ class SaleController
                 || ($deliveryRow && ! empty($deliveryRow->otp_hash));
 
             if ($otpEnabled) {
-                $providedOtp = trim((string) ($data['otp'] ?? ''));
                 if ($providedOtp === '') {
                     return ApiResponse::error(
                         'validation.otp_required',
@@ -4675,118 +4924,181 @@ class SaleController
             }
         }
 
-        // DB-12 + R2-H08: Wrap order row lock, terminal/unpaid/non-delivery guard, deliveries upsert, InvoiceOrder::create(), and status events in atomic DB::transaction()
-        $txOutcome = DB::transaction(function () use ($orderId, $tenantId, $data, $request): array {
-            $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
-            if (! $lockedOrder) {
-                return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
-            }
-            if ((string) ($lockedOrder->fulfillment ?? '') !== 'delivery') {
-                return ['error' => 'conflict.not_delivery_order', 'message' => 'Delivery status updates are only permitted for delivery orders.', 'http' => 422];
-            }
-            if (in_array((string) $lockedOrder->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($lockedOrder->delivery_status ?? '') === 'delivered') {
-                return ['error' => 'conflict.terminal_order', 'message' => 'Cannot update delivery status on a terminal or already delivered order.', 'http' => 422];
-            }
-            if ((string) $lockedOrder->status === 'awaiting_payment') {
-                return ['error' => 'conflict.unpaid_order', 'message' => 'Cannot dispatch or update delivery status for an order awaiting payment.', 'http' => 422];
-            }
+        $effectiveTenantId = (string) $order->tenant_id;
+        $actorId = $request->user()?->id ? (string) $request->user()->id : null;
+        $notes = isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null;
 
-            $updates = [
-                'delivery_status' => $data['status'],
-                'updated_at' => now(),
-            ];
-
-            if ($data['status'] === 'assigned') {
-                if (in_array((string) $lockedOrder->status, ['accepted', 'packing', 'ready'], true)) {
-                    $updates['status'] = 'partner_assigned';
+        // CRIT-12: Route delivery status transitions through canonical PlaceOrder::transition() FSM so EDGES,
+        // InvoiceOrder (for BOTH COD and prepaid), stock conversion/deduction, order_fulfillments sync, and loyalty ALWAYS fire!
+        if ($data['status'] === 'failed') {
+            $txOutcome = DB::transaction(function () use ($orderId, $effectiveTenantId, $actorId, $notes): array {
+                $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
+                if (! $lockedOrder) {
+                    return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
                 }
-            } elseif ($data['status'] === 'arrived') {
-                $updates['status'] = 'arrived';
-                $updates['delivery_status'] = 'arrived';
-            } elseif ($data['status'] === 'out_for_delivery') {
-                $updates['status'] = 'out_for_delivery';
-                $updates['packing_status'] = 'collected';
-            } elseif ($data['status'] === 'delivered') {
-                $updates['status'] = 'delivered';
-                $updates['packing_status'] = 'collected';
-                if (Schema::hasColumn('orders', 'delivered_at') && empty($lockedOrder->delivered_at)) {
-                    $updates['delivered_at'] = now();
+                if ((string) ($lockedOrder->fulfillment ?? '') !== 'delivery') {
+                    return ['error' => 'conflict.not_delivery_order', 'message' => 'Delivery status updates are only permitted for delivery orders.', 'http' => 422];
                 }
-                if ((string) ($lockedOrder->payment_method ?? '') === 'cod') {
-                    $updates['payment_status'] = 'captured';
+                if (in_array((string) $lockedOrder->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($lockedOrder->delivery_status ?? '') === 'delivered') {
+                    return ['error' => 'conflict.terminal_order', 'message' => 'Cannot update delivery status on a terminal or already delivered order.', 'http' => 422];
                 }
-            }
+                if (! in_array((string) $lockedOrder->status, ['partner_assigned', 'ready', 'out_for_delivery', 'arrived'], true)) {
+                    return ['error' => 'conflict.transition', 'message' => 'Order must be ready or dispatched before marking delivery as failed.', 'http' => 422];
+                }
 
-            DB::table('orders')->where('id', $orderId)->update($updates);
-
-            $generatedOtp = null;
-            if (Schema::hasTable('deliveries')) {
-                $deliveryUpdate = [
-                    'status' => $data['status'],
+                DB::table('orders')->where('id', $orderId)->update([
+                    'delivery_status' => 'failed',
                     'updated_at' => now(),
-                ];
-                if ($data['status'] === 'out_for_delivery') {
-                    $generatedOtp = (string) random_int(100000, 999999);
-                    $encryptedOtp = Crypt::encryptString($generatedOtp);
-                    $deliveryUpdate['otp_hash'] = hash_hmac('sha256', $generatedOtp, (string) config('app.key'));
-                    $deliveryUpdate['otp_attempts'] = 0;
-                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
-                        $deliveryUpdate['otp_encrypted'] = $encryptedOtp;
+                ]);
+
+                if (Schema::hasTable('deliveries')) {
+                    $deliveryUpdate = [
+                        'status' => 'failed',
+                        'updated_at' => now(),
+                    ];
+                    if ($notes !== null && Schema::hasColumn('deliveries', 'proof_note')) {
+                        $deliveryUpdate['proof_note'] = mb_substr($notes, 0, 250);
                     }
-                    Cache::put("delivery_otp:{$orderId}", $encryptedOtp, now()->addDays(14));
+                    $existingDelivery = DB::table('deliveries')->where('order_id', $orderId)->lockForUpdate()->first();
+                    if ($existingDelivery) {
+                        DB::table('deliveries')->where('order_id', $orderId)->update($deliveryUpdate);
+                    } else {
+                        DB::table('deliveries')->insert(array_merge([
+                            'id' => (string) Str::uuid7(),
+                            'tenant_id' => $effectiveTenantId,
+                            'order_id' => $orderId,
+                            'otp_hash' => '',
+                            'otp_attempts' => 0,
+                            'created_at' => now(),
+                        ], $deliveryUpdate));
+                    }
                 }
-                if ($data['status'] === 'failed' && ! empty($data['notes']) && Schema::hasColumn('deliveries', 'proof_note')) {
-                    $deliveryUpdate['proof_note'] = mb_substr((string) $data['notes'], 0, 250);
-                }
-                $existingDelivery = DB::table('deliveries')->where('order_id', $orderId)->lockForUpdate()->first();
-                if ($existingDelivery) {
-                    DB::table('deliveries')->where('order_id', $orderId)->update($deliveryUpdate);
-                } else {
-                    DB::table('deliveries')->insert(array_merge([
-                        'id' => (string) Str::uuid7(),
-                        'tenant_id' => $tenantId,
-                        'order_id' => $orderId,
-                        'otp_hash' => '',
-                        'otp_attempts' => 0,
-                        'created_at' => now(),
-                    ], $deliveryUpdate));
-                }
+
+                DB::table('order_status_events')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'order_id' => $orderId,
+                    'from_status' => $lockedOrder->status,
+                    'to_status' => 'delivery_failed',
+                    'actor_id' => $actorId,
+                    'note' => $notes ?? 'Delivery attempt failed',
+                    'created_at' => now(),
+                ]);
+
+                return [
+                    'ok' => true,
+                    'fresh_order' => DB::table('orders')->where('id', $orderId)->first(),
+                ];
+            });
+
+            if (isset($txOutcome['error'])) {
+                return ApiResponse::error($txOutcome['error'], $txOutcome['message'], $txOutcome['http']);
             }
+            $freshOrder = $txOutcome['fresh_order'];
 
-            $freshOrder = DB::table('orders')->where('id', $orderId)->first();
-
-            // DB-12: Do NOT swallow InvoiceOrder::create() exceptions on delivery completion
-            if ($data['status'] === 'delivered' && $freshOrder && empty($freshOrder->sale_id) && in_array((string) ($freshOrder->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
-                app(TenantContext::class)->actingAsTenant((string) $tenantId, function () use ($freshOrder): void {
-                    app(InvoiceOrder::class)->create($freshOrder);
-                });
-                $freshOrder = DB::table('orders')->where('id', $orderId)->first();
-            }
-
-            DB::table('order_status_events')->insert([
-                'id' => (string) Str::uuid7(),
-                'order_id' => $orderId,
-                'from_status' => $lockedOrder->status,
-                'to_status' => $data['status'] === 'failed' ? 'delivery_failed' : ($updates['status'] ?? $lockedOrder->status),
-                'actor_id' => $request->user()?->id,
-                'note' => $data['notes'] ?? "Delivery status updated to {$data['status']}",
-                'created_at' => now(),
+            AuditLog::write($effectiveTenantId, $actorId, 'order.delivery_status_updated', $orderId, [
+                'delivery_status' => 'failed',
+                'notes' => $notes,
             ]);
 
-            return [
-                'ok' => true,
-                'updates' => $updates,
-                'fresh_order' => $freshOrder,
-                'generated_otp' => $generatedOtp,
-            ];
-        });
+            try {
+                $branch = Store::query()->withoutGlobalScopes()->find($order->store_id);
+                if ($branch) {
+                    DispatchIntegrationNotificationsJob::dispatchFor((string) $branch->id, 'delivery_changed', [
+                        'number' => (string) $order->number,
+                        'status' => 'failed',
+                    ]);
+                }
+                app(StoreOrderNotifier::class)->onStatusChanged(
+                    $effectiveTenantId,
+                    $freshOrder ?? $order,
+                    'delivery_failed',
+                    null
+                );
+            } catch (\Throwable) {
+            }
 
-        if (isset($txOutcome['error'])) {
-            return ApiResponse::error($txOutcome['error'], $txOutcome['message'], $txOutcome['http']);
+            return ApiResponse::ok([
+                'updated' => true,
+                'status' => $freshOrder->status ?? $order->status,
+                'delivery_status' => 'failed',
+                'payment_status' => $freshOrder->payment_status ?? $order->payment_status,
+                'sale_id' => $freshOrder->sale_id ?? null,
+            ]);
         }
-        $updates = $txOutcome['updates'];
-        $freshOrder = $txOutcome['fresh_order'];
-        $generatedOtp = $txOutcome['generated_otp'] ?? null;
+
+        $targetOrderStatus = match ($data['status']) {
+            'assigned' => 'partner_assigned',
+            'out_for_delivery' => 'out_for_delivery',
+            'arrived' => 'arrived',
+            'delivered' => 'delivered',
+        };
+
+        $alreadyInTarget = $targetOrderStatus === 'partner_assigned' && (string) $order->status === 'partner_assigned';
+        if (! $alreadyInTarget) {
+            try {
+                app(TenantContext::class)->actingAsTenant($effectiveTenantId, function () use (
+                    $effectiveTenantId,
+                    $orderId,
+                    $targetOrderStatus,
+                    $actorId,
+                    $providedOtp,
+                    $notes,
+                    $otpEnabled,
+                    $data,
+                ): void {
+                    $this->orders->transition(
+                        $effectiveTenantId,
+                        $orderId,
+                        $targetOrderStatus,
+                        $actorId,
+                        $data['status'] === 'delivered' ? $providedOtp : null,
+                        $notes ?? "Delivery status updated to {$data['status']}",
+                        $data['status'] === 'delivered' ? $otpEnabled : true,
+                    );
+                });
+            } catch (RuntimeException $e) {
+                $code = $e->getMessage();
+                $http = match ($code) {
+                    'resource.not_found' => 404,
+                    'auth.invalid_code' => 422,
+                    'auth.locked' => 423,
+                    default => 422,
+                };
+                $msg = match ($code) {
+                    'conflict.unpaid_order' => 'Cannot dispatch or update delivery status for an order awaiting payment.',
+                    'conflict.transition' => "Invalid order status transition to '{$targetOrderStatus}' from '{$order->status}'.",
+                    'conflict.insufficient_stock' => 'Not enough stock is available for this order.',
+                    'auth.invalid_code' => 'Invalid delivery verification OTP.',
+                    'auth.locked' => 'Too many invalid delivery OTP attempts. Contact store support.',
+                    default => 'Delivery status transition is not allowed.',
+                };
+
+                return ApiResponse::error($code, $msg, $http);
+            }
+        }
+
+        $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+
+        // Defense-in-depth: ensure any delivered order with captured payment (COD OR prepaid) is invoiced + stock converted.
+        if (
+            $data['status'] === 'delivered'
+            && $freshOrder
+            && empty($freshOrder->sale_id)
+            && in_array((string) ($freshOrder->payment_status ?? ''), ['captured', 'paid'], true)
+            && DB::table('invoice_series')->where('store_id', $freshOrder->store_id)->exists()
+        ) {
+            app(TenantContext::class)->actingAsTenant($effectiveTenantId, function () use ($freshOrder): void {
+                app(InvoiceOrder::class)->create($freshOrder);
+            });
+            $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+        }
+
+        AuditLog::write($effectiveTenantId, $actorId, 'order.delivery_status_updated', $orderId, [
+            'status' => $freshOrder->status ?? $targetOrderStatus,
+            'delivery_status' => $data['status'],
+            'sale_id' => $freshOrder->sale_id ?? null,
+            'notes' => $notes,
+        ]);
 
         try {
             $branch = Store::query()->withoutGlobalScopes()->find($order->store_id);
@@ -4796,23 +5108,14 @@ class SaleController
                     'status' => (string) $data['status'],
                 ]);
             }
-            if (in_array($data['status'], ['out_for_delivery', 'arrived', 'delivered', 'failed'], true)) {
-                $mappedStatus = $data['status'] === 'failed' ? 'delivery_failed' : (string) $data['status'];
-                app(StoreOrderNotifier::class)->onStatusChanged(
-                    (string) $tenantId,
-                    $freshOrder ?? $order,
-                    $mappedStatus,
-                    $data['status'] === 'out_for_delivery' ? $generatedOtp : null
-                );
-            }
         } catch (\Throwable) {
         }
 
         return ApiResponse::ok([
             'updated' => true,
-            'status' => $freshOrder->status ?? ($updates['status'] ?? $order->status),
-            'delivery_status' => $data['status'],
-            'payment_status' => $freshOrder->payment_status ?? ($updates['payment_status'] ?? $order->payment_status),
+            'status' => $freshOrder->status ?? $targetOrderStatus,
+            'delivery_status' => $freshOrder->delivery_status ?? $data['status'],
+            'payment_status' => $freshOrder->payment_status ?? $order->payment_status,
             'sale_id' => $freshOrder->sale_id ?? null,
         ]);
     }
@@ -5001,9 +5304,15 @@ class SaleController
                 }
             })
             ->where(function ($q) use ($orderIdOrNumber, $allowByNumber): void {
-                $q->where('id', $orderIdOrNumber);
-                if ($allowByNumber) {
-                    $q->orWhere('number', $orderIdOrNumber);
+                if (Str::isUuid($orderIdOrNumber)) {
+                    $q->where('id', $orderIdOrNumber);
+                    if ($allowByNumber) {
+                        $q->orWhere('number', $orderIdOrNumber);
+                    }
+                } elseif ($allowByNumber) {
+                    $q->where('number', $orderIdOrNumber);
+                } else {
+                    $q->whereRaw('1 = 0');
                 }
             })
             ->first();
@@ -5020,8 +5329,14 @@ class SaleController
         $allocatedId = ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : '';
         $storeId = ! empty($order->store_id) ? (string) $order->store_id : '';
 
+        $hasFulfillmentLeg = Schema::hasTable('order_fulfillments')
+            && DB::table('order_fulfillments')
+                ->where('order_id', $order->id)
+                ->whereIn('store_id', $assigned)
+                ->exists();
+
         if ($resolver->isWarehouseOnlyScoped($request, $tenantId)) {
-            if ($allocatedId !== '' && in_array($allocatedId, $assigned, true)) {
+            if (($allocatedId !== '' && in_array($allocatedId, $assigned, true)) || $hasFulfillmentLeg) {
                 return null;
             }
 
@@ -5034,7 +5349,8 @@ class SaleController
         }
 
         if (($allocatedId !== '' && in_array($allocatedId, $assigned, true))
-            || ($storeId !== '' && in_array($storeId, $assigned, true))) {
+            || ($storeId !== '' && in_array($storeId, $assigned, true))
+            || $hasFulfillmentLeg) {
             return null;
         }
 

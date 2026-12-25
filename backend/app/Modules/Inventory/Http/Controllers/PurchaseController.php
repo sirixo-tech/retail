@@ -65,7 +65,7 @@ class PurchaseController
             ->keyBy('supplier_id');
 
         $enriched = $rows->map(function ($s) use ($poStats, $productCounts) {
-            unset($s->portal_password_hash);
+            unset($s->portal_password_hash, $s->portal_token);
             $stats = $poStats->get($s->id);
             $s->purchases_count = (int) ($stats?->purchases_count ?? 0);
             $s->total_amount_paise = (int) ($stats?->total_amount_paise ?? 0);
@@ -1120,18 +1120,34 @@ class PurchaseController
             'submitted' => ['approved', 'sent'],
             'approved' => ['sent'],
             'sent' => ['closed'],
-            'partially_received' => ['closed'],
+            'partially_received' => ['sent', 'closed'],
         ];
         if (! in_array($targetStatus, $allowedForward[$currentStatus] ?? [], true)) {
             return ApiResponse::error('conflict.invalid_transition', "Invalid status transition from '{$currentStatus}' to '{$targetStatus}'.", 409);
         }
 
-        DB::table('purchase_orders')->where('id', $purchase)->update([
-            'status' => $targetStatus,
-            'updated_at' => now(),
-        ]);
+        $updatedPo = DB::transaction(function () use ($purchase, $tenantId, $targetStatus, $allowedForward) {
+            $locked = DB::table('purchase_orders')
+                ->where('id', $purchase)
+                ->where('tenant_id', $tenantId)
+                ->lockForUpdate()
+                ->first();
+            if (! $locked || ! in_array($targetStatus, $allowedForward[(string) $locked->status] ?? [], true)) {
+                return null;
+            }
+            DB::table('purchase_orders')->where('id', $purchase)->update([
+                'status' => $targetStatus,
+                'updated_at' => now(),
+            ]);
 
-        return ApiResponse::ok(DB::table('purchase_orders')->where('id', $purchase)->first());
+            return DB::table('purchase_orders')->where('id', $purchase)->first();
+        });
+
+        if (! $updatedPo) {
+            return ApiResponse::error('conflict.invalid_transition', "Invalid status transition to '{$targetStatus}'.", 409);
+        }
+
+        return ApiResponse::ok($updatedPo);
     }
 
     public function postGoodsReceipt(Request $request, string $purchase): JsonResponse
@@ -2544,14 +2560,33 @@ class PurchaseController
 
     /**
      * GET /api/v1/purchases/grn-by-qr/{token}
-     * Retailer scans Supplier Delivery QR -> opens GRN pop-up with line verification & print.
+     * Strictly read-only lookup for Supplier Delivery QR -> opens GRN pop-up with line verification & remaining qty.
      */
     public function grnByQr(Request $request, string $token): JsonResponse
     {
+        return $this->buildGrnByQrResponse($request, $token, false);
+    }
+
+    /**
+     * POST /api/v1/purchases/grn-by-qr/{token}/confirm
+     * Records explicit delivery QR scan acknowledgement inside a row-locked transaction.
+     */
+    public function confirmGrnByQr(Request $request, string $token): JsonResponse
+    {
+        return $this->buildGrnByQrResponse($request, $token, true);
+    }
+
+    private function buildGrnByQrResponse(Request $request, string $token, bool $recordScan): JsonResponse
+    {
         $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->user()?->tenant_id);
+        $cleanToken = trim($token);
+        if ($cleanToken === '') {
+            return ApiResponse::error('resource.not_found', 'Invalid or expired delivery QR code.', 404);
+        }
+
         $po = DB::table('purchase_orders')
             ->where('tenant_id', $tenantId)
-            ->where('delivery_qr_token', trim($token))
+            ->where('delivery_qr_token', $cleanToken)
             ->first();
 
         if (! $po) {
@@ -2560,14 +2595,54 @@ class PurchaseController
         if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) ($po->store_id ?? ''), $tenantId)) {
             return $denied;
         }
+        if (in_array((string) ($po->status ?? ''), ['fully_received', 'received', 'closed', 'cancelled'], true)) {
+            return ApiResponse::error(
+                'conflict.po_already_received',
+                "This purchase order is already '{$po->status}' and its delivery QR is no longer valid.",
+                409
+            );
+        }
 
-        DB::table('purchase_orders')->where('id', $po->id)->update([
-            'delivery_qr_scanned_at' => now(),
-            'delivery_qr_scanned_by' => $request->user()?->id,
-        ]);
+        if ($recordScan) {
+            $po = DB::transaction(function () use ($po, $tenantId, $request) {
+                $locked = DB::table('purchase_orders')
+                    ->where('id', $po->id)
+                    ->where('tenant_id', $tenantId)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $locked || in_array((string) ($locked->status ?? ''), ['fully_received', 'received', 'closed', 'cancelled'], true)) {
+                    return null;
+                }
+                DB::table('purchase_orders')->where('id', $locked->id)->update([
+                    'delivery_qr_scanned_at' => now(),
+                    'delivery_qr_scanned_by' => $request->user()?->id,
+                    'updated_at' => now(),
+                ]);
+
+                return DB::table('purchase_orders')->where('id', $locked->id)->first();
+            });
+            if (! $po) {
+                return ApiResponse::error('conflict.po_already_received', 'This purchase order is no longer open for GRN receipt.', 409);
+            }
+        }
 
         $supplier = DB::table('suppliers')->where('id', $po->supplier_id)->first();
+        if ($supplier) {
+            unset($supplier->portal_password_hash, $supplier->portal_token);
+        }
         $store = DB::table('stores')->where('id', $po->store_id)->first();
+
+        $receivedByItem = Schema::hasTable('goods_receipt_lines') && Schema::hasTable('goods_receipts')
+            ? DB::table('goods_receipt_lines as grl')
+                ->join('goods_receipts as gr', 'gr.id', '=', 'grl.goods_receipt_id')
+                ->where('gr.purchase_order_id', $po->id)
+                ->groupBy('grl.store_item_id')
+                ->selectRaw('grl.store_item_id, COALESCE(SUM(grl.qty), 0) as qty_sum')
+                ->pluck('qty_sum', 'store_item_id')
+                ->map(static fn ($v): float => (float) $v)
+                ->all()
+            : [];
+
         $lines = DB::table('purchase_order_lines as l')
             ->leftJoin('store_items as si', 'si.id', '=', 'l.store_item_id')
             ->where('l.purchase_order_id', $po->id)
@@ -2579,7 +2654,16 @@ class PurchaseController
                 'l.qty',
                 'l.cost_paise',
                 'l.subtotal_paise',
-            ]);
+            ])
+            ->map(static function (object $line) use ($receivedByItem): object {
+                $ordered = (float) ($line->qty ?? 0);
+                $received = (float) ($receivedByItem[(string) ($line->store_item_id ?? '')] ?? 0.0);
+                $line->received_qty = $received;
+                $line->remaining_qty = max(0.0, round($ordered - $received, 4));
+
+                return $line;
+            })
+            ->values();
 
         return ApiResponse::ok([
             'purchase_order' => $po,

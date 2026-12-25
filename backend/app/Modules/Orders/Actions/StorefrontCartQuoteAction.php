@@ -14,6 +14,7 @@ use App\Modules\Organizations\Services\OrganizationCentralSupplyService;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
+use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\TenantSettings;
@@ -61,7 +62,7 @@ class StorefrontCartQuoteAction
                 }
             }
             if ($buyerState === null) {
-                $reqState = trim((string) (request()->input('state_code') ?? request()->input('state') ?? ''));
+                $reqState = trim((string) (request()->input('state_code') ?? request()->input('state') ?? request()->input('buyer_state') ?? ''));
                 if ($reqState !== '') {
                     $buyerState = $reqState;
                 }
@@ -268,12 +269,6 @@ class StorefrontCartQuoteAction
 
             $price = $activePricesByItem[(string) $item->id] ?? null;
             if (! $price) {
-                $price = DB::table('store_item_prices')
-                    ->where('store_item_id', (string) $item->id)
-                    ->orderByDesc('starts_at')
-                    ->first();
-            }
-            if (! $price) {
                 $unavailableLines[] = [
                     'store_item_id' => (string) $item->id,
                     'name' => $name,
@@ -292,6 +287,7 @@ class StorefrontCartQuoteAction
             if ($trackStock) {
                 $bal = $this->availableStockAcrossLocations($store, $item, $fulfillmentSource, $eligibleLocations);
                 $availableQty = max(0.0, $bal);
+                $totalRequestedForItem = (float) ($qtyByItemId[(string) $item->id] ?? $qty);
                 if ($availableQty <= 0) {
                     $unavailableLines[] = [
                         'store_item_id' => (string) $item->id,
@@ -305,7 +301,7 @@ class StorefrontCartQuoteAction
 
                     continue;
                 }
-                if ($qty > $availableQty) {
+                if ($totalRequestedForItem > $availableQty) {
                     $unavailableLines[] = [
                         'store_item_id' => (string) $item->id,
                         'name' => $name,
@@ -346,16 +342,22 @@ class StorefrontCartQuoteAction
             ];
         }
 
-        // FLOW-27: Delivery fee honoring delivery_zones pincode fee first (matching PlaceOrder!) then shipping settings
-        $standardFeePaise = (int) round(((float) ($shipping['standardDeliveryFee'] ?? 0)) * 100);
-        $freeDeliveryAbovePaise = (int) round(((float) ($shipping['freeDeliveryAbove'] ?? 0)) * 100);
+        // FLOW-27: Delivery fee honoring delivery_zones pincode fee first (matching PlaceOrder!) then shipping/checkout settings
+        $checkoutSettings = is_array($onlineSettings['checkout'] ?? null) ? $onlineSettings['checkout'] : [];
+        $standardFeePaise = (int) round(((float) ($shipping['standardDeliveryFee'] ?? ($checkoutSettings['deliveryFee'] ?? 0))) * 100);
+        $freeDeliveryAbovePaise = (int) round(((float) ($shipping['freeDeliveryAbove'] ?? ($checkoutSettings['freeDeliveryAbove'] ?? 0))) * 100);
         $deliveryFeePaise = 0;
         $freeDeliveryGapPaise = 0;
         $cleanPin = trim((string) ($pincode ?? ''));
+        $zoneStoreIds = array_values(array_unique(array_filter([
+            $preRoute['winner'] ? (string) $preRoute['winner']->id : null,
+            (string) $store->id,
+        ])));
         $matchedZone = ($cleanPin !== '' && Schema::hasTable('delivery_zones'))
             ? DB::table('delivery_zones')
-                ->where('store_id', $store->id)
+                ->whereIn('store_id', $zoneStoreIds)
                 ->where('pincode', $cleanPin)
+                ->orderByRaw('CASE WHEN store_id = ? THEN 0 ELSE 1 END', [$zoneStoreIds[0]])
                 ->first()
             : null;
 
@@ -374,7 +376,7 @@ class StorefrontCartQuoteAction
 
         // Packaging fee
         $packagingFeePaise = (! $isPickup && ! empty($shipping['enablePackagingFee']) && $subtotalPaise > 0)
-            ? max(0, (int) round(((float) ($shipping['packagingFee'] ?? 0)) * 100))
+            ? max(0, (int) round(((float) ($shipping['packagingFee'] ?? ($checkoutSettings['packagingFee'] ?? 0))) * 100))
             : 0;
 
         // Auto-apply & code-matched Promotions Engine (BOGO / Buy X Get Y / Slab / Happy Hour / Freebies)
@@ -400,21 +402,23 @@ class StorefrontCartQuoteAction
         $freeItems = $promoEval['free_items'];
         $lineDiscounts = $promoEval['line_discounts'];
 
-        // Coupon validation (coupons.value stays in whole RUPEES per User Q5; also supports line-aware BOGO coupons!)
+        // Coupon validation (HIGH-07: match PlaceOrder 1:1 — NEVER double-stack a coupon when the same code already matched a Promotion!)
         $appliedCoupon = null;
         $couponError = null;
         $couponDiscountPaise = 0;
         $cleanCode = strtoupper(trim((string) ($couponCode ?? '')));
         if ($cleanCode !== '' && $subtotalPaise > 0) {
-            $matchedPromoByCode = collect($appliedPromotions)->first(
+            $matchedPromoByCode = collect($appliedPromotions)->contains(
                 static fn (array $ap): bool => strtoupper((string) ($ap['code'] ?? '')) === $cleanCode
             );
-            $couponResult = $this->evaluateCoupon($store->tenant_id, $cleanCode, max(0, $subtotalPaise - $promoDiscountPaise), $authenticatedCustomer, null, $promoInputLines);
-            if ($couponResult['ok']) {
-                $appliedCoupon = $couponResult['coupon'];
-                $couponDiscountPaise = $couponResult['discount_paise'];
-            } elseif (! $matchedPromoByCode) {
-                $couponError = $couponResult['error'];
+            if (! $matchedPromoByCode) {
+                $couponResult = $this->evaluateCoupon($store->tenant_id, $cleanCode, max(0, $subtotalPaise - $promoDiscountPaise), $authenticatedCustomer, null, $promoInputLines);
+                if ($couponResult['ok']) {
+                    $appliedCoupon = $couponResult['coupon'];
+                    $couponDiscountPaise = $couponResult['discount_paise'];
+                } else {
+                    $couponError = $couponResult['error'];
+                }
             }
         }
 
@@ -450,19 +454,46 @@ class StorefrontCartQuoteAction
                 ->resolveDirectOnlineFulfillment($store, $builtForCoverage);
 
             if ($orgDirect !== null) {
-                $resolvedDispatchStore = $orgDirect['org_warehouse'];
-                $fulfillmentPreview = [
-                    'location_id' => (string) $resolvedDispatchStore->id,
-                    'location_name' => (string) $resolvedDispatchStore->name,
-                    'location_role' => 'warehouse',
-                    'distance_km' => null,
-                    'eta_minutes' => null,
-                    'serviceable' => true,
-                    'mode' => 'organization_central_supply',
-                    'is_split_order' => false,
-                    'fulfillment_count' => 1,
-                    'legs' => [],
-                ];
+                // HIGH-07: Enforce operational/closed-hours gate on Organization Central Supply routing (matching PlaceOrder 1:1).
+                $availSvc = app(StoreAvailabilityService::class);
+                $originAvail = $availSvc->evaluate($store);
+                $whAvail = $availSvc->evaluate($orgDirect['org_warehouse']);
+                $originClosed = ! ($originAvail['open_now'] ?? true) && ! ($isScheduled && ! empty($originAvail['allow_scheduled_orders_when_closed']));
+                $whClosed = ! ($whAvail['open_now'] ?? true) && ! ($isScheduled && ! empty($whAvail['allow_scheduled_orders_when_closed']));
+
+                if ($originClosed || $whClosed) {
+                    $canFulfillFromSingleNode = false;
+                    $failureCode = 'delivery.all_locations_closed';
+                    $unavailableReason = ($originClosed ? ($originAvail['closed_message'] ?? null) : ($whAvail['closed_message'] ?? null))
+                        ?: 'Store is closed for now — browse the catalog and check back when we reopen.';
+                    $stockWarnings[] = $unavailableReason;
+                    $fulfillmentPreview = [
+                        'location_id' => null,
+                        'location_name' => null,
+                        'location_role' => 'warehouse',
+                        'distance_km' => null,
+                        'eta_minutes' => null,
+                        'serviceable' => true,
+                        'mode' => 'organization_central_supply',
+                        'is_split_order' => false,
+                        'fulfillment_count' => 0,
+                        'legs' => [],
+                    ];
+                } else {
+                    $resolvedDispatchStore = $orgDirect['org_warehouse'];
+                    $fulfillmentPreview = [
+                        'location_id' => (string) $resolvedDispatchStore->id,
+                        'location_name' => (string) $resolvedDispatchStore->name,
+                        'location_role' => 'warehouse',
+                        'distance_km' => null,
+                        'eta_minutes' => null,
+                        'serviceable' => true,
+                        'mode' => 'organization_central_supply',
+                        'is_split_order' => false,
+                        'fulfillment_count' => 1,
+                        'legs' => [],
+                    ];
+                }
             } else {
                 $fullRoute = $router->resolve($store, $builtForCoverage, [
                     'pincode' => $pincode,

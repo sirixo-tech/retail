@@ -21,20 +21,23 @@ class LoyaltyProgramService
     public function __construct(private Entitlement $entitlements) {}
 
     /**
+     * Safe retail defaults for unconfigured tenants (CRIT-23):
+     * Disabled until explicitly enabled by the merchant; 1 pt per ₹100 @ ₹1/pt = 1% reward.
+     *
      * @return array<string, mixed>
      */
     public function defaultProgram(): array
     {
         return [
-            'enabled' => true,
-            'posEnabled' => true,
-            'onlineEnabled' => true,
+            'enabled' => false,
+            'posEnabled' => false,
+            'onlineEnabled' => false,
             'programName' => 'Store Rewards',
-            'earnRupeesPerPoint' => 1,
+            'earnRupeesPerPoint' => 100,
             'minOrderToEarnRupees' => 0,
             'redeemPaisePerPoint' => 100,
-            'minRedeemPoints' => 1,
-            'maxRedeemPercent' => 100,
+            'minRedeemPoints' => 10,
+            'maxRedeemPercent' => 25,
             'maxRedeemRupeesCap' => 0,
             'excludeDiscountedItems' => false,
             'welcomeBonusPoints' => 0,
@@ -67,15 +70,16 @@ class LoyaltyProgramService
         }
 
         $merged = array_merge($defaults, $raw);
-        $merged['enabled'] = (bool) ($raw['enabled'] ?? true);
-        $merged['posEnabled'] = (bool) ($raw['posEnabled'] ?? true);
-        $merged['onlineEnabled'] = (bool) ($raw['onlineEnabled'] ?? true);
-        $merged['earnRupeesPerPoint'] = max(1, (int) ($raw['earnRupeesPerPoint'] ?? $raw['earn_rupees_per_point'] ?? 1));
-        $merged['minOrderToEarnRupees'] = max(0, (int) ($raw['minOrderToEarnRupees'] ?? 0));
-        $merged['redeemPaisePerPoint'] = max(1, (int) ($raw['redeemPaisePerPoint'] ?? $raw['redeem_paise_per_point'] ?? 100));
-        $merged['minRedeemPoints'] = max(1, (int) ($raw['minRedeemPoints'] ?? $raw['min_redeem_points'] ?? 1));
-        $merged['maxRedeemPercent'] = min(100, max(1, (int) ($raw['maxRedeemPercent'] ?? $raw['max_redeem_percent'] ?? 100)));
-        $merged['maxRedeemRupeesCap'] = max(0, (int) ($raw['maxRedeemRupeesCap'] ?? 0));
+        $enabled = (bool) ($raw['enabled'] ?? false);
+        $merged['enabled'] = $enabled;
+        $merged['posEnabled'] = array_key_exists('posEnabled', $raw) ? (bool) $raw['posEnabled'] : $enabled;
+        $merged['onlineEnabled'] = array_key_exists('onlineEnabled', $raw) ? (bool) $raw['onlineEnabled'] : $enabled;
+        $merged['earnRupeesPerPoint'] = max(1, (int) ($raw['earnRupeesPerPoint'] ?? $raw['earn_rupees_per_point'] ?? $defaults['earnRupeesPerPoint']));
+        $merged['minOrderToEarnRupees'] = max(0, (int) ($raw['minOrderToEarnRupees'] ?? $defaults['minOrderToEarnRupees']));
+        $merged['redeemPaisePerPoint'] = max(1, (int) ($raw['redeemPaisePerPoint'] ?? $raw['redeem_paise_per_point'] ?? $defaults['redeemPaisePerPoint']));
+        $merged['minRedeemPoints'] = max(1, (int) ($raw['minRedeemPoints'] ?? $raw['min_redeem_points'] ?? $defaults['minRedeemPoints']));
+        $merged['maxRedeemPercent'] = min(100, max(1, (int) ($raw['maxRedeemPercent'] ?? $raw['max_redeem_percent'] ?? $defaults['maxRedeemPercent'])));
+        $merged['maxRedeemRupeesCap'] = max(0, (int) ($raw['maxRedeemRupeesCap'] ?? $defaults['maxRedeemRupeesCap']));
         $merged['excludeDiscountedItems'] = (bool) ($raw['excludeDiscountedItems'] ?? false);
         $merged['welcomeBonusPoints'] = max(0, (int) ($raw['welcomeBonusPoints'] ?? 0));
         $merged['firstOrderBonusPoints'] = max(0, (int) ($raw['firstOrderBonusPoints'] ?? 0));
@@ -375,6 +379,7 @@ class LoyaltyProgramService
             $customer = DB::table('customers')
                 ->where('id', $customerId)
                 ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
                 ->lockForUpdate()
                 ->first();
             if (! $customer) {
@@ -415,6 +420,7 @@ class LoyaltyProgramService
             $customer = DB::table('customers')
                 ->where('id', $customerId)
                 ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
                 ->lockForUpdate()
                 ->first();
             if (! $customer) {
@@ -472,6 +478,7 @@ class LoyaltyProgramService
             $customer = DB::table('customers')
                 ->where('id', $customerId)
                 ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
                 ->lockForUpdate()
                 ->first();
             if (! $customer) {
@@ -519,49 +526,62 @@ class LoyaltyProgramService
         return app(TenantContext::class)->withoutTenantScope(function () {
             $expiredTotal = 0;
 
-            $candidates = DB::table('loyalty_entries')
-                ->whereIn('direction', ['earn', 'bonus'])
-                ->whereNotNull('expires_at')
-                ->where('expires_at', '<=', now())
-                ->where('points', '>', 0)
-                ->selectRaw('tenant_id, customer_id, SUM(points) as expired_pts')
-                ->groupBy('tenant_id', 'customer_id')
+            $candidates = DB::table('loyalty_entries as le')
+                ->join('customers as c', 'c.id', '=', 'le.customer_id')
+                ->whereNull('c.deleted_at')
+                ->whereIn('le.direction', ['earn', 'bonus', 'adjust', 'refund'])
+                ->whereNotNull('le.expires_at')
+                ->where('le.expires_at', '<=', now())
+                ->where('le.points', '>', 0)
+                ->selectRaw('le.tenant_id, le.customer_id')
+                ->groupBy('le.tenant_id', 'le.customer_id')
                 ->get();
 
             foreach ($candidates as $row) {
-                $alreadyExpired = (int) DB::table('loyalty_entries')
-                    ->where('tenant_id', $row->tenant_id)
-                    ->where('customer_id', $row->customer_id)
-                    ->where('direction', 'expire')
-                    ->sum('points');
-
-                $redeemed = (int) DB::table('loyalty_entries')
-                    ->where('tenant_id', $row->tenant_id)
-                    ->where('customer_id', $row->customer_id)
-                    ->whereIn('direction', ['redeem', 'void'])
-                    ->sum('points');
-
-                $adjustDebits = (int) abs((int) DB::table('loyalty_entries')
-                    ->where('tenant_id', $row->tenant_id)
-                    ->where('customer_id', $row->customer_id)
-                    ->where('direction', 'adjust')
-                    ->where('points', '<', 0)
-                    ->sum('points'));
-
-                $toExpire = max(0, (int) $row->expired_pts - $redeemed - $adjustDebits - $alreadyExpired);
-                if ($toExpire <= 0) {
-                    continue;
-                }
-
-                DB::transaction(function () use ($row, $toExpire, &$expiredTotal): void {
+                DB::transaction(function () use ($row, &$expiredTotal): void {
                     $customer = DB::table('customers')
                         ->where('id', $row->customer_id)
                         ->where('tenant_id', $row->tenant_id)
+                        ->whereNull('deleted_at')
                         ->lockForUpdate()
                         ->first();
                     if (! $customer || (int) $customer->loyalty_points <= 0) {
                         return;
                     }
+
+                    $overduePts = (int) DB::table('loyalty_entries')
+                        ->where('tenant_id', $row->tenant_id)
+                        ->where('customer_id', $row->customer_id)
+                        ->whereIn('direction', ['earn', 'bonus', 'adjust', 'refund'])
+                        ->whereNotNull('expires_at')
+                        ->where('expires_at', '<=', now())
+                        ->where('points', '>', 0)
+                        ->sum('points');
+
+                    $alreadyExpired = (int) DB::table('loyalty_entries')
+                        ->where('tenant_id', $row->tenant_id)
+                        ->where('customer_id', $row->customer_id)
+                        ->where('direction', 'expire')
+                        ->sum('points');
+
+                    $redeemed = (int) DB::table('loyalty_entries')
+                        ->where('tenant_id', $row->tenant_id)
+                        ->where('customer_id', $row->customer_id)
+                        ->whereIn('direction', ['redeem', 'void_earn'])
+                        ->sum('points');
+
+                    $adjustDebits = (int) abs((int) DB::table('loyalty_entries')
+                        ->where('tenant_id', $row->tenant_id)
+                        ->where('customer_id', $row->customer_id)
+                        ->where('direction', 'adjust')
+                        ->where('points', '<', 0)
+                        ->sum('points'));
+
+                    $toExpire = max(0, $overduePts - $redeemed - $adjustDebits - $alreadyExpired);
+                    if ($toExpire <= 0) {
+                        return;
+                    }
+
                     $deduct = min((int) $customer->loyalty_points, $toExpire);
                     if ($deduct <= 0) {
                         return;

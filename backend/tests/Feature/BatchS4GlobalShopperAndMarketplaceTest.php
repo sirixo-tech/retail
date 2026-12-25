@@ -800,19 +800,20 @@ class BatchS4GlobalShopperAndMarketplaceTest extends TestCase
             ->json('data.orders'));
         $this->assertCount(2, $activeOrders);
 
-        // 9. Unified `GET /api/v1/public/shopper/rewards` aggregates points (welcome + earned) across both stores (wallet retired in M1)!
-        // Store A: 25 welcome + 450 earned (₹450 order) = 475 pts; Store B: 25 welcome + 560 earned (₹560 order) = 585 pts => 1060 total!
+        // 9. Unified `GET /api/v1/public/shopper/rewards` aggregates points across both stores (wallet retired in M1)!
+        // CRIT-23: COD orders earn loyalty ONLY when delivered via canonical FSM (not on bare placement or raw DB status flip),
+        // so both stores currently hold their 25-pt welcome bonus (50 pts total = ₹50 / 5000 paise) until delivered via FSM.
         $rewardsRes = $this->withToken($gssToken)
             ->getJson('/api/v1/public/shopper/rewards')
             ->assertOk();
-        $this->assertSame(1060, $rewardsRes->json('data.total_points'));
-        $this->assertSame(106000, $rewardsRes->json('data.total_points_value_paise'));
+        $this->assertSame(50, $rewardsRes->json('data.total_points'));
+        $this->assertSame(5000, $rewardsRes->json('data.total_points_value_paise'));
         $this->assertArrayNotHasKey('total_wallet_paise', $rewardsRes->json('data'));
         $this->assertArrayNotHasKey('total_khata_paise', $rewardsRes->json('data'));
         $this->assertCount(2, $rewardsRes->json('data.stores'));
         $rewardsBySlug = collect($rewardsRes->json('data.stores'))->keyBy('store_slug');
-        $this->assertSame(475, $rewardsBySlug[$storeA['slug']]['points']);
-        $this->assertSame(585, $rewardsBySlug[$storeB['slug']]['points']);
+        $this->assertSame(25, $rewardsBySlug[$storeA['slug']]['points']);
+        $this->assertSame(25, $rewardsBySlug[$storeB['slug']]['points']);
 
         // 10. Deletion request checks cross-store blockers, propagates & cancels cleanly
         $delStatus = $this->withToken($gssToken)

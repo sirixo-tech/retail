@@ -54,6 +54,7 @@ class KioskPublicController
             'table_number' => ['nullable', 'string', 'max:32'],
             'order_type' => ['nullable', 'string', 'in:in_store,takeaway,express_pickup,delivery'],
             'payment_method' => ['nullable', 'string', 'max:40'],
+            'provider' => ['nullable', 'string', 'max:40'],
             'payment_captured' => ['nullable', 'boolean'],
             'transaction_id' => ['nullable', 'string', 'max:120'],
             'payment_reference' => ['nullable', 'string', 'max:120'],
@@ -120,7 +121,11 @@ class KioskPublicController
         $txnIdCheck = trim((string) ($data['transaction_id'] ?? $data['payment_reference'] ?? ''));
         $isLocalOrTesting = app()->environment(['local', 'testing']);
         $allowTestSimulation = $isLocalOrTesting && $this->isStoreGatewayTestMode($store);
-        $provider = in_array($paymentMethod, ['phonepe', 'paytm', 'razorpay', 'stripe'], true) ? $paymentMethod : 'phonepe';
+        $requestedProvider = trim((string) ($data['provider'] ?? ''));
+        $provider = $this->resolveActiveUpiProvider(
+            $store,
+            $requestedProvider !== '' ? $requestedProvider : $paymentMethod,
+        ) ?? 'phonepe';
         $verifiedPaidAmountPaise = null;
 
         // SEC-05: Never trust client-asserted payment_captured in non-local/non-testing environments or live gateways
@@ -221,10 +226,19 @@ class KioskPublicController
 
                     if ($txnIdCheck !== '') {
                         if (Schema::hasTable('webhook_receipts')) {
+                            $eventKey = Str::limit($txnIdCheck, 160, '');
+                            $existingReceipt = DB::table('webhook_receipts')
+                                ->where('provider_event_id', $eventKey)
+                                ->where('provider', 'like', 'kiosk:%')
+                                ->lockForUpdate()
+                                ->first();
+                            if ($existingReceipt) {
+                                throw new RuntimeException('payment.duplicate_reference');
+                            }
                             $claimed = DB::table('webhook_receipts')->insertOrIgnore([
                                 'id' => (string) Str::uuid7(),
                                 'provider' => 'kiosk:'.$provider,
-                                'provider_event_id' => Str::limit($txnIdCheck, 160, ''),
+                                'provider_event_id' => $eventKey,
                                 'signature_ok' => true,
                                 'payload' => json_encode([
                                     'store_id' => (string) $store->id,
@@ -242,7 +256,7 @@ class KioskPublicController
 
                         if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'provider_reference')) {
                             $alreadyRedeemed = DB::table('payments')
-                                ->where('provider', $provider)
+                                ->where('tenant_id', $store->tenant_id)
                                 ->where('provider_reference', $txnIdCheck)
                                 ->lockForUpdate()
                                 ->exists();
@@ -907,6 +921,81 @@ class KioskPublicController
         return ApiResponse::ok($qr);
     }
 
+    /**
+     * CRIT-26: Dynamically resolve the store/tenant's active concrete UPI payment gateway
+     * instead of hardcoding 'phonepe' when payment_method/provider is 'upi_qr', 'upi', or omitted.
+     */
+    public function resolveActiveUpiProvider(Store $store, ?string $requested = null): ?string
+    {
+        $concrete = ['phonepe', 'razorpay', 'paytm', 'stripe'];
+        $req = strtolower(trim((string) ($requested ?? '')));
+        if ($req !== '' && in_array($req, $concrete, true)) {
+            return $req;
+        }
+
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $preferredCandidates = array_values(array_filter(array_unique([
+            strtolower(trim((string) ($settings['kiosk']['payment_provider'] ?? ''))),
+            strtolower(trim((string) ($settings['kiosk']['upi_provider'] ?? ''))),
+            strtolower(trim((string) ($settings['default_payment_provider'] ?? ''))),
+            strtolower(trim((string) ($settings['payment_provider'] ?? ''))),
+            strtolower(trim((string) ($settings['online_store']['payments']['defaultProvider'] ?? ''))),
+        ]), static fn (string $p): bool => in_array($p, $concrete, true)));
+
+        if (Schema::hasTable('payment_gateways')) {
+            $activeProviders = app(TenantContext::class)->actingAsTenant($store->tenant_id, function () use ($store, $concrete): array {
+                $storeRows = DB::table('payment_gateways')
+                    ->where('store_id', $store->id)
+                    ->where('status', 'active')
+                    ->whereNotNull('credentials_ciphertext')
+                    ->whereIn('provider', $concrete)
+                    ->orderByDesc('updated_at')
+                    ->pluck('provider')
+                    ->map(static fn ($p): string => strtolower(trim((string) $p)))
+                    ->values()
+                    ->all();
+
+                if ($storeRows !== []) {
+                    return $storeRows;
+                }
+
+                return DB::table('payment_gateways')
+                    ->where('tenant_id', $store->tenant_id)
+                    ->where('status', 'active')
+                    ->whereNotNull('credentials_ciphertext')
+                    ->whereIn('provider', $concrete)
+                    ->orderByDesc('updated_at')
+                    ->pluck('provider')
+                    ->map(static fn ($p): string => strtolower(trim((string) $p)))
+                    ->values()
+                    ->all();
+            });
+
+            foreach ($preferredCandidates as $pref) {
+                if (in_array($pref, $activeProviders, true)) {
+                    return $pref;
+                }
+            }
+            if ($activeProviders !== []) {
+                return $activeProviders[0];
+            }
+        }
+
+        $gwConfigs = is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [];
+        foreach (array_merge($preferredCandidates, $concrete) as $candidate) {
+            $cfg = is_array($gwConfigs[$candidate] ?? null) ? $gwConfigs[$candidate] : null;
+            if ($cfg !== null
+                && ($cfg['enabled'] ?? true) !== false
+                && trim((string) ($cfg['key_id'] ?? '')) !== ''
+                && trim((string) ($cfg['key_secret'] ?? '')) !== ''
+            ) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     public function publicKioskPaymentStatus(Request $request, PaymentGatewayService $gateways): JsonResponse
     {
         $data = $request->validate([
@@ -917,6 +1006,8 @@ class KioskPublicController
             'transaction_id' => ['required', 'string', 'max:120'],
             'provider' => ['nullable', 'string', 'max:40'],
             'simulate_paid' => ['nullable', 'boolean'],
+            'expected_amount_paise' => ['nullable', 'integer', 'min:0'],
+            'amount_paise' => ['nullable', 'integer', 'min:0'],
         ]);
 
         $store = $this->resolvePublicKioskRequestStore($request, $data);
@@ -925,7 +1016,11 @@ class KioskPublicController
         }
 
         $txnId = (string) $data['transaction_id'];
-        $provider = strtolower(trim((string) ($data['provider'] ?? 'phonepe'))) ?: 'phonepe';
+        $requestedProvider = strtolower(trim((string) ($data['provider'] ?? '')));
+        $resolvedProvider = $this->resolveActiveUpiProvider($store, $requestedProvider !== '' ? $requestedProvider : null);
+        $provider = $resolvedProvider ?? ($requestedProvider !== '' ? $requestedProvider : 'phonepe');
+        $expectedAmountPaise = isset($data['expected_amount_paise']) ? (int) $data['expected_amount_paise'] : null;
+
         $isLocalOrTesting = app()->environment(['local', 'testing']);
         $testModeAllowed = $isLocalOrTesting && $this->isStoreGatewayTestMode($store);
 
@@ -936,29 +1031,41 @@ class KioskPublicController
             if (! $testModeAllowed) {
                 return ApiResponse::error('payment.live_gateway_required', 'Live payment gateway active — scan the QR with UPI to pay.', 422);
             }
-            cache()->put("kiosk_qr_paid_{$store->id}_{$txnId}", true, now()->addMinutes(20));
+            $simAmount = isset($data['amount_paise'])
+                ? (int) $data['amount_paise']
+                : $expectedAmountPaise;
+            cache()->put("kiosk_qr_paid_{$store->id}_{$txnId}", [
+                'paid' => true,
+                'amount_paise' => $simAmount,
+            ], now()->addMinutes(20));
         }
 
-        if ($isLocalOrTesting && cache()->get("kiosk_qr_paid_{$store->id}_{$txnId}") === true) {
+        $cachedSim = $isLocalOrTesting ? cache()->get("kiosk_qr_paid_{$store->id}_{$txnId}") : null;
+        if ($cachedSim === true || (is_array($cachedSim) && ! empty($cachedSim['paid']))) {
+            $simPaidAmount = is_array($cachedSim) && array_key_exists('amount_paise', $cachedSim) && $cachedSim['amount_paise'] !== null
+                ? (int) $cachedSim['amount_paise']
+                : $expectedAmountPaise;
+
             return ApiResponse::ok([
                 'paid' => true,
                 'status' => 'COMPLETED',
                 'provider' => $provider,
                 'transaction_id' => $txnId,
+                'amount_paise' => $simPaidAmount,
             ]);
         }
 
-        if (in_array($provider, ['upi', 'upi_qr'], true)) {
+        if ($resolvedProvider === null && in_array($requestedProvider, ['upi', 'upi_qr'], true)) {
             return ApiResponse::ok([
                 'paid' => false,
                 'status' => 'PENDING',
-                'provider' => $provider,
+                'provider' => $requestedProvider,
                 'transaction_id' => $txnId,
             ]);
         }
 
-        $status = app(TenantContext::class)->actingAsTenant($store->tenant_id, function () use ($gateways, $store, $txnId, $provider) {
-            return $gateways->verifyPosQrStatus($store, $txnId, $provider);
+        $status = app(TenantContext::class)->actingAsTenant($store->tenant_id, function () use ($gateways, $store, $txnId, $provider, $expectedAmountPaise) {
+            return $gateways->verifyPosQrStatus($store, $txnId, $provider, $expectedAmountPaise);
         });
 
         return ApiResponse::ok(array_merge($status, [

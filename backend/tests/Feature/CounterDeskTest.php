@@ -86,6 +86,20 @@ class CounterDeskTest extends TestCase
         $this->assertSame(10500, $split->json('data.total_paise'));
         $this->assertSame(2, DB::table('sale_payments')->where('sale_id', $split->json('data.id'))->count());
 
+        $st = Store::query()->withoutGlobalScopes()->findOrFail($this->storeId);
+        $st->settings = array_merge($st->settings ?? [], [
+            'online_store' => [
+                'loyalty' => [
+                    'enabled' => true,
+                    'pos_enabled' => true,
+                    'online_enabled' => true,
+                    'earn_rupees_per_point' => 1,
+                    'point_value_paise' => 100,
+                ],
+            ],
+        ]);
+        $st->save();
+
         $customerId = $this->postJson('/api/v1/customers', ['name' => 'Meera', 'phone' => '9876543210'])->assertCreated()->json('data.id');
         $this->postJson("/api/v1/stores/{$this->storeId}/sales", [
             'client_uuid' => '018f1a00-0000-7000-8000-0000000000c4',

@@ -4,6 +4,7 @@ namespace App\Modules\Orders\Actions;
 
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Promotions\Services\GiftCardService;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -107,6 +108,13 @@ class CancelUnpaidOrderAction
                     ]);
                 }
             }
+
+            // 3b. Release any promotion redemptions held on the unpaid order.
+            app(PromotionEngineService::class)->releaseRedemptions(
+                (string) $order->tenant_id,
+                (string) $order->id,
+                ! empty($order->sale_id) ? (string) $order->sale_id : null,
+            );
 
             // 4. Refund any redeemed loyalty points held on the unpaid order.
             $redeemed = Schema::hasColumn('orders', 'loyalty_points_redeemed')

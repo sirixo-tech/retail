@@ -252,15 +252,13 @@ export default function OrganizationIndentsPage() {
                     </>
                   )}
                   {ind.status === "dispatched" && (
-                    <button
-                      type="button"
-                      disabled={busyId === ind.id}
-                      onClick={() => void handleTransition(ind.id, "received")}
-                      className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                    <span
+                      title="Only the receiving member store can post the Goods Receipt Note (GRN) for a dispatched indent."
+                      className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-line bg-surface-muted px-3 text-xs font-medium text-muted"
                     >
                       <ClipboardList size={13.5} />
-                      Confirm GRN Received
-                    </button>
+                      Awaiting Member Store GRN
+                    </span>
                   )}
                   {["requested", "approved", "picking", "packed"].includes(ind.status) && (
                     <button

@@ -79,8 +79,8 @@ class Batch2HardeningTest extends TestCase
         ]);
         $invText = str_replace("\x00", '', $invPdf);
         $this->assertStringStartsWith('%PDF', $invPdf);
-        $this->assertStringContainsString('Gross Amount', $invText);
-        $this->assertStringContainsString('Less: Discount', $invText);
+        $this->assertStringContainsString('Taxable Value', $invText);
+        $this->assertStringContainsString('Pre-Tax Applied', $invText);
         $this->assertStringContainsStringIgnoringCase('GST / HSN Tax Breakup Summary', $invText);
 
         // 5. Transfer Delivery Challan PDF renders cleanly

@@ -2057,7 +2057,7 @@ class ProjectOpsController
         $actorId = $request->user()?->id ? (string) $request->user()->id : null;
 
         try {
-            DB::transaction(function () use ($transfer, $storeModel, $data, $actorId): void {
+            DB::transaction(function () use ($transfer, $storeModel, $data, $actorId, $request): void {
                 // TRF-02 / DB-25: Lock transfer row & require open discrepancy state (prevents infinite restock_source stock minting!)
                 $tr = DB::table('stock_transfers')
                     ->where('id', $transfer)
@@ -2066,6 +2066,17 @@ class ProjectOpsController
                     ->first();
                 if (! $tr) {
                     throw new \RuntimeException('resource.not_found:Transfer not found.');
+                }
+
+                if ((string) $tr->from_store_id !== (string) $storeModel->id && (string) $tr->to_store_id !== (string) $storeModel->id) {
+                    throw new \RuntimeException('resource.not_found:Transfer does not belong to this store.');
+                }
+
+                if ($data['resolution'] === 'restock_source' && ! empty($tr->from_store_id)) {
+                    $denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $tr->from_store_id, (string) $storeModel->tenant_id);
+                    if ($denied !== null) {
+                        throw new \RuntimeException('auth.forbidden:You do not have access to restock the source warehouse for this transfer.');
+                    }
                 }
 
                 $discStatus = Schema::hasColumn('stock_transfers', 'discrepancy_status')
@@ -2082,10 +2093,24 @@ class ProjectOpsController
 
                 if ($data['resolution'] === 'restock_source') {
                     foreach ($lines as $line) {
-                        $shortQty = (float) ($line->short_qty ?? 0);
+                        // CRIT-16 / TRF-02: Strictly cap restock_source against (dispatched - received - damaged) so phantom stock can never be minted
+                        $dispatchedQty = max(0.0, (float) ($line->dispatched_qty ?? $line->qty ?? 0));
+                        $receivedQty = max(0.0, (float) ($line->received_qty ?? 0));
+                        $damagedQty = max(0.0, (float) ($line->damaged_qty ?? 0));
+                        $maxRestockable = max(0.0, $dispatchedQty - $receivedQty - $damagedQty);
+                        $shortQty = min(max(0.0, (float) ($line->short_qty ?? 0)), $maxRestockable);
                         if ($shortQty > 0.0001) {
                             $srcItem = StoreItem::query()->find($line->store_item_id);
                             if ($srcItem) {
+                                $alreadyRestocked = DB::table('stock_ledger_entries')
+                                    ->where('store_item_id', $srcItem->id)
+                                    ->where('reference_type', 'stock_transfer')
+                                    ->where('reference_id', (string) $tr->id)
+                                    ->where('reason', 'transfer_variance_reconcile')
+                                    ->exists();
+                                if ($alreadyRestocked) {
+                                    continue;
+                                }
                                 $this->stock->post(
                                     $srcItem,
                                     $shortQty,
@@ -2153,7 +2178,11 @@ class ProjectOpsController
                 } elseif ($data['resolution'] === 'write_off') {
                     // TRF-02: Post auditable shrinkage ledger entry + write_off condition bucket
                     foreach ($lines as $line) {
-                        $shortQty = (float) ($line->short_qty ?? 0);
+                        $dispatchedQty = max(0.0, (float) ($line->dispatched_qty ?? $line->qty ?? 0));
+                        $receivedQty = max(0.0, (float) ($line->received_qty ?? 0));
+                        $damagedQty = max(0.0, (float) ($line->damaged_qty ?? 0));
+                        $maxShort = max(0.0, $dispatchedQty - $receivedQty - $damagedQty);
+                        $shortQty = min(max(0.0, (float) ($line->short_qty ?? 0)), $maxShort);
                         if ($shortQty > 0.0001) {
                             $srcItem = StoreItem::query()->find($line->store_item_id);
                             if ($srcItem) {
@@ -2215,6 +2244,9 @@ class ProjectOpsController
             [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
             if ($code === 'resource.not_found') {
                 return ApiResponse::error($code, $msg, 404);
+            }
+            if ($code === 'auth.forbidden') {
+                return ApiResponse::error('permission.denied', $msg, 403);
             }
             if (str_starts_with($code, 'conflict.')) {
                 return ApiResponse::error($code, $msg, 409);

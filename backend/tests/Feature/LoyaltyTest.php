@@ -56,6 +56,22 @@ class LoyaltyTest extends TestCase
             'items' => [['master_product_id' => $created->json('data.id'), 'opening_qty' => 5]],
         ])->assertOk();
         $this->itemId = (string) DB::table('store_items')->value('id');
+        // Explicitly enable loyalty on test store (CRIT-23: unconfigured default is safe opt-in disabled)
+        $st = Store::query()->withoutGlobalScopes()->findOrFail($this->storeId);
+        $st->settings = array_merge($st->settings ?? [], [
+            'online_store' => [
+                'loyalty' => [
+                    'enabled' => true,
+                    'pos_enabled' => true,
+                    'online_enabled' => true,
+                    'earn_rupees_per_point' => 1,
+                    'point_value_paise' => 100,
+                    'min_redeem_points' => 1,
+                    'max_redeem_percent' => 100,
+                ],
+            ],
+        ]);
+        $st->save();
         $this->postJson("/api/v1/stores/{$this->storeId}/shifts/open", ['opening_cash_paise' => 0])->assertCreated();
     }
 

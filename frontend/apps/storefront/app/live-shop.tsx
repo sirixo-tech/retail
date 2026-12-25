@@ -1203,7 +1203,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
 
       const provider: PaymentMethodKey = pending?.provider || "razorpay";
       const orderNum = pending?.orderNumber || params.get("order_number") || "";
-      const trackTok = pending?.trackingToken || "";
+      const trackTok =
+        pending?.trackingToken ||
+        params.get("tracking_token") ||
+        params.get("token") ||
+        "";
 
       setConfirmingPayment(true);
       setPaymentProcessingState((prev) =>
@@ -1219,10 +1223,17 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       );
 
       try {
+        // CRIT-14: Pass tracking_token in both header & body so guest prepaid verification succeeds without 403
         const res = await fetch(`/api/v1/public/orders/${encodeURIComponent(orderId)}/verify-payment`, {
           method: "POST",
           credentials: "include",
-          headers: authHeaders({ "Content-Type": "application/json" }),
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            ...(trackTok ? { "X-Order-Tracking-Token": trackTok } : {}),
+          }),
+          body: JSON.stringify({
+            tracking_token: trackTok || undefined,
+          }),
         });
         const paidBody = await res.json().catch(() => null);
         if (stopped) return;
@@ -1305,7 +1316,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           deliveryOtp:
             paidBody?.data?.delivery_otp_hint ||
             paidBody?.data?.delivery_otp ||
-            computeVerificationCode(retNumber, orderId),
+            null,
           address: paidBody?.data?.address || activeDbAddress?.full_address || guestDetails?.address || address || null,
           tokenNumber:
             paidBody?.data?.token_number ??
@@ -2448,13 +2459,22 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     ? `${resolvedDeliveryCoords.lat.toFixed(5)},${resolvedDeliveryCoords.lng.toFixed(5)}`
     : "";
 
+  const resolvedDeliveryState = useMemo(() => {
+    const guestState = (guestDetails as (GuestDeliveryDetails & { state?: string; state_code?: string }) | null)?.state;
+    return (storefrontCustomer ? activeDbAddress?.state : guestState || "")?.trim() || "";
+  }, [storefrontCustomer, activeDbAddress?.state, guestDetails]);
+
+  const resolvedQuoteGstin = useMemo(() => {
+    return (gstin.trim() || storefrontCustomer?.gstin || "").trim();
+  }, [gstin, storefrontCustomer?.gstin]);
+
   const cartSignature = useMemo(() => {
     const lineSig = Object.entries(qty)
       .filter(([, count]) => count > 0)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([id, count]) => `${id}:${count}`)
       .join("|");
-    return `${slug}::${lineSig}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedLiveSlotId}::${deliverySlotDate}::${resolvedDeliveryPincode}::${cartCoordSig}`;
+    return `${slug}::${lineSig}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedLiveSlotId}::${deliverySlotDate}::${resolvedDeliveryPincode}::${resolvedDeliveryState}::${resolvedQuoteGstin}::${cartCoordSig}`;
   }, [
     slug,
     qty,
@@ -2465,10 +2485,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     selectedLiveSlotId,
     deliverySlotDate,
     resolvedDeliveryPincode,
+    resolvedDeliveryState,
+    resolvedQuoteGstin,
     cartCoordSig,
   ]);
 
-  // Live server-authoritative /cart/quote calculation (strict stock, proximity single-node, GST, delivery, coupons, loyalty, promotions, gift card)
+  // Live server-authoritative /cart/quote calculation (strict stock, proximity single-node, GST with buyer state/GSTIN, delivery, coupons, loyalty, promotions, gift card)
   useEffect(() => {
     if (!slug) return;
     const entries = Object.entries(qty).filter(([, count]) => count > 0);
@@ -2484,29 +2506,41 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     const timer = window.setTimeout(() => {
       setCartQuoteLoading(true);
       setCartQuoteError(null);
-      void fetchProximityCartQuote(slug, {
-        lines: entries.map(([id, count]) => ({
-          store_item_id: id,
-          qty: count,
-          size: fashionCartOptions[id]?.size || null,
-          color: fashionCartOptions[id]?.color || null,
-        })),
-        coupon_code: appliedCouponCode || null,
-        gift_card_code: appliedGiftCardCode || null,
-        gift_card_pin: appliedGiftCardPin || null,
-        loyalty_points:
-          useLoyaltyPoints &&
-          storefrontCustomer &&
-          (!effectiveLoyaltyProfile || (effectiveLoyaltyProfile.enabled && effectiveLoyaltyProfile.enrolled))
-            ? loyaltyBalance
-            : 0,
-        delivery_slot_date: selectedLiveSlotId ? deliverySlotDate : null,
-        delivery_slot_label: selectedLiveSlotId ? deliverySlot : null,
-        pincode: resolvedDeliveryPincode || null,
-        latitude: resolvedDeliveryCoords?.lat ?? null,
-        longitude: resolvedDeliveryCoords?.lng ?? null,
-        is_scheduled: Boolean(selectedLiveSlotId),
+      void fetch(`/api/v1/public/stores/${encodeURIComponent(slug)}/cart/quote`, {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          lines: entries.map(([id, count]) => ({
+            store_item_id: id,
+            qty: count,
+            size: fashionCartOptions[id]?.size || null,
+            color: fashionCartOptions[id]?.color || null,
+          })),
+          coupon_code: appliedCouponCode || null,
+          gift_card_code: appliedGiftCardCode || null,
+          gift_card_pin: appliedGiftCardPin || null,
+          loyalty_points:
+            useLoyaltyPoints &&
+            storefrontCustomer &&
+            (!effectiveLoyaltyProfile || (effectiveLoyaltyProfile.enabled && effectiveLoyaltyProfile.enrolled))
+              ? loyaltyBalance
+              : 0,
+          delivery_slot_date: selectedLiveSlotId ? deliverySlotDate : null,
+          delivery_slot_label: selectedLiveSlotId ? deliverySlot : null,
+          pincode: resolvedDeliveryPincode || null,
+          state: resolvedDeliveryState || null,
+          gstin: resolvedQuoteGstin || null,
+          latitude: resolvedDeliveryCoords?.lat ?? null,
+          longitude: resolvedDeliveryCoords?.lng ?? null,
+          is_scheduled: Boolean(selectedLiveSlotId),
+        }),
       })
+        .then(async (res) => {
+          if (!res.ok) return null;
+          const json = await res.json().catch(() => null);
+          return (json?.data ?? null) as StorefrontCartQuote | null;
+        })
         .then((q) => {
           if (!active) return;
           if (q) {
@@ -2554,6 +2588,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     deliverySlotDate,
     deliverySlot,
     resolvedDeliveryPincode,
+    resolvedDeliveryState,
+    resolvedQuoteGstin,
     resolvedDeliveryCoords,
   ]);
 
@@ -3437,6 +3473,8 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         customer_auth_mode: isSignedInOrder ? "signed_in" : "guest",
         address_id: isSignedInOrder && activeDbAddress ? activeDbAddress.id : undefined,
         address: chosenAddress.trim(),
+        city: isSignedInOrder ? activeDbAddress?.city || undefined : guestDetails?.city || undefined,
+        state: resolvedDeliveryState || undefined,
         landmark: chosenLandmark.trim() || undefined,
         pincode: chosenPincode.trim() || undefined,
         latitude: chosenLat ?? undefined,
@@ -3629,7 +3667,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       const deliveryOtp =
         orderData.delivery_otp_hint ||
         orderData.delivery_otp ||
-        computeVerificationCode(orderData.number, orderData.id);
+        null;
       const tokenMatch = String(orderData.number || "").match(/(\d+)$/);
       const parsedToken =
         orderData.token_number ?? (tokenMatch ? parseInt(tokenMatch[1].slice(-4), 10) || 1 : 1);
@@ -4870,9 +4908,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           number: orderConfirmed.number,
           trackingToken: orderConfirmed.trackingToken,
         });
-        const resolvedOtp =
-          orderConfirmed.deliveryOtp ||
-          computeVerificationCode(orderConfirmed.number, orderConfirmed.id);
+        const resolvedOtp = orderConfirmed.deliveryOtp || null;
 
         return (
           <div className="mx-auto mt-4 sm:mt-8 max-w-lg px-3.5 sm:px-5 pb-14 space-y-4">

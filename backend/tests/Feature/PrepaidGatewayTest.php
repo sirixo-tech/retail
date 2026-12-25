@@ -143,12 +143,15 @@ class PrepaidGatewayTest extends TestCase
         $orderId = $placed->json('data.id');
         $amount = (int) $placed->json('data.total_paise');
 
+        // CRIT-12: Unpaid awaiting_payment orders MUST NOT be accepted before payment capture
         $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'accepted'])
-            ->assertOk()
-            ->assertJsonPath('data.sale_id', null);
+            ->assertStatus(409)
+            ->assertJsonPath('error.code', 'conflict.unpaid_order');
         $this->assertSame(0, DB::table('sales')->count());
 
+        // Captured webhook unlocks the order -> accepting bills once, duplicate webhook is idempotent
         $this->webhook($orderId, 'evt_after_accept', $amount, $this->secret)->assertOk();
+        $this->postJson("/api/v1/orders/{$orderId}/transitions", ['to' => 'accepted'])->assertOk();
         $this->assertSame(1, DB::table('sales')->count());
         $this->assertNotNull(DB::table('orders')->where('id', $orderId)->value('sale_id'));
 

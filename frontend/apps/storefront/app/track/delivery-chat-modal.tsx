@@ -2,6 +2,7 @@
 
 import { Phone, Send, X } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { authHeaders } from "../lib/storefront-client";
 import { useSmartPoll } from "../lib/use-smart-poll";
 
 type ChatMessage = {
@@ -23,6 +24,9 @@ export function DeliveryChatModal({
   callingDriver = false,
   onCallDriver,
   orderNumber,
+  orderId,
+  trackingToken,
+  storeSlug,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -36,6 +40,9 @@ export function DeliveryChatModal({
   storeName?: string | null;
   destinationAddress?: string | null;
   orderNumber: string;
+  orderId?: string | null;
+  trackingToken?: string | null;
+  storeSlug?: string | null;
   estimatedMinutes?: number;
 }) {
   const partnerName = driverName?.trim() || "Delivery partner";
@@ -47,9 +54,20 @@ export function DeliveryChatModal({
 
   const loadMessages = useCallback(
     async (signal?: AbortSignal) => {
-      if (!orderNumber) return;
-      const res = await fetch(`/api/v1/public/orders/messages?number=${encodeURIComponent(orderNumber)}`, {
-        headers: { Accept: "application/json" },
+      if (!orderNumber && !orderId) return;
+      const qs = new URLSearchParams();
+      if (orderNumber) qs.set("number", orderNumber);
+      if (orderId) qs.set("order_id", orderId);
+      if (storeSlug) qs.set("store_slug", storeSlug);
+      if (trackingToken) qs.set("tracking_token", trackingToken);
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        ...authHeaders(),
+        ...(trackingToken ? { "X-Order-Tracking-Token": trackingToken } : {}),
+      };
+      const res = await fetch(`/api/v1/public/orders/messages?${qs.toString()}`, {
+        credentials: "include",
+        headers,
         signal,
       });
       if (!res.ok) return false;
@@ -57,10 +75,10 @@ export function DeliveryChatModal({
       setMessages(Array.isArray(body?.data?.messages) ? body.data.messages : []);
       return true;
     },
-    [orderNumber],
+    [orderNumber, orderId, storeSlug, trackingToken],
   );
 
-  useSmartPoll(loadMessages, 3000, { enabled: isOpen && Boolean(orderNumber) });
+  useSmartPoll(loadMessages, 3000, { enabled: isOpen && Boolean(orderNumber || orderId) });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -81,10 +99,23 @@ export function DeliveryChatModal({
     setSending(true);
     setError(null);
     try {
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ...authHeaders(),
+        ...(trackingToken ? { "X-Order-Tracking-Token": trackingToken } : {}),
+      };
       const res = await fetch("/api/v1/public/orders/messages", {
         method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json" },
-        body: JSON.stringify({ number: orderNumber, body: text }),
+        credentials: "include",
+        headers,
+        body: JSON.stringify({
+          number: orderNumber || undefined,
+          order_id: orderId || undefined,
+          store_slug: storeSlug || undefined,
+          tracking_token: trackingToken || undefined,
+          body: text,
+        }),
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) {

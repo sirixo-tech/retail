@@ -38,6 +38,9 @@ use Illuminate\Validation\Rule;
 
 class TenantController
 {
+    /** @var list<string> */
+    private const EXCLUDED_SALE_STATUSES = ['voided', 'void', 'cancelled', 'failed', 'draft', 'abandoned', 'awaiting_payment'];
+
     public function __construct(private CreateTenant $create, private ProvisionTenant $provision) {}
 
     public function index(Request $request): JsonResponse
@@ -49,7 +52,7 @@ class TenantController
             ->get();
 
         $ids = $tenants->pluck('id');
-        $orders = DB::table('sales')->whereIn('tenant_id', $ids)->select('tenant_id', DB::raw('count(*) as aggregate'))->groupBy('tenant_id')->pluck('aggregate', 'tenant_id');
+        $orders = DB::table('sales')->whereIn('tenant_id', $ids)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->select('tenant_id', DB::raw('count(*) as aggregate'))->groupBy('tenant_id')->pluck('aggregate', 'tenant_id');
         $items = DB::table('store_items')
             ->join('stores', 'stores.id', '=', 'store_items.store_id')
             ->whereIn('stores.tenant_id', $ids)
@@ -784,25 +787,25 @@ class TenantController
             $todayOrders = DB::table('sales')
                 ->whereIn('tenant_id', $scopeIds)
                 ->whereDate('created_at', today())
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->count();
 
             $todayRevenuePaise = (int) DB::table('sales')
                 ->whereIn('tenant_id', $scopeIds)
                 ->whereDate('created_at', today())
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->sum('total_paise');
 
             $yesterdayOrders = DB::table('sales')
                 ->whereIn('tenant_id', $scopeIds)
                 ->whereDate('created_at', today()->subDay())
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->count();
 
             $yesterdayRevenuePaise = (int) DB::table('sales')
                 ->whereIn('tenant_id', $scopeIds)
                 ->whereDate('created_at', today()->subDay())
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->sum('total_paise');
 
             // 7-day revenue & orders trend for Executive Command Center ECharts
@@ -810,7 +813,7 @@ class TenantController
             $recentSales = DB::table('sales')
                 ->whereIn('tenant_id', $scopeIds)
                 ->where('created_at', '>=', $trendStart)
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->get(['tenant_id', 'total_paise', 'created_at']);
 
             $dailyTrendMap = [];
@@ -830,7 +833,7 @@ class TenantController
                 ? DB::table('sales')
                     ->whereIn('tenant_id', $memberTenantIds)
                     ->whereDate('created_at', today())
-                    ->whereNotIn('status', ['void', 'cancelled'])
+                    ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                     ->selectRaw('tenant_id, count(*) as orders_count, coalesce(sum(total_paise), 0) as revenue_paise')
                     ->groupBy('tenant_id')
                     ->get()
@@ -841,7 +844,7 @@ class TenantController
                 ? DB::table('sales')
                     ->whereIn('tenant_id', $memberTenantIds)
                     ->where('created_at', '>=', $trendStart)
-                    ->whereNotIn('status', ['void', 'cancelled'])
+                    ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                     ->selectRaw('tenant_id, count(*) as orders_count, coalesce(sum(total_paise), 0) as revenue_paise')
                     ->groupBy('tenant_id')
                     ->get()
@@ -1439,7 +1442,7 @@ class TenantController
                         ->keyBy('tenant_id')
                     : collect();
                 $memberOrders = ! empty($memberIds)
-                    ? DB::table('sales')->whereIn('tenant_id', $memberIds)->selectRaw('tenant_id, count(*) as aggregate')->groupBy('tenant_id')->pluck('aggregate', 'tenant_id')
+                    ? DB::table('sales')->whereIn('tenant_id', $memberIds)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->selectRaw('tenant_id, count(*) as aggregate')->groupBy('tenant_id')->pluck('aggregate', 'tenant_id')
                     : collect();
                 $memberItems = ! empty($memberIds)
                     ? DB::table('store_items as si')
@@ -1488,8 +1491,8 @@ class TenantController
                 ? DB::table('store_items')->whereIn('store_id', $allStoreIds)->whereNull('deleted_at')->count()
                 : 0;
             $customerCount = DB::table('customers')->whereIn('tenant_id', $scopeIds)->count();
-            $ordersToday = DB::table('sales')->whereIn('tenant_id', $scopeIds)->whereDate('created_at', today())->count();
-            $revenueToday = (float) (DB::table('sales')->whereIn('tenant_id', $scopeIds)->whereDate('created_at', today())->sum('total_paise') / 100);
+            $ordersToday = DB::table('sales')->whereIn('tenant_id', $scopeIds)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->whereDate('created_at', today())->count();
+            $revenueToday = (float) (DB::table('sales')->whereIn('tenant_id', $scopeIds)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->whereDate('created_at', today())->sum('total_paise') / 100);
             $posCount = DB::table('counters')->whereIn('tenant_id', $scopeIds)->count();
             $whatsappCount = DB::table('notification_logs')->whereIn('tenant_id', $scopeIds)->where('channel', 'whatsapp')->count();
 
@@ -1518,7 +1521,7 @@ class TenantController
             $dbName = $driver === 'sqlite' ? basename($database) : $database;
             $price = $sub?->planPrice;
             $invoices = DB::table('billing_invoices')->where('tenant_id', $tenant->id)->orderByDesc('created_at')->limit(12)->get();
-            $ordersCount = DB::table('sales')->whereIn('tenant_id', $scopeIds)->count();
+            $ordersCount = DB::table('sales')->whereIn('tenant_id', $scopeIds)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->count();
             $itemsCount = $productCount;
             $brand = app(BrandConfig::class);
             $tSettings = is_array($tenant->settings) ? $tenant->settings : [];
@@ -1694,6 +1697,7 @@ class TenantController
             $ordersCountByTenant = ! empty($memberIds)
                 ? DB::table('sales')
                     ->whereIn('tenant_id', $memberIds)
+                    ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                     ->selectRaw('tenant_id, count(*) as aggregate')
                     ->groupBy('tenant_id')
                     ->pluck('aggregate', 'tenant_id')
@@ -2020,7 +2024,7 @@ class TenantController
             $productsCount = ! empty($branchIds)
                 ? DB::table('store_items')->whereIn('store_id', $branchIds)->whereNull('deleted_at')->count()
                 : 0;
-            $ordersCount = DB::table('sales')->where('tenant_id', $memberTenant->id)->count();
+            $ordersCount = DB::table('sales')->where('tenant_id', $memberTenant->id)->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)->count();
 
             $mtSettings = is_array($memberTenant->settings) ? $memberTenant->settings : [];
             $gov = is_array($mtSettings['org_governance'] ?? null) ? $mtSettings['org_governance'] : [];

@@ -8,6 +8,7 @@ use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Tenancy\Models\Store;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -256,8 +257,8 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
             ->assertJsonPath('data.welcome_bonus_awarded', 0)
             ->assertJsonPath('data.points', 150);
 
-        // Place ₹1,000 (2 x ₹500) online order -> Base 100 pts * flat 1.0x = 100 earn + 50 first-order bonus = +150 pts!
-        $this->withHeader('X-Customer-Session-Token', $cust['token'])
+        // Place ₹1,000 (2 x ₹500) COD online order -> CRIT-23: COD earns points ONLY on delivery!
+        $placedOrdId = (string) $this->withHeader('X-Customer-Session-Token', $cust['token'])
             ->postJson("/api/v1/public/stores/{$this->slug}/checkout", [
                 'customer_name' => 'Priya Nair',
                 'customer_phone' => $cust['phone'],
@@ -265,7 +266,29 @@ class LoyaltyJoinAndOnlineReturnsFlowTest extends TestCase
                 'payment_method' => 'cod',
                 'address' => '15 Jubilee Hills',
                 'lines' => [['store_item_id' => $this->returnableItemId, 'qty' => 2]],
-            ])->assertCreated();
+            ])->assertCreated()->json('data.id');
+
+        // Before delivery, COD order must NOT have credited earn points yet (welcome 150 pts only)
+        $this->withHeader('X-Customer-Session-Token', $cust['token'])
+            ->getJson("/api/v1/public/stores/{$this->slug}/customer/loyalty")
+            ->assertOk()
+            ->assertJsonPath('data.points', 150);
+
+        // Deliver the COD order via canonical transitions (as owner) -> triggers Base 100 pts + 50 first-order bonus = +150 pts!
+        $this->flushHeaders();
+        $this->app['auth']->forgetGuards();
+        $this->loginAsPrimaryOwner();
+        foreach (['accepted', 'packing', 'ready', 'out_for_delivery'] as $st) {
+            $this->postJson("/api/v1/orders/{$placedOrdId}/transitions", ['to' => $st])->assertOk();
+        }
+        $otpEnc = DB::table('deliveries')->where('order_id', $placedOrdId)->value('otp_encrypted');
+        $deliveryOtp = $otpEnc ? Crypt::decryptString((string) $otpEnc) : null;
+        $this->postJson("/api/v1/orders/{$placedOrdId}/transitions", array_filter([
+            'to' => 'delivered',
+            'otp' => $deliveryOtp,
+            'delivery_code' => $deliveryOtp,
+        ]))->assertOk();
+        $this->postJson('/api/v1/auth/staff/logout')->assertOk();
 
         // Total balance must be 150 (welcome) + 100 (flat 1.0x earn) + 50 (first-order) = 300 pts (₹300 = 30000 paise)
         $loyaltyRes = $this->withHeader('X-Customer-Session-Token', $cust['token'])

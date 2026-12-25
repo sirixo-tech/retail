@@ -2,6 +2,7 @@
 
 namespace App\Modules\Documents\Services;
 
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 
@@ -65,7 +66,10 @@ class DocumentPdfService
             $hsn = $this->esc($line['hsn'] ?? '—');
             $qty = $this->esc($line['qty'] ?? 1);
             $unitPrice = $this->inr((int) ($line['unit_price_paise'] ?? 0));
-            $taxPct = number_format(((int) ($line['gst_bps'] ?? 0)) / 100, 1).'%';
+            $gstBps = (int) ($line['gst_bps'] ?? 0);
+            $cessBps = (int) ($line['cess_bps'] ?? 0);
+            $taxPct = number_format($gstBps / 100, 1).'%'
+                .($cessBps > 0 ? ' + '.number_format($cessBps / 100, 1).'% Cess' : '');
             $lineTotal = $this->inr((int) ($line['total_paise'] ?? 0));
             $rowsHtml .= "<tr>
                 <td class='c'>{$i}</td>
@@ -80,11 +84,13 @@ class DocumentPdfService
 
         $taxableSubtotalPaise = (int) ($data['subtotal_paise'] ?? 0);
         $discountPaise = (int) ($data['discount_paise'] ?? 0);
-        $grossBeforeDiscountPaise = $discountPaise > 0
-            ? ($taxableSubtotalPaise + $discountPaise)
-            : $taxableSubtotalPaise;
+        $loyaltyDiscountPaise = max(0, (int) ($data['loyalty_discount_paise'] ?? 0));
+        $commercialDiscountPaise = array_key_exists('commercial_discount_paise', $data)
+            ? max(0, (int) $data['commercial_discount_paise'])
+            : max(0, $discountPaise - $loyaltyDiscountPaise);
+        $shippingPaise = max(0, (int) ($data['shipping_paise'] ?? 0));
+        $tipPaise = max(0, (int) ($data['tip_paise'] ?? 0));
         $subtotal = $this->inr($taxableSubtotalPaise);
-        $grossFormatted = $this->inr($grossBeforeDiscountPaise);
         $cgstPaise = (int) ($data['cgst_paise'] ?? 0);
         $sgstPaise = (int) ($data['sgst_paise'] ?? 0);
         $igstPaise = (int) ($data['igst_paise'] ?? 0);
@@ -93,47 +99,80 @@ class DocumentPdfService
         $grandTotal = $this->inr((int) ($data['total_paise'] ?? 0));
         $footer = $this->esc($data['footer'] ?? 'Thank you for shopping with us!');
         $logoDataUri = (string) ($data['logo_data_uri'] ?? '');
-        $logoHtml = ($logoDataUri !== '' && str_starts_with($logoDataUri, 'data:image/'))
+        $logoHtml = ($logoDataUri !== '' && preg_match('/^data:image\/(?:png|jpeg|jpg|webp);base64,/i', $logoDataUri) === 1)
             ? '<img src="'.$this->esc($logoDataUri).'" alt="" style="max-height:42px;max-width:140px;margin-bottom:6px;display:block;" />'
             : '';
 
-        // Statutory Indian GST Rule 46 HSN / Tax-Rate Breakup Table (FLOW-23)
+        // Statutory Indian GST Rule 46 HSN / Tax-Rate Breakup Table (HIGH-09: strictly use persisted line snapshots; zero back-division!)
         $hsnGroups = [];
         $isInterstate = $igstPaise > 0;
+        $isInclusiveMode = ($data['is_tax_inclusive'] ?? true) !== false;
+        $hasAnyCess = $cessPaise > 0;
+        $fallbackCalculator = null;
+
         foreach ($lines as $line) {
             $hsnCode = trim((string) ($line['hsn'] ?? '—')) ?: '—';
             $gstBps = max(0, (int) ($line['gst_bps'] ?? 0));
-            $lineAmt = (int) ($line['total_paise'] ?? 0);
-            $key = $hsnCode.'|'.$gstBps;
-            if (! isset($hsnGroups[$key])) {
-                $hsnGroups[$key] = ['hsn' => $hsnCode, 'gst_bps' => $gstBps, 'gross' => 0];
+            $cessBps = max(0, (int) ($line['cess_bps'] ?? 0));
+            if (array_key_exists('taxable_paise', $line)) {
+                $lineTaxable = (int) $line['taxable_paise'];
+                $lineCgst = (int) ($line['cgst_paise'] ?? 0);
+                $lineSgst = (int) ($line['sgst_paise'] ?? 0);
+                $lineIgst = (int) ($line['igst_paise'] ?? 0);
+                $lineCess = (int) ($line['cess_paise'] ?? 0);
+            } else {
+                $fallbackCalculator ??= app(OrderTaxCalculator::class);
+                $lineAmt = (int) ($line['total_paise'] ?? 0);
+                $split = $fallbackCalculator->splitAmount($lineAmt, $gstBps, $cessBps, $isInclusiveMode, $isInterstate);
+                $lineTaxable = $split['taxable_paise'];
+                $lineCgst = $split['cgst_paise'];
+                $lineSgst = $split['sgst_paise'];
+                $lineIgst = $split['igst_paise'];
+                $lineCess = $split['cess_paise'];
             }
-            $hsnGroups[$key]['gross'] += $lineAmt;
+            if ($lineCess > 0) {
+                $hasAnyCess = true;
+            }
+            $key = $hsnCode.'|'.$gstBps.'|'.$cessBps;
+            if (! isset($hsnGroups[$key])) {
+                $hsnGroups[$key] = [
+                    'hsn' => $hsnCode,
+                    'gst_bps' => $gstBps,
+                    'cess_bps' => $cessBps,
+                    'taxable' => 0,
+                    'cgst' => 0,
+                    'sgst' => 0,
+                    'igst' => 0,
+                    'cess' => 0,
+                ];
+            }
+            $hsnGroups[$key]['taxable'] += $lineTaxable;
+            $hsnGroups[$key]['cgst'] += $lineCgst;
+            $hsnGroups[$key]['sgst'] += $lineSgst;
+            $hsnGroups[$key]['igst'] += $lineIgst;
+            $hsnGroups[$key]['cess'] += $lineCess;
         }
         $hsnTableHtml = '';
         if (! $isComposition && $hsnGroups !== []) {
             $hsnRows = '';
             foreach ($hsnGroups as $g) {
                 $ratePct = $g['gst_bps'] / 100;
-                $taxable = $g['gst_bps'] > 0
-                    ? (int) round($g['gross'] / (1 + ($g['gst_bps'] / 10000)))
-                    : $g['gross'];
-                $taxAmt = max(0, $g['gross'] - $taxable);
-                $igstCol = $isInterstate ? $taxAmt : 0;
-                $cgstCol = $isInterstate ? 0 : (int) floor($taxAmt / 2);
-                $sgstCol = $isInterstate ? 0 : ($taxAmt - $cgstCol);
+                $taxAmt = $g['cgst'] + $g['sgst'] + $g['igst'] + $g['cess'];
                 $hsnEsc = $this->esc($g['hsn']);
                 $rateLabel = number_format($ratePct, 1).'%';
+                $cessCell = $hasAnyCess ? "<td class='r'>{$this->inr($g['cess'])}</td>" : '';
                 $hsnRows .= "<tr>
                     <td class='c'>{$hsnEsc}</td>
-                    <td class='r'>{$this->inr($taxable)}</td>
+                    <td class='r'>{$this->inr($g['taxable'])}</td>
                     <td class='r'>{$rateLabel}</td>
-                    <td class='r'>{$this->inr($cgstCol)}</td>
-                    <td class='r'>{$this->inr($sgstCol)}</td>
-                    <td class='r'>{$this->inr($igstCol)}</td>
+                    <td class='r'>{$this->inr($g['cgst'])}</td>
+                    <td class='r'>{$this->inr($g['sgst'])}</td>
+                    <td class='r'>{$this->inr($g['igst'])}</td>
+                    {$cessCell}
                     <td class='r'><strong>{$this->inr($taxAmt)}</strong></td>
                 </tr>";
             }
+            $cessHeader = $hasAnyCess ? '<th class="r">Cess</th>' : '';
             $hsnTableHtml = <<<HSN
   <div style="margin-top: 14px; page-break-inside: avoid;">
     <div class="meta-label" style="margin-bottom: 4px;">GST / HSN Tax Breakup Summary</div>
@@ -146,6 +185,7 @@ class DocumentPdfService
           <th class="r">CGST</th>
           <th class="r">SGST</th>
           <th class="r">IGST</th>
+          {$cessHeader}
           <th class="r">Total Tax</th>
         </tr>
       </thead>
@@ -180,11 +220,18 @@ HSN;
                 $taxRows .= "<tr><td class='muted'>Cess</td><td class='r'>{$this->inr($cessPaise)}</td></tr>";
             }
         }
-        $grossRow = $discountPaise > 0
-            ? "<tr><td class='muted'>Gross Amount</td><td class='r'>{$grossFormatted}</td></tr>"
+        $grossRow = '';
+        $discountRow = $commercialDiscountPaise > 0
+            ? "<tr><td class='muted'>Discount (Pre-Tax Applied)</td><td class='r' style='color:#dc2626;'>-{$this->inr($commercialDiscountPaise)}</td></tr>"
             : '';
-        $discountRow = $discountPaise > 0
-            ? "<tr><td class='muted'>Less: Discount</td><td class='r' style='color:#dc2626;'>-{$this->inr($discountPaise)}</td></tr>"
+        $shippingRow = $shippingPaise > 0
+            ? "<tr><td class='muted'>Shipping / Delivery</td><td class='r'>{$this->inr($shippingPaise)}</td></tr>"
+            : '';
+        $loyaltyRow = $loyaltyDiscountPaise > 0
+            ? "<tr><td class='muted'>Less: Loyalty Points</td><td class='r' style='color:#dc2626;'>-{$this->inr($loyaltyDiscountPaise)}</td></tr>"
+            : '';
+        $tipRow = $tipPaise > 0
+            ? "<tr><td class='muted'>Rider Tip (Pass-through)</td><td class='r'>{$this->inr($tipPaise)}</td></tr>"
             : '';
         $roundingRow = $roundingPaise !== 0
             ? "<tr><td class='muted'>Round Off</td><td class='r'>{$this->inr($roundingPaise)}</td></tr>"
@@ -298,6 +345,9 @@ HSN;
           {$discountRow}
           <tr><td class="muted">Taxable Value</td><td class="r">{$subtotal}</td></tr>
           {$taxRows}
+          {$shippingRow}
+          {$loyaltyRow}
+          {$tipRow}
           {$roundingRow}
           <tr class="grand"><td>Grand Total</td><td class="r">{$grandTotal}</td></tr>
         </table>

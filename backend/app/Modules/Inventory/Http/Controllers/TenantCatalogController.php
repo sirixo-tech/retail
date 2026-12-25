@@ -1622,10 +1622,18 @@ class TenantCatalogController
                 } catch (\Throwable) {
                     return ApiResponse::error('validation.invalid_date', 'Invalid effective_from or starts_at date format.', 422);
                 }
-                DB::table('store_item_prices')
+                $expireQuery = DB::table('store_item_prices')
                     ->where('store_item_id', $row->id)
-                    ->whereNull('ends_at')
-                    ->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
+                    ->where(function ($q) use ($priceListId): void {
+                        $q->where('price_list_id', $priceListId)->orWhereNull('price_list_id');
+                    })
+                    ->whereNull('ends_at');
+                if (Schema::hasColumn('store_item_prices', 'min_qty')) {
+                    $expireQuery->where(function ($q): void {
+                        $q->where('min_qty', '<=', 1)->orWhereNull('min_qty');
+                    });
+                }
+                $expireQuery->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
 
                 DB::table('store_item_prices')->insert([
                     'id' => (string) Str::uuid7(),
@@ -2754,6 +2762,8 @@ class TenantCatalogController
             $cgstRateParsed = $this->parseDecimalField((string) ($row['cgst_rate'] ?? ''));
             $sgstRateParsed = $this->parseDecimalField((string) ($row['sgst_rate'] ?? ''));
             $gstBpsParsed = $this->parseDecimalField((string) ($row['gst_bps'] ?? ''));
+            $cessBpsParsed = $this->parseDecimalField((string) ($row['cess_bps'] ?? ''));
+            $cessRateParsed = $this->parseDecimalField((string) ($row['cess_rate'] ?? ''));
 
             if (! $priceParsed['valid']) {
                 $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Selling price must be a valid number.'];
@@ -2849,6 +2859,27 @@ class TenantCatalogController
                     continue;
                 }
                 $gstBps = (int) round($totalTaxPct * 100);
+            }
+
+            // Decision D5: Optional Cess validation (0..10000 bps or 0..100%)
+            $hasCess = ! $cessBpsParsed['empty'] || ! $cessRateParsed['empty'];
+            $cessBps = 0;
+            if (! $cessBpsParsed['empty']) {
+                if (! $cessBpsParsed['valid'] || $cessBpsParsed['value'] < 0 || $cessBpsParsed['value'] > 10000) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Cess (bps) must be between 0 and 10000.'];
+                    $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
+
+                    continue;
+                }
+                $cessBps = (int) round($cessBpsParsed['value']);
+            } elseif (! $cessRateParsed['empty']) {
+                if (! $cessRateParsed['valid'] || $cessRateParsed['value'] < 0 || $cessRateParsed['value'] > 100) {
+                    $skipped[] = ['row' => $rowNum, 'sku' => $sku, 'name' => $name, 'reason' => 'Cess rate must be between 0% and 100%.'];
+                    $this->maybeReportProgress($onProgress, $index + 1, $added, $updated, count($skipped));
+
+                    continue;
+                }
+                $cessBps = (int) round($cessRateParsed['value'] * 100);
             }
 
             $pricePaise = ! $priceParsed['empty'] ? (int) round($priceParsed['value'] * 100) : 0;
@@ -2955,6 +2986,8 @@ class TenantCatalogController
                             'cost_paise' => $costPaise,
                             'has_gst' => $hasGst,
                             'gst_bps' => $gstBps,
+                            'has_cess' => $hasCess,
+                            'cess_bps' => $cessBps,
                             'has_opening_stock' => ! $openingParsed['empty'],
                             'opening_qty' => $openingParsed['value'],
                             'has_reorder_level' => ! $reorderParsed['empty'],
@@ -3076,6 +3109,9 @@ class TenantCatalogController
                     if ($hasHsnCol && $hsn !== '') {
                         $postUpdate['hsn_code'] = $hsn;
                     }
+                    if ($hasCess && Schema::hasColumn('store_items', 'cess_bps')) {
+                        $postUpdate['cess_bps'] = $cessBps;
+                    }
 
                     // Automatically link to published Global Catalog master product if barcode/SKU matches
                     $gtinCandidate = $barcode !== '' ? $barcode : $sku;
@@ -3173,6 +3209,9 @@ class TenantCatalogController
             }
             if ($fields['has_gst']) {
                 $updateCols['gst_bps'] = (int) $fields['gst_bps'];
+            }
+            if (! empty($fields['has_cess']) && Schema::hasColumn('store_items', 'cess_bps')) {
+                $updateCols['cess_bps'] = (int) $fields['cess_bps'];
             }
             if ($fields['has_cost']) {
                 $updateCols['cost_paise'] = (int) $fields['cost_paise'];
@@ -3345,10 +3384,18 @@ class TenantCatalogController
 
             $priceListId = $this->defaultPriceListId((string) $store->tenant_id);
             $effectiveAt = now();
-            DB::table('store_item_prices')
+            $expireQuery = DB::table('store_item_prices')
                 ->where('store_item_id', $existing->id)
-                ->whereNull('ends_at')
-                ->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
+                ->where(function ($q) use ($priceListId): void {
+                    $q->where('price_list_id', $priceListId)->orWhereNull('price_list_id');
+                })
+                ->whereNull('ends_at');
+            if (Schema::hasColumn('store_item_prices', 'min_qty')) {
+                $expireQuery->where(function ($q): void {
+                    $q->where('min_qty', '<=', 1)->orWhereNull('min_qty');
+                });
+            }
+            $expireQuery->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
 
             DB::table('store_item_prices')->insert([
                 'id' => (string) Str::uuid7(),
@@ -3817,42 +3864,109 @@ class TenantCatalogController
             ? $data['rows']
             : $this->csv((string) ($data['csv'] ?? ''));
 
+        $defaultPriceListId = $this->defaultPriceListId((string) $store->tenant_id);
+        $hasMinQty = Schema::hasColumn('store_item_prices', 'min_qty');
         $updated = 0;
         $skipped = [];
+        $priceErrors = [];
+        $prepared = [];
+
         foreach ($rawRows as $index => $rawRow) {
+            $lineNum = $index + 2;
             $row = $this->normaliseImportRow((array) $rawRow);
-            $item = DB::table('store_items')->where('store_id', $store->id)->where('sku', trim((string) ($row['code'] ?? '')))->first();
-            $price = $this->rupees((string) ($row['retail_price'] ?? $row['price'] ?? ''));
-            $mrp = $this->rupees((string) ($row['mrp'] ?? '')) ?: $price;
             $startsAt = trim((string) ($row['effective_from'] ?? $row['starts_at'] ?? ''));
             if ($startsAt === '') {
                 return ApiResponse::error('validation.failed', 'Enter the date and time this price starts.', 422);
             }
-            if (! $item || $price < 1) {
-                $skipped[] = ['line' => $index + 2, 'reason' => 'No matching product code.'];
+            try {
+                $effectiveAt = Carbon::parse($startsAt);
+            } catch (\Throwable) {
+                return ApiResponse::error('validation.invalid_date', "Invalid effective_from or starts_at date '{$startsAt}' on line {$lineNum}.", 422);
+            }
+
+            $rawPrice = trim((string) ($row['retail_price'] ?? $row['price'] ?? ''));
+            $priceParsed = $this->parseDecimalField($rawPrice);
+            if ($priceParsed['empty'] || ! $priceParsed['valid'] || $priceParsed['value'] <= 0) {
+                $priceErrors[] = ['line' => $lineNum, 'sku' => trim((string) ($row['code'] ?? '')), 'error' => "Invalid or non-positive selling price '{$rawPrice}'."];
+
+                continue;
+            }
+            $price = (int) round($priceParsed['value'] * 100);
+
+            $rawMrp = trim((string) ($row['mrp'] ?? ''));
+            $mrpParsed = $this->parseDecimalField($rawMrp);
+            if (! $mrpParsed['empty'] && (! $mrpParsed['valid'] || $mrpParsed['value'] <= 0)) {
+                $priceErrors[] = ['line' => $lineNum, 'sku' => trim((string) ($row['code'] ?? '')), 'error' => "Invalid or non-positive MRP '{$rawMrp}'."];
+
+                continue;
+            }
+            $mrp = ! $mrpParsed['empty'] ? (int) round($mrpParsed['value'] * 100) : $price;
+
+            $costPaise = null;
+            if (isset($row['cost']) && trim((string) $row['cost']) !== '') {
+                $costParsed = $this->parseDecimalField((string) $row['cost']);
+                if (! $costParsed['valid'] || $costParsed['value'] < 0) {
+                    $priceErrors[] = ['line' => $lineNum, 'sku' => trim((string) ($row['code'] ?? '')), 'error' => "Invalid or negative cost price '{$row['cost']}'."];
+
+                    continue;
+                }
+                $costPaise = (int) round($costParsed['value'] * 100);
+            }
+
+            $item = DB::table('store_items')->where('store_id', $store->id)->where('sku', trim((string) ($row['code'] ?? '')))->first();
+            if (! $item) {
+                $skipped[] = ['line' => $lineNum, 'reason' => 'No matching product code.'];
 
                 continue;
             }
             if ($this->isPriceLockedByOrganization($request, $store, (string) $item->id, $item->category_id ? (string) $item->category_id : null)) {
-                $skipped[] = ['line' => $index + 2, 'reason' => 'Selling price is locked by your organization.'];
+                $skipped[] = ['line' => $lineNum, 'reason' => 'Selling price is locked by your organization.'];
 
                 continue;
             }
-            try {
-                $effectiveAt = Carbon::parse($startsAt);
-            } catch (\Throwable) {
-                return ApiResponse::error('validation.invalid_date', "Invalid effective_from or starts_at date '{$startsAt}' on line ".($index + 2).'.', 422);
-            }
-            DB::table('store_item_prices')
+
+            $prepared[] = [
+                'item' => $item,
+                'price' => $price,
+                'mrp' => max($price, $mrp),
+                'cost_paise' => $costPaise,
+                'effective_at' => $effectiveAt,
+            ];
+        }
+
+        if ($priceErrors !== []) {
+            return ApiResponse::error(
+                'validation.invalid_price',
+                'One or more rows contain non-numeric, zero, or negative prices.',
+                422,
+                ['errors' => $priceErrors],
+            );
+        }
+
+        foreach ($prepared as $entry) {
+            $item = $entry['item'];
+            $price = $entry['price'];
+            $mrp = $entry['mrp'];
+            $effectiveAt = $entry['effective_at'];
+
+            $expireQuery = DB::table('store_item_prices')
                 ->where('store_item_id', $item->id)
-                ->whereNull('ends_at')
-                ->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
+                ->where(function ($q) use ($defaultPriceListId): void {
+                    $q->where('price_list_id', $defaultPriceListId)->orWhereNull('price_list_id');
+                })
+                ->whereNull('ends_at');
+            if ($hasMinQty) {
+                $expireQuery->where(function ($q): void {
+                    $q->where('min_qty', '<=', 1)->orWhereNull('min_qty');
+                });
+            }
+            $expireQuery->update(['ends_at' => $effectiveAt->toDateTimeString(), 'updated_at' => now()]);
 
             DB::table('store_item_prices')->insert([
                 'id' => (string) Str::uuid7(),
                 'store_item_id' => $item->id,
-                'price_list_id' => DB::table('price_lists')->where('tenant_id', $store->tenant_id)->where('is_default', true)->value('id'),
-                'mrp_paise' => max($price, $mrp),
+                'price_list_id' => $defaultPriceListId,
+                'mrp_paise' => $mrp,
                 'selling_price_paise' => $price,
                 'starts_at' => $effectiveAt->toDateTimeString(),
                 'ends_at' => null,
@@ -3860,13 +3974,13 @@ class TenantCatalogController
                 'updated_at' => now(),
             ]);
             AuditLog::write($store->tenant_id, $request->user()?->id, 'price.scheduled', (string) $item->id, [
-                'mrp_paise' => max($price, $mrp),
+                'mrp_paise' => $mrp,
                 'selling_price_paise' => $price,
                 'starts_at' => $effectiveAt->toIso8601String(),
             ]);
-            if (isset($row['cost']) && $row['cost'] !== '') {
+            if ($entry['cost_paise'] !== null) {
                 DB::table('store_items')->where('id', $item->id)->update([
-                    'cost_paise' => $this->rupees((string) $row['cost']),
+                    'cost_paise' => $entry['cost_paise'],
                     'updated_at' => now(),
                 ]);
             }
@@ -4030,6 +4144,8 @@ class TenantCatalogController
             'cgst_rate' => $lower['cgst_rate'] ?? ($lower['cgst'] ?? ''),
             'sgst_rate' => $lower['sgst_rate'] ?? ($lower['sgst'] ?? ''),
             'gst_bps' => $lower['gst_bps'] ?? '',
+            'cess_bps' => $lower['cess_bps'] ?? '',
+            'cess_rate' => $lower['cess_rate'] ?? ($lower['cess'] ?? ($lower['cess_pct'] ?? '')),
             'hsn' => $lower['hsn'] ?? ($lower['hsn_code'] ?? ''),
             'discount_pct' => $lower['discount_pct'] ?? ($lower['discount_percent'] ?? ($lower['discount'] ?? '')),
             'discount_paise' => $lower['discount_paise'] ?? '',
@@ -4488,7 +4604,7 @@ class TenantCatalogController
         $latestPrice = ActiveItemPrice::forItem((string) $row->id);
 
         $master = ! empty($row->master_product_id)
-            ? DB::table('products')->where('id', $row->master_product_id)->first(['name', 'image_url', 'description', 'reference_mrp_paise'])
+            ? Product::query()->where('id', $row->master_product_id)->first(['name', 'image_url', 'description', 'reference_mrp_paise'])
             : null;
 
         // Cross-location stock across all warehouses & stores in this tenant matching SKU or master_product_id

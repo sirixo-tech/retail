@@ -59,11 +59,13 @@ export interface PrintableStorefrontOrder {
         cgst_paise?: number | null;
         sgst_paise?: number | null;
         igst_paise?: number | null;
+        cess_paise?: number | null;
         tax_paise?: number | null;
         cgst_pct?: number | null;
         sgst_pct?: number | null;
         igst_pct?: number | null;
         tax_inclusive?: boolean | null;
+        is_tax_inclusive?: boolean | null;
       }
     | null;
   subtotal_paise?: number | null;
@@ -75,10 +77,12 @@ export interface PrintableStorefrontOrder {
   cgst_paise?: number | null;
   sgst_paise?: number | null;
   igst_paise?: number | null;
+  cess_paise?: number | null;
   cgst_pct?: number | null;
   sgst_pct?: number | null;
   igst_pct?: number | null;
   tax_inclusive?: boolean | null;
+  is_tax_inclusive?: boolean | null;
   total_paise: number;
   coupon_code?: string | null;
   delivery_slot?: string | null;
@@ -94,6 +98,7 @@ export interface PrintableStoreInfo {
   phone?: string | null;
   email?: string | null;
   gstin?: string | null;
+  isCompositionDealer?: boolean | null;
   currencySymbol?: string | null;
   primaryColor?: string | null;
   footerNote?: string | null;
@@ -104,6 +109,7 @@ export interface ResolvedOrderTaxBreakdown {
   cgstPaise: number;
   sgstPaise: number;
   igstPaise: number;
+  cessPaise: number;
   cgstPct: number | null;
   sgstPct: number | null;
   igstPct: number | null;
@@ -280,6 +286,7 @@ export function resolveOrderTaxBreakdown(
       cgstPaise: 0,
       sgstPaise: 0,
       igstPaise: 0,
+      cessPaise: 0,
       cgstPct: null,
       sgstPct: null,
       igstPct: null,
@@ -296,23 +303,31 @@ export function resolveOrderTaxBreakdown(
   let cgstPaise = toSafeInt(order.cgst_paise ?? snap?.cgst_paise);
   let sgstPaise = toSafeInt(order.sgst_paise ?? snap?.sgst_paise);
   const igstPaise = toSafeInt(order.igst_paise ?? snap?.igst_paise);
+  const cessPaise = toSafeInt(order.cess_paise ?? snap?.cess_paise);
   const explicitTax = toSafeInt(order.tax_paise ?? snap?.tax_paise);
 
   let taxPaise = explicitTax;
   if (igstPaise > 0) {
-    taxPaise = Math.max(taxPaise, igstPaise);
+    taxPaise = Math.max(taxPaise, igstPaise + cessPaise);
   } else if (cgstPaise > 0 || sgstPaise > 0) {
-    taxPaise = Math.max(taxPaise, cgstPaise + sgstPaise);
-  } else if (taxPaise > 0) {
-    cgstPaise = Math.floor(taxPaise / 2);
-    sgstPaise = taxPaise - cgstPaise;
+    taxPaise = Math.max(taxPaise, cgstPaise + sgstPaise + cessPaise);
+  } else if (taxPaise > cessPaise) {
+    const gstOnly = taxPaise - cessPaise;
+    cgstPaise = Math.floor(gstOnly / 2);
+    sgstPaise = gstOnly - cgstPaise;
+  } else if (cessPaise > 0) {
+    taxPaise = Math.max(taxPaise, cessPaise);
   }
 
   const cgstPct = toOptionalPct(order.cgst_pct ?? snap?.cgst_pct);
   const sgstPct = toOptionalPct(order.sgst_pct ?? snap?.sgst_pct);
   const igstPct = toOptionalPct(order.igst_pct ?? snap?.igst_pct);
 
-  const explicitInclusive = order.tax_inclusive ?? snap?.tax_inclusive;
+  const explicitInclusive =
+    order.is_tax_inclusive ??
+    order.tax_inclusive ??
+    snap?.is_tax_inclusive ??
+    snap?.tax_inclusive;
   let taxInclusive = true;
   if (typeof explicitInclusive === "boolean") {
     taxInclusive = explicitInclusive;
@@ -320,7 +335,8 @@ export function resolveOrderTaxBreakdown(
     const baseWithoutTax =
       (order.subtotal_paise || 0) +
       (order.delivery_fee_paise || 0) +
-      (order.packaging_fee_paise || 0) -
+      (order.packaging_fee_paise || 0) +
+      (order.tip_paise || 0) -
       (order.discount_paise || 0);
     if (Math.abs(baseWithoutTax + taxPaise - (order.total_paise || 0)) <= 2) {
       taxInclusive = false;
@@ -332,6 +348,7 @@ export function resolveOrderTaxBreakdown(
     cgstPaise,
     sgstPaise,
     igstPaise,
+    cessPaise,
     cgstPct,
     sgstPct,
     igstPct,
@@ -416,6 +433,11 @@ export function printStorefrontOrderReceipt(
       error: "Please allow popups for this site to open the printable receipt.",
     };
   }
+  try {
+    win.opener = null;
+  } catch {
+    // Ignore cross-origin opener restrictions
+  }
 
   const currency = storeInfo?.currencySymbol?.trim() || "₹";
   const accent =
@@ -487,8 +509,9 @@ export function printStorefrontOrderReceipt(
     : "CONFIRMED";
 
   const tax = resolveOrderTaxBreakdown(order);
-  const isTaxInvoice = Boolean(storeGstin || buyerGstin || tax.taxPaise > 0 || invoiceNumber);
-  const docTitle = isTaxInvoice ? "TAX INVOICE" : "ORDER RECEIPT";
+  const isComposition = Boolean(storeInfo?.isCompositionDealer);
+  const isTaxInvoice = !isComposition && Boolean(storeGstin || buyerGstin || tax.taxPaise > 0 || invoiceNumber);
+  const docTitle = isComposition ? "BILL OF SUPPLY" : isTaxInvoice ? "TAX INVOICE" : "ORDER RECEIPT";
 
   const rawLines = Array.isArray(order.lines) ? order.lines : [];
   const computedLinesSubtotal = rawLines.reduce((sum, ln) => {
@@ -516,7 +539,8 @@ export function printStorefrontOrderReceipt(
   const packagingFeePaise = Math.max(0, Number(order.packaging_fee_paise ?? 0));
   const discountPaise = Math.max(0, Number(order.discount_paise ?? 0));
   const tipPaise = Math.max(0, Number(order.tip_paise ?? 0));
-  const grandTotalPaise = Math.max(0, Number(order.total_paise ?? 0)) + tipPaise;
+  // HIGH-09: `PlaceOrder.php` already includes `tip_paise` inside `order.total_paise`; never add it a second time!
+  const grandTotalPaise = Math.max(0, Number(order.total_paise ?? 0));
 
   const linesHtml =
     rawLines.length > 0
@@ -607,6 +631,14 @@ export function printStorefrontOrderReceipt(
           </tr>
         `);
       }
+    }
+    if (tax.cessPaise > 0) {
+      parts.push(`
+        <tr class="tax-row">
+          <td>GST Cess${tax.taxInclusive ? " (incl.)" : ""}</td>
+          <td class="col-num">${escapeHtml(formatMoney(tax.cessPaise, currency))}</td>
+        </tr>
+      `);
     }
     parts.push(`
       <tr class="tax-total-row">

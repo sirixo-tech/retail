@@ -15,6 +15,7 @@ use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Pos\Services\MaskedCallingService;
+use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BusinessModules;
@@ -37,22 +38,18 @@ class DeliveryDeskController
     public function publicMessages(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'number' => ['required', 'string', 'max:64'],
+            'number' => ['required_without:order_id', 'nullable', 'string', 'max:64'],
+            'order_id' => ['nullable', 'uuid'],
+            'store_slug' => ['nullable', 'string', 'max:120'],
+            'slug' => ['nullable', 'string', 'max:120'],
             'tracking_token' => ['nullable', 'string', 'max:128'],
             'token' => ['nullable', 'string', 'max:128'],
         ]);
-        $order = app(TenantContext::class)->withoutTenantScope(fn () => $this->orderByNumber($data['number']));
-        if (! $order) {
-            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        $resolved = $this->resolveAndAuthorizePublicChatOrder($request, $data);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
-
-        if (! $this->authorizePublicOrderChat($request, $order, $data['tracking_token'] ?? $data['token'] ?? null)) {
-            return ApiResponse::error(
-                'auth.unauthorized',
-                'A valid order tracking token or authenticated customer/driver session is required.',
-                401,
-            );
-        }
+        $order = $resolved['order'];
 
         $messages = app(TenantContext::class)->actingAsTenant(
             (string) $order->tenant_id,
@@ -69,40 +66,38 @@ class DeliveryDeskController
     public function publicSend(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'number' => ['required', 'string', 'max:64'],
+            'number' => ['required_without:order_id', 'nullable', 'string', 'max:64'],
+            'order_id' => ['nullable', 'uuid'],
+            'store_slug' => ['nullable', 'string', 'max:120'],
+            'slug' => ['nullable', 'string', 'max:120'],
             'body' => ['required', 'string', 'max:1000'],
             'tracking_token' => ['nullable', 'string', 'max:128'],
             'token' => ['nullable', 'string', 'max:128'],
         ]);
-        $order = app(TenantContext::class)->withoutTenantScope(fn () => $this->orderByNumber($data['number']));
-        if (! $order) {
-            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        $resolved = $this->resolveAndAuthorizePublicChatOrder($request, $data);
+        if ($resolved instanceof JsonResponse) {
+            return $resolved;
         }
-
-        if (! $this->authorizePublicOrderChat($request, $order, $data['tracking_token'] ?? $data['token'] ?? null)) {
-            return ApiResponse::error(
-                'auth.unauthorized',
-                'A valid order tracking token or authenticated customer/driver session is required.',
-                401,
-            );
-        }
+        $order = $resolved['order'];
+        $actor = $resolved['actor'];
 
         $body = trim($data['body']);
         if ($body === '') {
             return ApiResponse::error('validation.failed', 'Write a message first.', 422);
         }
 
-        $messages = app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order, $body) {
-            $this->insertMessage($order, 'customer', (string) ($order->customer_name ?: 'Customer'), $body);
+        $messages = app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order, $actor, $body) {
+            $sender = (string) ($actor['sender'] ?? 'customer');
+            $senderName = trim((string) ($actor['sender_name'] ?? '')) ?: ($sender === 'partner' ? 'Delivery partner' : 'Customer');
+            $this->insertMessage($order, $sender, $senderName, $body);
 
-            if (! empty($order->delivery_staff_id)) {
+            if ($sender === 'customer' && ! empty($order->delivery_staff_id)) {
                 try {
                     $driverUserId = DB::table('staff_profiles')
                         ->where('tenant_id', $order->tenant_id)
                         ->where('id', $order->delivery_staff_id)
                         ->value('user_id');
                     if ($driverUserId) {
-                        $senderName = trim((string) ($order->customer_name ?: 'Customer'));
                         app(StoreOrderNotifier::class)->sendDriverPush(
                             (string) $order->tenant_id,
                             [(string) $driverUserId],
@@ -127,10 +122,73 @@ class DeliveryDeskController
     }
 
     /**
-     * Authorize public order chat via HMAC tracking_token, authenticated customer session owning the order,
-     * or authenticated driver session assigned to the order (SEC-18).
+     * CRIT-14: Tenant-scoped & collision-proof order lookup + authorization for public delivery chat.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{order: object, actor: array{sender: string, sender_name: string}}|JsonResponse
      */
-    private function authorizePublicOrderChat(Request $request, object $order, ?string $inputToken = null): bool
+    private function resolveAndAuthorizePublicChatOrder(Request $request, array $data): array|JsonResponse
+    {
+        $storeSlug = trim((string) ($data['store_slug'] ?? $data['slug'] ?? ''));
+        $orderId = isset($data['order_id']) ? trim((string) $data['order_id']) : '';
+        $number = isset($data['number']) ? trim((string) $data['number']) : '';
+        $inputToken = $data['tracking_token'] ?? $data['token'] ?? null;
+
+        $candidates = app(TenantContext::class)->withoutTenantScope(function () use ($storeSlug, $orderId, $number) {
+            $scopedTenantId = null;
+            if ($storeSlug !== '') {
+                $store = Store::resolvePublic($storeSlug);
+                if (! $store) {
+                    return collect();
+                }
+                $scopedTenantId = (string) $store->tenant_id;
+            }
+
+            $query = DB::table('orders');
+            if ($scopedTenantId !== null) {
+                $query->where('tenant_id', $scopedTenantId);
+            }
+            if ($orderId !== '' && Str::isUuid($orderId)) {
+                $query->where('id', $orderId);
+            } elseif ($number !== '') {
+                $query->where(function ($q) use ($number): void {
+                    $q->where('number', $number);
+                    if (Str::isUuid($number)) {
+                        $q->orWhere('id', $number);
+                    }
+                });
+            } else {
+                return collect();
+            }
+
+            return $query->orderByDesc('created_at')->limit(25)->get();
+        });
+
+        if ($candidates->isEmpty()) {
+            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+        }
+
+        foreach ($candidates as $candidate) {
+            $actor = $this->authorizePublicOrderChatActor($request, $candidate, $inputToken);
+            if ($actor !== null) {
+                return ['order' => $candidate, 'actor' => $actor];
+            }
+        }
+
+        return ApiResponse::error(
+            'auth.unauthorized',
+            'A valid order tracking token or authenticated customer/driver session is required.',
+            401,
+        );
+    }
+
+    /**
+     * Authorize public order chat via HMAC tracking_token, authenticated customer session owning the order,
+     * or authenticated driver session assigned to the order (SEC-18 / CRIT-14).
+     *
+     * @return array{sender: string, sender_name: string}|null
+     */
+    private function authorizePublicOrderChatActor(Request $request, object $order, ?string $inputToken = null): ?array
     {
         $customerAuth = app(StorefrontCustomerAuthService::class);
         $presentedToken = trim((string) (
@@ -143,7 +201,10 @@ class DeliveryDeskController
         ));
 
         if ($presentedToken !== '' && $customerAuth->verifyOrderTrackingToken((string) $order->id, (string) $order->tenant_id, $presentedToken)) {
-            return true;
+            return [
+                'sender' => 'customer',
+                'sender_name' => (string) ($order->customer_name ?: 'Customer'),
+            ];
         }
 
         $resolvedCustomer = app(TenantContext::class)->actingAsTenant(
@@ -153,12 +214,18 @@ class DeliveryDeskController
         if ($resolvedCustomer && (string) $resolvedCustomer['session']->tenant_id === (string) $order->tenant_id) {
             $customer = $resolvedCustomer['customer'];
             if (! empty($order->customer_id) && (string) $order->customer_id === (string) $customer->id) {
-                return true;
+                return [
+                    'sender' => 'customer',
+                    'sender_name' => (string) ($customer->name ?: ($order->customer_name ?: 'Customer')),
+                ];
             }
             $custPhone = $customerAuth->normalizePhone10((string) ($customer->phone_e164 ?? ''));
             $orderPhone = $customerAuth->normalizePhone10((string) ($order->customer_phone ?? ''));
             if (strlen($custPhone) === 10 && $custPhone === $orderPhone) {
-                return true;
+                return [
+                    'sender' => 'customer',
+                    'sender_name' => (string) ($customer->name ?: ($order->customer_name ?: 'Customer')),
+                ];
             }
         }
 
@@ -168,11 +235,14 @@ class DeliveryDeskController
             if ((string) $driverTenantId === (string) $order->tenant_id
                 && ! empty($order->delivery_staff_id)
                 && (string) $order->delivery_staff_id === (string) $driverProfile->id) {
-                return true;
+                return [
+                    'sender' => 'partner',
+                    'sender_name' => (string) ($driverProfile->display_name ?: ($order->delivery_staff_name ?: 'Delivery partner')),
+                ];
             }
         }
 
-        return false;
+        return null;
     }
 
     public function dashboard(Request $request): JsonResponse
@@ -202,7 +272,9 @@ class DeliveryDeskController
             'on_road' => $onRoad->count(),
             'delivered_today' => $deliveredToday->count(),
             'collect_paise' => (int) $collect,
-            'orders' => $assigned->sortByDesc('created_at')->take(12)->map(fn ($order) => $this->orderCard($order))->values(),
+            'orders' => $assigned->sortByDesc('created_at')->take(12)->map(
+                fn ($order) => $this->orderCard($order, $this->shouldRedactCustomerPhoneForOrder($order, (string) $tenantId))
+            )->values(),
         ]);
     }
 
@@ -226,14 +298,16 @@ class DeliveryDeskController
             ->unique('order_id')
             ->keyBy('order_id');
 
-        $threads = $orders->map(function ($order) use ($latest) {
+        $threads = $orders->map(function ($order) use ($latest, $tenantId) {
             $message = $latest->get($order->id);
+            $redactPhone = $this->shouldRedactCustomerPhoneForOrder($order, (string) $tenantId);
 
             return [
                 'order_id' => (string) $order->id,
                 'number' => (string) $order->number,
                 'customer_name' => $order->customer_name ?: 'Customer',
-                'customer_phone' => $order->customer_phone,
+                'customer_phone' => $redactPhone ? '' : (string) ($order->customer_phone ?: ''),
+                'masked_calling_enabled' => $redactPhone,
                 'status' => $order->status,
                 'delivery_status' => $order->delivery_status,
                 'total_paise' => (int) $order->total_paise,
@@ -259,9 +333,10 @@ class DeliveryDeskController
         if ($row instanceof JsonResponse) {
             return $row;
         }
+        $redactPhone = $this->shouldRedactCustomerPhoneForOrder($row, (string) ($row->tenant_id ?? ''));
 
         return ApiResponse::ok([
-            'order' => $this->orderCard($row),
+            'order' => $this->orderCard($row, $redactPhone),
             'messages' => $this->messagesFor((string) $row->id),
         ]);
     }
@@ -2293,8 +2368,11 @@ class DeliveryDeskController
 
         $order = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($orderId) {
-                $q->where('id', $orderId)->orWhere('number', $orderId);
+            ->where(function ($q) use ($orderId): void {
+                $q->where('number', $orderId);
+                if (Str::isUuid($orderId)) {
+                    $q->orWhere('id', $orderId);
+                }
             })
             ->first();
 
@@ -2309,8 +2387,10 @@ class DeliveryDeskController
             return ApiResponse::error('auth.forbidden', 'This delivery is not assigned to you.', 403);
         }
 
+        $redactPhone = $this->shouldRedactCustomerPhoneForOrder($order, (string) $tenantId);
+
         return ApiResponse::ok([
-            'order' => $this->orderCard($order),
+            'order' => $this->orderCard($order, $redactPhone),
             'messages' => $this->messagesFor((string) $order->id),
         ]);
     }
@@ -2325,8 +2405,11 @@ class DeliveryDeskController
 
         $order = DB::table('orders')
             ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($orderId) {
-                $q->where('id', $orderId)->orWhere('number', $orderId);
+            ->where(function ($q) use ($orderId): void {
+                $q->where('number', $orderId);
+                if (Str::isUuid($orderId)) {
+                    $q->orWhere('id', $orderId);
+                }
             })
             ->first();
 
@@ -3649,13 +3732,62 @@ class DeliveryDeskController
     }
 
     /**
+     * HIGH-08: Determine whether raw customer phone must be redacted in driver chat / inbox / thread responses
+     * (true whenever masked calling is enabled for the tenant/store OR the order is in a terminal state).
+     */
+    private function shouldRedactCustomerPhoneForOrder(object $order, string $tenantId): bool
+    {
+        $status = strtolower((string) ($order->status ?? ''));
+        $deliveryStatus = strtolower((string) ($order->delivery_status ?? ''));
+        if (in_array($status, MaskedCallingService::TERMINAL_ORDER_STATUSES, true)
+            || in_array($deliveryStatus, ['delivered', 'failed'], true)) {
+            return true;
+        }
+
+        $storeSettings = [];
+        if (! empty($order->store_id)) {
+            $rawSettings = DB::table('stores')
+                ->where('id', $order->store_id)
+                ->value('settings');
+            if (is_string($rawSettings) && $rawSettings !== '') {
+                $decoded = json_decode($rawSettings, true);
+                if (is_array($decoded)) {
+                    $storeSettings = $decoded;
+                }
+            } elseif (is_array($rawSettings)) {
+                $storeSettings = $rawSettings;
+            }
+        }
+
+        $prefs = is_array($storeSettings['delivery_preferences'] ?? null)
+            ? $storeSettings['delivery_preferences']
+            : [];
+        if (($prefs['masked_calling_enabled'] ?? null) === true) {
+            return true;
+        }
+
+        $resolvedTenantId = $tenantId !== '' ? $tenantId : (string) ($order->tenant_id ?? '');
+        if ($resolvedTenantId === '') {
+            return false;
+        }
+
+        $maskedService = app(MaskedCallingService::class);
+        $voiceCfg = $maskedService->getConfig($resolvedTenantId);
+
+        return $maskedService->isEnabledForStoreSettings($storeSettings, $voiceCfg, $resolvedTenantId);
+    }
+
+    /**
      * @return array<string, mixed>
      */
-    private function orderCard(object $order): array
+    private function orderCard(object $order, bool $redactCustomerPhone = false): array
     {
         $address = null;
         if (! empty($order->address_snapshot)) {
             $address = is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : (array) $order->address_snapshot;
+        }
+        if ($redactCustomerPhone && is_array($address)) {
+            unset($address['phone'], $address['customer_phone'], $address['mobile'], $address['contact_phone']);
         }
 
         $gcDiscount = max(0, (int) ($order->gift_card_discount_paise ?? 0));
@@ -3668,7 +3800,8 @@ class DeliveryDeskController
             'id' => (string) $order->id,
             'number' => (string) $order->number,
             'customer_name' => (string) ($order->customer_name ?: 'Customer'),
-            'customer_phone' => (string) ($order->customer_phone ?: ''),
+            'customer_phone' => $redactCustomerPhone ? '' : (string) ($order->customer_phone ?: ''),
+            'masked_calling_enabled' => $redactCustomerPhone,
             'status' => (string) ($order->status ?: 'placed'),
             'fulfillment' => (string) ($order->fulfillment ?: 'delivery'),
             'delivery_status' => (string) ($order->delivery_status ?: 'unassigned'),

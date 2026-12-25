@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace App\Modules\Promotions\Http\Controllers;
 
 use App\Modules\Promotions\Models\Promotion;
+use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class PromotionController
@@ -87,7 +90,7 @@ class PromotionController
             'channels' => ['nullable', 'array'],
             'channels.*' => ['string', Rule::in(Promotion::CHANNELS)],
             'store_ids' => ['nullable', 'array'],
-            'store_ids.*' => ['uuid'],
+            'store_ids.*' => ['uuid', Rule::exists('stores', 'id')->where('tenant_id', $tenantId)],
             'buy_scope' => ['nullable', 'string', Rule::in(Promotion::SCOPES)],
             'buy_target_ids' => ['nullable', 'array'],
             'buy_target_ids.*' => ['string', 'max:64'],
@@ -130,6 +133,13 @@ class PromotionController
             $status = $isActive ? 'active' : 'paused';
         }
 
+        $storeTz = $this->resolveTenantStoreTimezone($tenantId, is_array($data['store_ids'] ?? null) ? $data['store_ids'] : null);
+        $startsAt = $this->normalizeBoundaryTimestamp($data['starts_at'] ?? null, $storeTz, false);
+        $endsAt = $this->normalizeBoundaryTimestamp($data['ends_at'] ?? null, $storeTz, true);
+        if ($startsAt !== null && $endsAt !== null && $endsAt->lt($startsAt)) {
+            return ApiResponse::error('validation.failed', 'Promotion end date must be on or after the start date.', 422);
+        }
+
         $defaultBps = $data['promo_type'] === 'discount' && ($data['discount_type'] ?? null) === 'fixed' ? 0 : 10000;
 
         $promo = Promotion::query()->create([
@@ -161,8 +171,8 @@ class PromotionController
             'days_of_week' => $data['days_of_week'] ?? null,
             'start_time' => $data['start_time'] ?? null,
             'end_time' => $data['end_time'] ?? null,
-            'starts_at' => $data['starts_at'] ?? null,
-            'ends_at' => $data['ends_at'] ?? null,
+            'starts_at' => $startsAt,
+            'ends_at' => $endsAt,
             'priority' => (int) ($data['priority'] ?? 10),
             'stackable' => (bool) ($data['stackable'] ?? false),
             'is_active' => $isActive,
@@ -198,7 +208,7 @@ class PromotionController
             'channels' => ['sometimes', 'nullable', 'array'],
             'channels.*' => ['string', Rule::in(Promotion::CHANNELS)],
             'store_ids' => ['sometimes', 'nullable', 'array'],
-            'store_ids.*' => ['uuid'],
+            'store_ids.*' => ['uuid', Rule::exists('stores', 'id')->where('tenant_id', $tenantId)],
             'buy_scope' => ['sometimes', 'string', Rule::in(Promotion::SCOPES)],
             'buy_target_ids' => ['sometimes', 'nullable', 'array'],
             'buy_qty' => ['sometimes', 'numeric', 'gt:0'],
@@ -253,6 +263,24 @@ class PromotionController
             $data['status'] = $data['is_active']
                 ? 'active'
                 : ($model->status === 'draft' ? 'draft' : 'paused');
+        }
+
+        if (array_key_exists('starts_at', $data) || array_key_exists('ends_at', $data)) {
+            $storeTz = $this->resolveTenantStoreTimezone(
+                $tenantId,
+                is_array($data['store_ids'] ?? null) ? $data['store_ids'] : (is_array($model->store_ids) ? $model->store_ids : null)
+            );
+            if (array_key_exists('starts_at', $data)) {
+                $data['starts_at'] = $this->normalizeBoundaryTimestamp($data['starts_at'], $storeTz, false);
+            }
+            if (array_key_exists('ends_at', $data)) {
+                $data['ends_at'] = $this->normalizeBoundaryTimestamp($data['ends_at'], $storeTz, true);
+            }
+            $checkStart = array_key_exists('starts_at', $data) ? $data['starts_at'] : $model->starts_at;
+            $checkEnd = array_key_exists('ends_at', $data) ? $data['ends_at'] : $model->ends_at;
+            if ($checkStart !== null && $checkEnd !== null && Carbon::parse($checkEnd)->lt(Carbon::parse($checkStart))) {
+                return ApiResponse::error('validation.failed', 'Promotion end date must be on or after the start date.', 422);
+            }
         }
 
         $model->fill($data);
@@ -323,21 +351,30 @@ class PromotionController
         app(TenantContext::class)->setTenantId((string) $store->tenant_id);
 
         $now = now();
+        $storeTz = $this->sanitizeTimezone((string) ($store->timezone ?? 'Asia/Kolkata'));
+        $localNow = $now->copy()->timezone($storeTz);
+
+        // HIGH-14 / B-HIGH-38: Exclude private/code-gated coupon promotions from public unauthenticated catalog listings
         $rows = Promotion::query()
             ->where('tenant_id', $store->tenant_id)
             ->where('is_active', true)
             ->where(function ($q): void {
                 $q->whereNull('status')->orWhere('status', 'active');
             })
-            ->where(function ($q) use ($now): void {
-                $q->whereNull('starts_at')->orWhere('starts_at', '<=', $now);
-            })
-            ->where(function ($q) use ($now): void {
-                $q->whereNull('ends_at')->orWhere('ends_at', '>=', $now);
+            ->where(function ($q): void {
+                $q->whereNull('code')->orWhere('code', '');
             })
             ->orderBy('priority')
             ->get()
-            ->filter(function (Promotion $p) use ($store): bool {
+            ->filter(function (Promotion $p) use ($store, $now, $localNow, $storeTz): bool {
+                $effectiveStart = PromotionEngineService::resolveEffectiveStartsAt($p->starts_at, $storeTz);
+                if ($effectiveStart !== null && $now->lt($effectiveStart)) {
+                    return false;
+                }
+                $effectiveEnd = PromotionEngineService::resolveEffectiveEndsAt($p->ends_at, $storeTz);
+                if ($effectiveEnd !== null && $now->gt($effectiveEnd)) {
+                    return false;
+                }
                 if ($p->max_redemptions !== null && (int) $p->max_redemptions > 0 && (int) $p->redemption_count >= (int) $p->max_redemptions) {
                     return false;
                 }
@@ -346,19 +383,38 @@ class PromotionController
                     return false;
                 }
                 $stores = is_array($p->store_ids) ? $p->store_ids : [];
+                if ($stores !== [] && ! in_array((string) $store->id, $stores, true)) {
+                    return false;
+                }
+                $days = is_array($p->days_of_week) ? $p->days_of_week : [];
+                if ($days !== [] && ! in_array((int) $localNow->dayOfWeek, array_map('intval', $days), true)) {
+                    return false;
+                }
+                $startTime = $p->start_time ? substr(trim((string) $p->start_time), 0, 5) : '';
+                $endTime = $p->end_time ? substr(trim((string) $p->end_time), 0, 5) : '';
+                if ($startTime !== '' && $endTime !== '') {
+                    $curHm = $localNow->format('H:i');
+                    if ($startTime <= $endTime) {
+                        if ($curHm < $startTime || $curHm > $endTime) {
+                            return false;
+                        }
+                    } elseif ($curHm < $startTime && $curHm > $endTime) {
+                        return false;
+                    }
+                }
 
-                return $stores === [] || in_array((string) $store->id, $stores, true);
+                return true;
             })
             ->map(static fn (Promotion $p): array => [
                 'id' => (string) $p->id,
                 'name' => (string) $p->name,
                 'description' => $p->description ? (string) $p->description : null,
-                'code' => $p->code,
+                'code' => null,
                 'promo_type' => (string) $p->promo_type,
                 'status' => (string) ($p->status ?? 'active'),
                 'discount_type' => $p->discount_type ? (string) $p->discount_type : null,
                 'discount_amount_paise' => $p->discount_amount_paise !== null ? (int) $p->discount_amount_paise : null,
-                'auto_applied' => empty($p->code),
+                'auto_applied' => true,
                 'buy_scope' => (string) $p->buy_scope,
                 'buy_target_ids' => $p->buy_target_ids,
                 'buy_qty' => (float) $p->buy_qty,
@@ -373,13 +429,65 @@ class PromotionController
                 'days_of_week' => $p->days_of_week,
                 'start_time' => $p->start_time,
                 'end_time' => $p->end_time,
-                'starts_at' => $p->starts_at?->toIso8601String(),
-                'ends_at' => $p->ends_at?->toIso8601String(),
+                'starts_at' => PromotionEngineService::resolveEffectiveStartsAt($p->starts_at, $storeTz)?->toIso8601String(),
+                'ends_at' => PromotionEngineService::resolveEffectiveEndsAt($p->ends_at, $storeTz)?->toIso8601String(),
             ])
             ->values()
             ->all();
 
         return ApiResponse::ok(['promotions' => $rows]);
+    }
+
+    /**
+     * Normalize date-only strings ('YYYY-MM-DD') to startOfDay/endOfDay in the store's local timezone
+     * before persisting in UTC so date-bounded promotions do not expire 18.5-24h early.
+     */
+    private function normalizeBoundaryTimestamp(mixed $raw, string $storeTz, bool $endOfDay): ?Carbon
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $str = trim((string) $raw);
+        if ($str === '') {
+            return null;
+        }
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $str) === 1) {
+            $local = Carbon::createFromFormat('Y-m-d', $str, $storeTz);
+
+            return ($endOfDay ? $local->endOfDay() : $local->startOfDay())->utc();
+        }
+
+        return Carbon::parse($str)->utc();
+    }
+
+    /**
+     * @param  array<int, mixed>|null  $storeIds
+     */
+    private function resolveTenantStoreTimezone(string $tenantId, ?array $storeIds): string
+    {
+        $raw = null;
+        if (is_array($storeIds) && $storeIds !== []) {
+            $raw = DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->where('id', (string) $storeIds[0])
+                ->value('timezone');
+        }
+        if (! is_string($raw) || trim($raw) === '') {
+            $raw = DB::table('stores')
+                ->where('tenant_id', $tenantId)
+                ->orderByDesc('is_default')
+                ->orderBy('created_at')
+                ->value('timezone');
+        }
+
+        return $this->sanitizeTimezone((string) ($raw ?? 'Asia/Kolkata'));
+    }
+
+    private function sanitizeTimezone(string $raw): string
+    {
+        $clean = trim(explode(' ', trim($raw))[0] ?: 'Asia/Kolkata');
+
+        return in_array($clean, timezone_identifiers_list(), true) ? $clean : 'Asia/Kolkata';
     }
 
     private function tenantId(Request $request): string

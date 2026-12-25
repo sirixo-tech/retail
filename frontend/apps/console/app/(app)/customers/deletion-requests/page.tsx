@@ -23,8 +23,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 type DeletionBlockers = {
   open_orders_count: number;
   open_returns_count: number;
-  pending_utrs_count: number;
+  pending_utrs_count?: number;
+  pending_refunds_count?: number;
+  khata_balance_paise?: number;
   can_delete: boolean;
+  can_approve?: boolean;
 };
 
 type DeletionRequestItem = {
@@ -36,7 +39,10 @@ type DeletionRequestItem = {
   requested_via: string | null;
   reason: string | null;
   status: "pending" | "completed" | "rejected" | "cancelled" | string;
+  live_blockers?: DeletionBlockers | null;
+  blockers_snapshot?: DeletionBlockers | null;
   blockers?: DeletionBlockers | null;
+  can_delete?: boolean;
   requested_at: string | null;
   reviewed_at: string | null;
   review_notes: string | null;
@@ -46,6 +52,8 @@ type DeletionStats = {
   pending: number;
   completed: number;
   rejected: number;
+  cancelled?: number;
+  all?: number;
 };
 
 type FilterTab = "all" | "pending" | "completed" | "rejected";
@@ -67,20 +75,50 @@ function formatRequestedVia(via: string | null | undefined): string {
   return key.replaceAll("_", " ");
 }
 
-function normalizeBlockers(raw?: DeletionBlockers | null): DeletionBlockers {
+function resolveRequestBlockers(req: DeletionRequestItem): DeletionBlockers | null {
+  return req.live_blockers ?? req.blockers ?? req.blockers_snapshot ?? null;
+}
+
+function normalizeBlockers(req: DeletionRequestItem): {
+  open_orders_count: number;
+  open_returns_count: number;
+  pending_utrs_count: number;
+  pending_refunds_count: number;
+  khata_balance_paise: number;
+  can_delete: boolean;
+} {
+  const raw = resolveRequestBlockers(req);
   const openOrders = Number(raw?.open_orders_count ?? 0);
   const openReturns = Number(raw?.open_returns_count ?? 0);
   const pendingUtrs = Number(raw?.pending_utrs_count ?? 0);
-  const computedCanDelete = openOrders === 0 && openReturns === 0 && pendingUtrs === 0;
+  const pendingRefunds = Number(raw?.pending_refunds_count ?? 0);
+  const khataBalancePaise = Number(raw?.khata_balance_paise ?? 0);
+  const computedCanDelete =
+    openOrders === 0 &&
+    openReturns === 0 &&
+    pendingUtrs === 0 &&
+    pendingRefunds === 0 &&
+    khataBalancePaise === 0;
+  const serverFlag =
+    typeof raw?.can_delete === "boolean"
+      ? raw.can_delete
+      : typeof raw?.can_approve === "boolean"
+        ? raw.can_approve
+        : typeof req.can_delete === "boolean"
+          ? req.can_delete
+          : computedCanDelete;
+
   return {
     open_orders_count: openOrders,
     open_returns_count: openReturns,
     pending_utrs_count: pendingUtrs,
-    can_delete: typeof raw?.can_delete === "boolean" ? raw.can_delete && computedCanDelete : computedCanDelete,
+    pending_refunds_count: pendingRefunds,
+    khata_balance_paise: khataBalancePaise,
+    can_delete: serverFlag && computedCanDelete,
   };
 }
 
-function blockerTooltip(blockers: DeletionBlockers): string {
+function blockerTooltip(blockers: ReturnType<typeof normalizeBlockers>): string {
   const reasons: string[] = [];
   if (blockers.open_orders_count > 0) {
     reasons.push(`${blockers.open_orders_count} open order(s) must be completed or cancelled`);
@@ -90,6 +128,12 @@ function blockerTooltip(blockers: DeletionBlockers): string {
   }
   if (blockers.pending_utrs_count > 0) {
     reasons.push(`${blockers.pending_utrs_count} pending UTR payment(s) must be approved or rejected`);
+  }
+  if (blockers.pending_refunds_count > 0) {
+    reasons.push(`${blockers.pending_refunds_count} pending refund(s) must be settled`);
+  }
+  if (blockers.khata_balance_paise > 0) {
+    reasons.push(`unpaid khata balance of ₹${(blockers.khata_balance_paise / 100).toFixed(2)} must be cleared`);
   }
   if (reasons.length === 0) return "Ready for permanent erasure";
   return `Cannot delete yet: ${reasons.join("; ")}.`;
@@ -129,6 +173,7 @@ export default function CustomerDeletionRequestsPage() {
       const body = (await res.json().catch(() => null)) as {
         data?: {
           requests?: DeletionRequestItem[];
+          counts?: Partial<DeletionStats>;
           stats?: Partial<DeletionStats>;
         };
         error?: { message?: string };
@@ -140,11 +185,14 @@ export default function CustomerDeletionRequestsPage() {
         return;
       }
 
+      const rawCounts = body?.data?.counts ?? body?.data?.stats;
       setRequests(Array.isArray(body?.data?.requests) ? body.data.requests : []);
       setStats({
-        pending: Number(body?.data?.stats?.pending ?? 0),
-        completed: Number(body?.data?.stats?.completed ?? 0),
-        rejected: Number(body?.data?.stats?.rejected ?? 0),
+        pending: Number(rawCounts?.pending ?? 0),
+        completed: Number(rawCounts?.completed ?? 0),
+        rejected: Number(rawCounts?.rejected ?? 0),
+        cancelled: Number(rawCounts?.cancelled ?? 0),
+        all: typeof rawCounts?.all === "number" ? rawCounts.all : undefined,
       });
     } catch {
       setLoadError("Network error while loading account deletion requests.");
@@ -175,7 +223,7 @@ export default function CustomerDeletionRequestsPage() {
   }, [requests, query]);
 
   async function handleApprove(req: DeletionRequestItem) {
-    const blockers = normalizeBlockers(req.blockers);
+    const blockers = normalizeBlockers(req);
     if (!blockers.can_delete) {
       notify.error(blockerTooltip(blockers));
       return;
@@ -255,7 +303,10 @@ export default function CustomerDeletionRequestsPage() {
     }
   }
 
-  const totalCount = stats.pending + stats.completed + stats.rejected;
+  const totalCount =
+    typeof stats.all === "number"
+      ? stats.all
+      : stats.pending + stats.completed + stats.rejected + Number(stats.cancelled ?? 0);
 
   return (
     <div className="space-y-5 pb-16">
@@ -385,7 +436,8 @@ export default function CustomerDeletionRequestsPage() {
         ) : (
           <div className="divide-y divide-line">
             {filteredRequests.map((req) => {
-              const blockers = normalizeBlockers(req.blockers);
+              const rawBlockers = resolveRequestBlockers(req);
+              const blockers = normalizeBlockers(req);
               const isPending = req.status === "pending";
               const isCompleted = req.status === "completed";
               const isRejected = req.status === "rejected";
@@ -518,7 +570,7 @@ export default function CustomerDeletionRequestsPage() {
                   </div>
 
                   {/* Live Pre-Deletion Blocker Checklist Pills */}
-                  {isPending || req.blockers ? (
+                  {isPending || rawBlockers ? (
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                         Live Pre-Deletion Checklist
@@ -562,6 +614,18 @@ export default function CustomerDeletionRequestsPage() {
                             ? "0 Pending UTRs ✓"
                             : `${blockers.pending_utrs_count} Pending ${blockers.pending_utrs_count === 1 ? "UTR" : "UTRs"} ✗`}
                         </span>
+
+                        {blockers.pending_refunds_count > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11.5px] font-semibold tabular-nums text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300">
+                            {blockers.pending_refunds_count} Pending {blockers.pending_refunds_count === 1 ? "Refund" : "Refunds"} ✗
+                          </span>
+                        ) : null}
+
+                        {blockers.khata_balance_paise > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11.5px] font-semibold tabular-nums text-rose-700 dark:border-rose-900/50 dark:bg-rose-950/35 dark:text-rose-300">
+                            ₹{(blockers.khata_balance_paise / 100).toFixed(2)} Khata Due ✗
+                          </span>
+                        ) : null}
 
                         {isPending && !blockers.can_delete ? (
                           <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-amber-700 dark:text-amber-300">

@@ -4,7 +4,10 @@ namespace App\Modules\Orders\Http\Controllers;
 
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Support\Gtin;
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Printing\Services\ReceiptDispatch;
@@ -12,6 +15,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -140,7 +144,10 @@ class ProjectFlowController
 
     public function allocate(Request $request, string $order): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
         $orderRow = DB::table('orders')->where('id', $order)->where('tenant_id', $tenantId)->first();
         if (! $orderRow) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
@@ -154,9 +161,19 @@ class ProjectFlowController
         $reason = isset($data['reason']) && trim((string) $data['reason']) !== '' ? trim((string) $data['reason']) : null;
         $actorId = $request->user()?->id ? (string) $request->user()->id : null;
         $originalBrandStoreId = (string) ($orderRow->store_id ?? '');
+        $currentOriginStoreId = (string) ($orderRow->allocated_store_id ?: $orderRow->store_id);
 
-        // R2-M01 + Batch 3: Atomically release prior store's reservations, update allocated_store_id,
-        // append manual_reassignments[] to routing_decision_log, and reserve stock on the new target store.
+        $perms = app(PermissionResolver::class);
+        if ($denied = $perms->assertStoreAllowed($request, $currentOriginStoreId, $tenantId)) {
+            return $denied;
+        }
+        if ($requestedStoreId !== '' && ($denied = $perms->assertStoreAllowed($request, $requestedStoreId, $tenantId))) {
+            return $denied;
+        }
+
+        // R2-M01 + Batch 3 + CRIT-13: Atomically guard terminal/invoiced orders, release prior store(s) reservations
+        // (including split-order legs), update allocated_store_id, append manual_reassignments[] to routing_decision_log,
+        // reserve stock (including combos) on target store, and recalculate interstate GST if state changed.
         try {
             $allocResult = DB::transaction(function () use ($tenantId, $order, $requestedStoreId, $reason, $actorId): array {
                 $lockedOrder = DB::table('orders')
@@ -166,6 +183,12 @@ class ProjectFlowController
                     ->first();
                 if (! $lockedOrder) {
                     throw new RuntimeException('resource.not_found');
+                }
+                if (
+                    ! empty($lockedOrder->sale_id)
+                    || ! in_array((string) $lockedOrder->status, ['awaiting_payment', 'placed', 'accepted', 'confirmed', 'packing', 'partner_assigned'], true)
+                ) {
+                    throw new RuntimeException('conflict.invalid_status');
                 }
 
                 $fromStoreId = ! empty($lockedOrder->allocated_store_id)
@@ -195,7 +218,9 @@ class ProjectFlowController
                     ->lockForUpdate()
                     ->get();
 
-                $alreadyReservedOnTarget = $activeReservations->isNotEmpty()
+                $wasSplitOrder = (bool) ($lockedOrder->is_split_order ?? false);
+                $alreadyReservedOnTarget = ! $wasSplitOrder
+                    && $activeReservations->isNotEmpty()
                     && $activeReservations->every(fn ($r) => (string) $r->store_id === (string) $targetStore->id);
 
                 $updatedDecisionLog = null;
@@ -228,6 +253,14 @@ class ProjectFlowController
                 if ($hasDecisionLogCol && $updatedDecisionLog !== null) {
                     $orderUpdate['routing_decision_log'] = json_encode($updatedDecisionLog);
                 }
+                if ($wasSplitOrder) {
+                    if (Schema::hasColumn('orders', 'is_split_order')) {
+                        $orderUpdate['is_split_order'] = false;
+                    }
+                    if (Schema::hasColumn('orders', 'fulfillment_count')) {
+                        $orderUpdate['fulfillment_count'] = 1;
+                    }
+                }
 
                 if (! $alreadyReservedOnTarget) {
                     foreach ($activeReservations as $res) {
@@ -252,10 +285,26 @@ class ProjectFlowController
                             ]);
                     }
 
+                    if ($wasSplitOrder && Schema::hasTable('order_fulfillments')) {
+                        DB::table('order_fulfillments')
+                            ->where('order_id', $lockedOrder->id)
+                            ->update(['status' => 'cancelled', 'updated_at' => now()]);
+                        if (Schema::hasColumn('order_lines', 'order_fulfillment_id')) {
+                            DB::table('order_lines')
+                                ->where('order_id', $lockedOrder->id)
+                                ->update(['order_fulfillment_id' => null, 'updated_at' => now()]);
+                        }
+                    }
+
                     DB::table('orders')->where('id', $lockedOrder->id)->update($orderUpdate);
                     $lockedOrder->allocated_store_id = $targetStore->id;
 
                     $this->reserveAgainstLocked($lockedOrder, $targetStore, true);
+
+                    // Recalculate GST (IGST vs CGST/SGST) when moving to a store in a different state
+                    if ($fromStoreId !== (string) $targetStore->id) {
+                        $this->recalculateOrderTotals((string) $lockedOrder->id);
+                    }
                 } else {
                     DB::table('orders')->where('id', $lockedOrder->id)->update($orderUpdate);
                 }
@@ -270,6 +319,9 @@ class ProjectFlowController
         } catch (RuntimeException $e) {
             if ($e->getMessage() === 'resource.not_found') {
                 return ApiResponse::error('resource.not_found', 'Order or target store not found.', 404);
+            }
+            if ($e->getMessage() === 'conflict.invalid_status') {
+                return ApiResponse::error('conflict.invalid_status', 'Cannot reallocate an invoiced, dispatched, delivered, or cancelled order.', 409);
             }
 
             return ApiResponse::error($e->getMessage(), $this->allocationMessage($e->getMessage()), 422);
@@ -343,12 +395,21 @@ class ProjectFlowController
 
     public function reserve(Request $request, string $order): JsonResponse
     {
-        $tenantId = (string) $request->session()->get('tenant_id');
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
         $orderRow = DB::table('orders')->where('id', $order)->where('tenant_id', $tenantId)->first();
         if (! $orderRow) {
             return ApiResponse::error('resource.not_found', 'Order not found.', 404);
         }
-        $storeId = $orderRow->allocated_store_id ?: $orderRow->store_id;
+        $storeId = (string) ($orderRow->allocated_store_id ?: $orderRow->store_id);
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, $storeId, $tenantId)) {
+            return $denied;
+        }
+        if (in_array((string) $orderRow->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true)) {
+            return ApiResponse::error('conflict.invalid_status', 'Cannot reserve stock for a terminal or cancelled order.', 409);
+        }
         $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -370,13 +431,12 @@ class ProjectFlowController
 
     public function pick(Request $request, string $order, string $line): JsonResponse
     {
-        $tenantId = (string) (
-            $request->attributes->get('token_tenant_id')
-            ?: ($request->hasSession() ? ($request->session()->get('tenant_id') ?: '') : '')
-            ?: (app(\App\Support\Tenancy\TenantContext::class)->id() ?? '')
-        );
+        $tenantId = $this->resolveTenantId($request);
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
+        }
         $data = $request->validate([
-            'result' => ['required', 'string', 'in:picked,unavailable,substituted,damaged'],
+            'result' => ['required', 'string', 'in:pending,picked,unavailable,substituted,damaged'],
             'substitute_item_id' => ['nullable', 'uuid'],
             'scanned_barcode' => ['nullable', 'string', 'max:120'],
         ]);
@@ -391,16 +451,36 @@ class ProjectFlowController
             ->select(
                 'order_lines.*',
                 'orders.store_id as order_store_id',
-                'orders.allocated_store_id as order_allocated_store_id'
+                'orders.allocated_store_id as order_allocated_store_id',
+                'orders.status as order_status',
+                'orders.sale_id as order_sale_id'
             )
             ->first();
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Order line not found.', 404);
         }
 
-        // R2-M01: Validate substitute_item_id belongs to this tenant & the order's fulfillment store
+        // Resolve line's fulfilling store (supporting split-order Leg 2 order_fulfillments!)
+        $fulfillStoreId = (string) ($row->order_allocated_store_id ?: $row->order_store_id);
+        if (property_exists($row, 'order_fulfillment_id') && ! empty($row->order_fulfillment_id) && Schema::hasTable('order_fulfillments')) {
+            $legStoreId = DB::table('order_fulfillments')->where('id', $row->order_fulfillment_id)->value('store_id');
+            if ($legStoreId) {
+                $fulfillStoreId = (string) $legStoreId;
+            }
+        }
+        if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, $fulfillStoreId, $tenantId)) {
+            return $denied;
+        }
+        if (! empty($row->order_sale_id) || ! in_array((string) $row->order_status, ['placed', 'accepted', 'confirmed', 'packing', 'partner_assigned'], true)) {
+            return ApiResponse::error(
+                'conflict.invalid_status',
+                'Cannot modify pick status for an already-invoiced, dispatched, delivered, or cancelled order.',
+                409,
+            );
+        }
+
+        // R2-M01: Validate substitute_item_id belongs to this tenant & the line's fulfillment store
         if ($data['result'] === 'substituted') {
-            $fulfillStoreId = (string) ($row->order_allocated_store_id ?: $row->order_store_id);
             $validSub = DB::table('store_items')
                 ->where('id', (string) $data['substitute_item_id'])
                 ->where('tenant_id', $tenantId)
@@ -459,14 +539,15 @@ class ProjectFlowController
                 );
             }
         }
+        $persistedResult = $data['result'] === 'pending' ? null : $data['result'];
         DB::table('order_lines')->where('id', $line)->update([
-            'pick_result' => $data['result'],
+            'pick_result' => $persistedResult,
             'substitute_item_id' => $data['result'] === 'substituted' ? $data['substitute_item_id'] : null,
-            'substitution_decision' => $data['result'] === 'substituted' ? null : $row->substitution_decision,
+            'substitution_decision' => $data['result'] === 'substituted' || $data['result'] === 'pending' ? null : $row->substitution_decision,
             'updated_at' => now(),
         ]);
 
-        if (in_array($data['result'], ['unavailable', 'damaged', 'picked'], true)) {
+        if (in_array($data['result'], ['pending', 'unavailable', 'damaged', 'picked'], true)) {
             $this->recalculateOrderTotals($order);
         }
 
@@ -485,71 +566,114 @@ class ProjectFlowController
         $data = $request->validate([
             'line_id' => ['required', 'uuid'],
             'accept' => ['required', 'boolean'],
-            'phone' => ['required', 'string', 'max:20'],
+            'phone' => ['nullable', 'string', 'max:20'],
+            'tracking_token' => ['nullable', 'string', 'max:128'],
+            'token' => ['nullable', 'string', 'max:128'],
             'client_uuid' => ['nullable', 'uuid'],
         ]);
-        $row = DB::table('orders')->where('id', $order)->first();
-        if (! $row) {
-            return ApiResponse::error('resource.not_found', 'Order not found.', 404);
-        }
-        $phone = substr(preg_replace('/\D/', '', $data['phone']) ?? '', -10);
-        $orderPhone = substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -10);
-        if ($phone === '' || $phone !== $orderPhone) {
-            return ApiResponse::error('auth.forbidden', 'That phone does not match this order.', 403);
-        }
-        $line = DB::table('order_lines')->where('id', $data['line_id'])->where('order_id', $order)->first();
-        if (! $line || $line->pick_result !== 'substituted') {
-            return ApiResponse::error('validation.failed', 'That line is not waiting on a substitute.', 422);
-        }
-        $decision = $data['accept'] ? 'accepted' : 'removed';
-        if ($line->substitution_decision === $decision) {
-            $freshOrder = DB::table('orders')->where('id', $order)->first();
-            $freshLine = (array) DB::table('order_lines')->where('id', $line->id)->first();
-            $freshLine['order_subtotal_paise'] = (int) ($freshOrder->subtotal_paise ?? 0);
-            $freshLine['order_total_paise'] = (int) ($freshOrder->total_paise ?? 0);
 
-            return ApiResponse::ok($freshLine);
-        }
+        $presentedToken = trim((string) (
+            $data['tracking_token']
+            ?? $data['token']
+            ?? $request->header('X-Order-Tracking-Token')
+            ?? ''
+        ));
 
-        $lineUpdates = [
-            'substitution_decision' => $decision,
-            'updated_at' => now(),
-        ];
+        return app(TenantContext::class)->withoutTenantScope(function () use ($request, $order, $data, $presentedToken): JsonResponse {
+            return DB::transaction(function () use ($request, $order, $data, $presentedToken): JsonResponse {
+                $row = DB::table('orders')->where('id', $order)->lockForUpdate()->first();
+                if (! $row) {
+                    return ApiResponse::error('resource.not_found', 'Order not found.', 404);
+                }
 
-        if ($decision === 'accepted' && ! empty($line->substitute_item_id)) {
-            $subItem = StoreItem::query()
-                ->where('tenant_id', $row->tenant_id)
-                ->find($line->substitute_item_id);
-            if ($subItem) {
-                $subPrice = ActiveItemPrice::forItem((string) $subItem->id);
-                if ($subPrice) {
-                    $unitPaise = (int) $subPrice->selling_price_paise;
-                    $lineUpdates['unit_price_paise'] = $unitPaise;
-                    if (Schema::hasColumn('order_lines', 'line_total_paise')) {
-                        $lineUpdates['line_total_paise'] = (int) round($unitPaise * (float) $line->qty);
+                $customerAuth = app(StorefrontCustomerAuthService::class);
+                $authorized = false;
+                if ($presentedToken !== '' && $customerAuth->verifyOrderTrackingToken((string) $row->id, (string) $row->tenant_id, $presentedToken)) {
+                    $authorized = true;
+                }
+                if (! $authorized) {
+                    $resolvedAuth = $customerAuth->resolveForTenant($request, (string) $row->tenant_id, (string) ($row->store_id ?? ''));
+                    if ($resolvedAuth && (string) $resolvedAuth['session']->tenant_id === (string) $row->tenant_id) {
+                        $cust = $resolvedAuth['customer'];
+                        $idMatch = ! empty($row->customer_id) && (string) $row->customer_id === (string) $cust->id;
+                        $cust10 = $customerAuth->normalizePhone10((string) ($cust->phone_e164 ?? ''));
+                        $ord10 = $customerAuth->normalizePhone10((string) ($row->customer_phone ?? ''));
+                        if ($idMatch || (strlen($cust10) === 10 && $cust10 === $ord10)) {
+                            $authorized = true;
+                        }
                     }
                 }
-                $masterName = $subItem->master_product_id
-                    ? Product::query()->where('id', $subItem->master_product_id)->value('name')
-                    : null;
-                $lineUpdates['name_snapshot'] = $subItem->name_override ?: ($masterName ?: $subItem->sku);
-            }
-        }
+                if (! $authorized && ! empty($data['phone'])) {
+                    $phone = substr(preg_replace('/\D/', '', (string) $data['phone']) ?? '', -10);
+                    $orderPhone = substr(preg_replace('/\D/', '', (string) $row->customer_phone) ?? '', -10);
+                    if ($phone !== '' && $phone === $orderPhone) {
+                        $authorized = true;
+                    }
+                }
+                if (! $authorized) {
+                    return ApiResponse::error('auth.forbidden', 'Not authorized to confirm substitution for this order.', 403);
+                }
 
-        DB::table('order_lines')->where('id', $line->id)->update($lineUpdates);
-        $this->recalculateOrderTotals($order);
-        AuditLog::write((string) $row->tenant_id, null, 'order.substitution_decided', $line->id, [
-            'order_id' => $order,
-            'decision' => $decision,
-            'client_uuid' => $data['client_uuid'] ?? null,
-        ]);
+                if (! empty($row->sale_id) || ! in_array((string) $row->status, ['placed', 'accepted', 'confirmed', 'packing', 'partner_assigned'], true)) {
+                    return ApiResponse::error('conflict.invalid_status', 'Substitutions can no longer be changed for this order.', 409);
+                }
 
-        $freshOrder = DB::table('orders')->where('id', $order)->first();
-        $freshLine = (array) DB::table('order_lines')->where('id', $line->id)->first();
-        $freshLine['order_subtotal_paise'] = (int) ($freshOrder->subtotal_paise ?? 0);
-        $freshLine['order_total_paise'] = (int) ($freshOrder->total_paise ?? 0);
+                $line = DB::table('order_lines')->where('id', $data['line_id'])->where('order_id', $order)->lockForUpdate()->first();
+                if (! $line || $line->pick_result !== 'substituted') {
+                    return ApiResponse::error('validation.failed', 'That line is not waiting on a substitute.', 422);
+                }
+                $decision = $data['accept'] ? 'accepted' : 'removed';
+                if ($line->substitution_decision === $decision) {
+                    $freshOrder = DB::table('orders')->where('id', $order)->first();
+                    $freshLine = (array) DB::table('order_lines')->where('id', $line->id)->first();
+                    $freshLine['order_subtotal_paise'] = (int) ($freshOrder->subtotal_paise ?? 0);
+                    $freshLine['order_total_paise'] = (int) ($freshOrder->total_paise ?? 0);
 
-        return ApiResponse::ok($freshLine);
+                    return ApiResponse::ok($freshLine);
+                }
+
+                $lineUpdates = [
+                    'substitution_decision' => $decision,
+                    'updated_at' => now(),
+                ];
+
+                if ($decision === 'accepted' && ! empty($line->substitute_item_id)) {
+                    $subItem = StoreItem::query()
+                        ->withoutGlobalScopes()
+                        ->where('tenant_id', $row->tenant_id)
+                        ->find($line->substitute_item_id);
+                    if ($subItem) {
+                        $subPrice = ActiveItemPrice::forItem((string) $subItem->id);
+                        if ($subPrice) {
+                            $unitPaise = (int) $subPrice->selling_price_paise;
+                            $lineUpdates['unit_price_paise'] = $unitPaise;
+                            if (Schema::hasColumn('order_lines', 'line_total_paise')) {
+                                $lineUpdates['line_total_paise'] = (int) round($unitPaise * (float) $line->qty);
+                            }
+                        }
+                        $masterName = $subItem->master_product_id
+                            ? Product::query()->where('id', $subItem->master_product_id)->value('name')
+                            : null;
+                        $lineUpdates['name_snapshot'] = $subItem->name_override ?: ($masterName ?: $subItem->sku);
+                    }
+                }
+
+                DB::table('order_lines')->where('id', $line->id)->update($lineUpdates);
+                $this->recalculateOrderTotals($order);
+                AuditLog::write((string) $row->tenant_id, null, 'order.substitution_decided', $line->id, [
+                    'order_id' => $order,
+                    'decision' => $decision,
+                    'client_uuid' => $data['client_uuid'] ?? null,
+                ]);
+
+                $freshOrder = DB::table('orders')->where('id', $order)->first();
+                $freshLine = (array) DB::table('order_lines')->where('id', $line->id)->first();
+                $freshLine['order_subtotal_paise'] = (int) ($freshOrder->subtotal_paise ?? 0);
+                $freshLine['order_total_paise'] = (int) ($freshOrder->total_paise ?? 0);
+
+                return ApiResponse::ok($freshLine);
+            });
+        });
     }
 
     public function customerSales(Request $request): JsonResponse
@@ -676,7 +800,11 @@ class ProjectFlowController
         $deliveryFee = max(0, (int) ($order->delivery_fee_paise ?? 0));
         $packagingFee = max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0));
         $tipPaise = max(0, (int) ($order->tip_paise ?? ($snapshot['tip_paise'] ?? 0)));
-        $discount = min($subtotal, max(0, (int) ($order->discount_paise ?? 0)));
+        $loyaltyDiscount = max(0, (int) ($snapshot['loyalty_discount_paise'] ?? 0));
+        $rawCommercial = array_key_exists('commercial_discount_paise', $snapshot)
+            ? max(0, (int) $snapshot['commercial_discount_paise'])
+            : max(0, (int) ($order->discount_paise ?? 0) - $loyaltyDiscount);
+        $commercialDiscount = min($subtotal, $rawCommercial);
 
         $store = Store::query()->withoutGlobalScopes()->find($order->store_id);
         $dispatchStore = ! empty($order->allocated_store_id) && (string) $order->allocated_store_id !== (string) $order->store_id
@@ -687,7 +815,7 @@ class ProjectFlowController
             $taxCalc = app(OrderTaxCalculator::class)->calculate(
                 store: $store,
                 lines: $taxLines,
-                discountPaise: $discount,
+                discountPaise: $commercialDiscount,
                 deliveryFeePaise: $deliveryFee,
                 packagingFeePaise: $packagingFee,
                 dispatchStore: $dispatchStore,
@@ -695,16 +823,21 @@ class ProjectFlowController
                 buyerState: $snapshot['state_code'] ?? $snapshot['state'] ?? null,
                 buyerGstin: $snapshot['gstin'] ?? null,
             );
-            $total = $taxCalc['grand_total_paise'] + $tipPaise;
+            $effectiveLoyalty = min($loyaltyDiscount, max(0, (int) $taxCalc['grand_total_paise']));
+            $total = max(0, (int) $taxCalc['grand_total_paise'] - $effectiveLoyalty) + $tipPaise;
+            $discount = $commercialDiscount + $effectiveLoyalty;
             $snapshot['cgst_paise'] = $taxCalc['cgst_paise'];
             $snapshot['sgst_paise'] = $taxCalc['sgst_paise'];
             $snapshot['igst_paise'] = $taxCalc['igst_paise'];
             $snapshot['cess_paise'] = $taxCalc['cess_paise'];
             $snapshot['is_interstate'] = $taxCalc['is_interstate'];
             $snapshot['is_tax_inclusive'] = $taxCalc['is_tax_inclusive'];
+            $snapshot['commercial_discount_paise'] = $commercialDiscount;
+            $snapshot['loyalty_discount_paise'] = $effectiveLoyalty;
             $snapshot['packaging_fee_paise'] = $packagingFee;
             $snapshot['tip_paise'] = $tipPaise;
         } else {
+            $discount = min($subtotal, $commercialDiscount + $loyaltyDiscount);
             $total = max(0, $subtotal - $discount + $deliveryFee + $packagingFee + $tipPaise);
         }
 
@@ -851,15 +984,19 @@ class ProjectFlowController
      */
     private function reserveAgainstLocked(object $order, Store $store, bool $remapOrderLines): void
     {
+        if (! empty($order->sale_id)) {
+            return;
+        }
         $held = DB::table('stock_reservations')
             ->where('order_id', $order->id)
-            ->where('status', 'reserved')
+            ->whereIn('status', ['reserved', 'converted'])
             ->lockForUpdate()
             ->exists();
         if ($held) {
             return;
         }
 
+        $comboStock = app(ComboStockService::class);
         $lines = DB::table('order_lines')->where('order_id', $order->id)->get();
         /** @var array<string, array{item: StoreItem, qty: float}> $resolved */
         $resolved = [];
@@ -867,13 +1004,18 @@ class ProjectFlowController
         $lineRemaps = [];
 
         foreach ($lines as $line) {
-            $source = StoreItem::query()->find($line->store_item_id);
+            $pickResult = property_exists($line, 'pick_result') ? strtolower(trim((string) ($line->pick_result ?? ''))) : '';
+            $subDecision = property_exists($line, 'substitution_decision') ? strtolower(trim((string) ($line->substitution_decision ?? ''))) : '';
+            if (in_array($pickResult, ['unavailable', 'damaged'], true) || ($pickResult === 'substituted' && $subDecision === 'removed')) {
+                continue;
+            }
+            $source = StoreItem::query()->withoutGlobalScopes()->find($line->store_item_id);
             if (! $source) {
                 throw new RuntimeException('allocate.no_store');
             }
             $item = ((string) $source->store_id === (string) $store->id)
                 ? $source
-                : StoreItem::query()->where('store_id', $store->id)->where(function ($q) use ($source) {
+                : StoreItem::query()->withoutGlobalScopes()->where('store_id', $store->id)->where(function ($q) use ($source) {
                     if ($source->master_product_id) {
                         $q->where('master_product_id', $source->master_product_id);
                     } else {
@@ -885,6 +1027,22 @@ class ProjectFlowController
             }
             if ($remapOrderLines && (string) $item->id !== (string) $line->store_item_id) {
                 $lineRemaps[(string) $line->id] = (string) $item->id;
+            }
+            if ($comboStock->isCombo($item)) {
+                $components = $comboStock->resolveComponents($item, (string) $store->id);
+                foreach ($components as $comp) {
+                    $compItem = $comp['item'];
+                    if (! (bool) ($compItem->track_stock ?? true)) {
+                        continue;
+                    }
+                    $cid = (string) $compItem->id;
+                    if (! isset($resolved[$cid])) {
+                        $resolved[$cid] = ['item' => $compItem, 'qty' => 0.0];
+                    }
+                    $resolved[$cid]['qty'] += ((float) $line->qty) * $comp['qty_per_combo'];
+                }
+
+                continue;
             }
             if (! (bool) $item->track_stock) {
                 continue;
@@ -934,6 +1092,27 @@ class ProjectFlowController
                 'updated_at' => now(),
             ]);
         }
+    }
+
+    private function resolveTenantId(Request $request): string
+    {
+        $fromToken = (string) ($request->attributes->get('token_tenant_id') ?? '');
+        if ($fromToken !== '') {
+            return $fromToken;
+        }
+        $fromSession = $request->hasSession() ? (string) ($request->session()->get('tenant_id') ?? '') : '';
+        if ($fromSession !== '') {
+            return $fromSession;
+        }
+        $fromCtx = (string) (app(TenantContext::class)->id() ?? '');
+        if ($fromCtx !== '') {
+            return $fromCtx;
+        }
+        if ($request->user()) {
+            return (string) (DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id') ?? '');
+        }
+
+        return '';
     }
 
     private function allocationMessage(string $code): string

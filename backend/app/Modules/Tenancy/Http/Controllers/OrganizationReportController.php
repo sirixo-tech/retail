@@ -29,6 +29,9 @@ use Illuminate\Support\Facades\DB;
  */
 class OrganizationReportController
 {
+    /** @var list<string> */
+    private const EXCLUDED_SALE_STATUSES = ['voided', 'void', 'cancelled', 'failed', 'draft', 'abandoned'];
+
     public function show(Request $request, string $section): JsonResponse
     {
         $org = $this->resolveOrg($request);
@@ -196,13 +199,13 @@ class OrganizationReportController
         $sales = DB::table('sales')
             ->whereIn('tenant_id', $memberIds)
             ->whereBetween('created_at', [$from, $to])
-            ->whereNotIn('status', ['void', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->get(['id', 'tenant_id', 'order_id', 'subtotal_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise', 'total_paise', 'created_at']);
 
         $prevAgg = DB::table('sales')
             ->whereIn('tenant_id', $memberIds)
             ->whereBetween('created_at', [$prevFrom, $prevTo])
-            ->whereNotIn('status', ['void', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->selectRaw('count(*) as orders_count, coalesce(sum(total_paise), 0) as revenue_paise')
             ->first();
 
@@ -299,7 +302,7 @@ class OrganizationReportController
             ? DB::table('sales')
                 ->whereIn('tenant_id', $memberIds)
                 ->whereBetween('created_at', [$from, $to])
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->selectRaw('tenant_id, count(*) as orders_count, coalesce(sum(total_paise), 0) as revenue_paise, sum(case when order_id is null then 1 else 0 end) as pos_orders, sum(case when order_id is not null then 1 else 0 end) as online_orders, coalesce(sum(case when order_id is null then total_paise else 0 end), 0) as pos_revenue_paise, coalesce(sum(case when order_id is not null then total_paise else 0 end), 0) as online_revenue_paise')
                 ->groupBy('tenant_id')
                 ->get()
@@ -310,7 +313,7 @@ class OrganizationReportController
             ? DB::table('sales')
                 ->whereIn('tenant_id', $memberIds)
                 ->whereBetween('created_at', [$prevFrom, $prevTo])
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->selectRaw('tenant_id, coalesce(sum(total_paise), 0) as revenue_paise')
                 ->groupBy('tenant_id')
                 ->pluck('revenue_paise', 'tenant_id')
@@ -370,7 +373,7 @@ class OrganizationReportController
             ? DB::table('sales')
                 ->whereIn('tenant_id', $memberIds)
                 ->whereBetween('created_at', [$from, $to])
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->selectRaw('tenant_id, count(*) as orders_count, coalesce(sum(total_paise), 0) as revenue_paise')
                 ->groupBy('tenant_id')
                 ->get()
@@ -432,7 +435,7 @@ class OrganizationReportController
         $sales = DB::table('sales')
             ->whereIn('tenant_id', $memberIds)
             ->whereBetween('created_at', [$from, $to])
-            ->whereNotIn('status', ['void', 'cancelled'])
+            ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
             ->get(['id', 'order_id', 'total_paise', 'created_at']);
 
         $posOrders = 0;
@@ -447,9 +450,7 @@ class OrganizationReportController
             $cursor->addDay();
         }
 
-        $saleIds = [];
         foreach ($sales as $s) {
-            $saleIds[] = $s->id;
             $d = substr((string) $s->created_at, 0, 10);
             if ($s->order_id) {
                 $onlineOrders++;
@@ -468,11 +469,14 @@ class OrganizationReportController
             }
         }
 
-        $paymentRows = ! empty($saleIds)
-            ? DB::table('sale_payments')
-                ->whereIn('sale_id', $saleIds)
-                ->selectRaw('method, count(*) as tx_count, coalesce(sum(amount_paise - coalesce(change_paise, 0)), 0) as collected_paise')
-                ->groupBy('method')
+        $paymentRows = $sales->isNotEmpty()
+            ? DB::table('sale_payments as sp')
+                ->join('sales as s', 's.id', '=', 'sp.sale_id')
+                ->whereIn('s.tenant_id', $memberIds)
+                ->whereBetween('s.created_at', [$from, $to])
+                ->whereNotIn('s.status', self::EXCLUDED_SALE_STATUSES)
+                ->selectRaw('sp.method, count(*) as tx_count, coalesce(sum(sp.amount_paise - coalesce(sp.change_paise, 0)), 0) as collected_paise')
+                ->groupBy('sp.method')
                 ->orderByDesc('collected_paise')
                 ->get()
                 ->map(fn ($r) => [
@@ -510,7 +514,7 @@ class OrganizationReportController
             ->leftJoin('store_items as si', 'si.id', '=', 'sl.store_item_id')
             ->whereIn('s.tenant_id', $memberIds)
             ->whereBetween('s.created_at', [$from, $to])
-            ->whereNotIn('s.status', ['void', 'cancelled'])
+            ->whereNotIn('s.status', self::EXCLUDED_SALE_STATUSES)
             ->selectRaw('sl.store_item_id, max(sl.description_snapshot) as product_name, max(si.sku) as sku, s.tenant_id, max(t.name) as store_name, sum(sl.qty) as qty_sold, coalesce(sum(sl.line_total_paise), 0) as revenue_paise')
             ->groupBy('sl.store_item_id', 's.tenant_id')
             ->orderByDesc('revenue_paise')
@@ -532,7 +536,7 @@ class OrganizationReportController
             ->leftJoin('tenant_categories as tc', 'tc.id', '=', 'si.category_id')
             ->whereIn('s.tenant_id', $memberIds)
             ->whereBetween('s.created_at', [$from, $to])
-            ->whereNotIn('s.status', ['void', 'cancelled'])
+            ->whereNotIn('s.status', self::EXCLUDED_SALE_STATUSES)
             ->selectRaw("coalesce(tc.name, 'Uncategorized') as category_name, sum(sl.qty) as qty_sold, coalesce(sum(sl.line_total_paise), 0) as revenue_paise")
             ->groupBy(DB::raw("coalesce(tc.name, 'Uncategorized')"))
             ->orderByDesc('revenue_paise')
@@ -581,7 +585,7 @@ class OrganizationReportController
             ? DB::table('sales')
                 ->whereIn('tenant_id', $memberIds)
                 ->whereBetween('created_at', [$from, $to])
-                ->whereNotIn('status', ['void', 'cancelled'])
+                ->whereNotIn('status', self::EXCLUDED_SALE_STATUSES)
                 ->selectRaw('tenant_id, count(*) as invoices_count, coalesce(sum(subtotal_paise), 0) as taxable_paise, coalesce(sum(cgst_paise), 0) as cgst_paise, coalesce(sum(sgst_paise), 0) as sgst_paise, coalesce(sum(igst_paise), 0) as igst_paise, coalesce(sum(cess_paise), 0) as cess_paise, coalesce(sum(total_paise), 0) as total_paise')
                 ->groupBy('tenant_id')
                 ->get()

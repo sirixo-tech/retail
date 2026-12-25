@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Inventory\Http\Controllers;
 
+use App\Modules\Identity\Support\PermissionResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +22,8 @@ class PriceListController
 {
     /** @var list<string> */
     public const CHANNELS = ['all', 'pos', 'online', 'wholesale', 'b2b'];
+
+    private const MAX_SYNC_CSV_ROWS = 2000;
 
     /**
      * GET /api/v1/price-lists
@@ -209,6 +212,9 @@ class PriceListController
             return ApiResponse::error('resource.not_found', 'Price list not found.', 404);
         }
 
+        $permissions = app(PermissionResolver::class);
+        $assignedStoreIds = $permissions->assignedStoreIdsForRequest($request, $tenantId);
+
         $query = DB::table('store_item_prices as sip')
             ->join('store_items as si', 'si.id', '=', 'sip.store_item_id')
             ->where('si.tenant_id', $tenantId)
@@ -221,8 +227,13 @@ class PriceListController
         }
         if ($storeId = trim((string) $request->query('store_id', ''))) {
             if (Str::isUuid($storeId)) {
+                if ($denied = $permissions->assertStoreAllowed($request, $storeId, $tenantId)) {
+                    return $denied;
+                }
                 $query->where('si.store_id', $storeId);
             }
+        } elseif ($assignedStoreIds !== null) {
+            $query->whereIn('si.store_id', $assignedStoreIds);
         }
 
         $cols = [
@@ -289,17 +300,33 @@ class PriceListController
             'csv_file' => ['nullable', 'file', 'max:4096'],
         ]);
 
+        $permissions = app(PermissionResolver::class);
+        $assignedStoreIds = $permissions->assignedStoreIdsForRequest($request, $tenantId);
+
+        if (! empty($data['store_id'])) {
+            if ($denied = $permissions->assertStoreAllowed($request, (string) $data['store_id'], $tenantId)) {
+                return $denied;
+            }
+        }
+
         $entries = [];
         $errors = [];
 
         if (! empty($data['items'])) {
             foreach ($data['items'] as $idx => $itemIn) {
+                $sellingPaise = (int) $itemIn['selling_price_paise'];
+                $mrpPaise = isset($itemIn['mrp_paise']) ? (int) $itemIn['mrp_paise'] : $sellingPaise;
+                if ($mrpPaise < $sellingPaise) {
+                    $errors[] = ['index' => $idx, 'store_item_id' => (string) $itemIn['store_item_id'], 'error' => 'MRP cannot be lower than selling price.'];
+
+                    continue;
+                }
                 $entries[] = [
                     'index' => $idx,
                     'store_item_id' => (string) $itemIn['store_item_id'],
                     'min_qty' => isset($itemIn['min_qty']) ? round((float) $itemIn['min_qty'], 3) : 1.0,
-                    'selling_price_paise' => (int) $itemIn['selling_price_paise'],
-                    'mrp_paise' => isset($itemIn['mrp_paise']) ? (int) $itemIn['mrp_paise'] : (int) $itemIn['selling_price_paise'],
+                    'selling_price_paise' => $sellingPaise,
+                    'mrp_paise' => $mrpPaise,
                     'starts_at' => $itemIn['starts_at'] ?? now()->subMinute(),
                     'ends_at' => $itemIn['ends_at'] ?? null,
                 ];
@@ -314,58 +341,156 @@ class PriceListController
             $csvRaw = (string) $data['csv_text'];
         }
 
+        $hasCsvValidationErrors = false;
         if ($csvRaw !== null && trim($csvRaw) !== '') {
             $lines = preg_split('/\r\n|\r|\n/', trim($csvRaw)) ?: [];
+            if (count($lines) > self::MAX_SYNC_CSV_ROWS + 1) {
+                return ApiResponse::error(
+                    'validation.too_many_rows',
+                    'CSV upload exceeds the maximum synchronous limit of '.self::MAX_SYNC_CSV_ROWS.' rows.',
+                    422
+                );
+            }
+
             $storeFilter = $data['store_id'] ?? null;
-            $skuMap = DB::table('store_items')
+            $skuGroups = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
                 ->whereNull('deleted_at')
                 ->when($storeFilter, fn ($q) => $q->where('store_id', $storeFilter))
-                ->get(['id', 'sku'])
-                ->keyBy(static fn ($r): string => strtolower((string) $r->sku));
+                ->when($storeFilter === null && $assignedStoreIds !== null, fn ($q) => $q->whereIn('store_id', $assignedStoreIds))
+                ->get(['id', 'sku', 'store_id'])
+                ->groupBy(static fn ($r): string => strtolower((string) $r->sku));
 
             foreach ($lines as $rowIdx => $lineStr) {
-                $cols = str_getcsv($lineStr);
-                if (count($cols) < 3) {
+                if (trim($lineStr) === '') {
                     continue;
                 }
-                $first = strtolower(trim((string) $cols[0]));
+                $cols = str_getcsv($lineStr);
+                $first = strtolower(trim((string) ($cols[0] ?? '')));
                 if ($rowIdx === 0 && in_array($first, ['sku', 'item_sku', 'code'], true)) {
                     continue; // header row
                 }
-                $matchedItem = $skuMap->get($first);
-                if (! $matchedItem) {
-                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => 'SKU not found.'];
+                if (count($cols) < 3) {
+                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) ($cols[0] ?? '')), 'error' => 'Row must include sku, min_qty, and selling_price_rupees.'];
+                    $hasCsvValidationErrors = true;
 
                     continue;
                 }
-                $minQty = is_numeric($cols[1]) && (float) $cols[1] > 0 ? round((float) $cols[1], 3) : 1.0;
-                $sellingPaise = (int) round(((float) $cols[2]) * 100);
-                $mrpPaise = isset($cols[3]) && is_numeric($cols[3]) ? (int) round(((float) $cols[3]) * 100) : $sellingPaise;
+                $matchedGroup = $skuGroups->get($first);
+                if (! $matchedGroup || $matchedGroup->isEmpty()) {
+                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => 'SKU not found.'];
+                    $hasCsvValidationErrors = true;
+
+                    continue;
+                }
+                if ($storeFilter === null && $matchedGroup->count() > 1) {
+                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => 'Ambiguous SKU exists in multiple stores; specify store_id.'];
+                    $hasCsvValidationErrors = true;
+
+                    continue;
+                }
+                $matchedItem = $matchedGroup->first();
+
+                // CRIT-24 / CRIT-07: Strictly validate numeric price, MRP, and min_qty strings (NEVER coerce malformed/negative strings to ₹0!)
+                $rawMinQty = trim((string) ($cols[1] ?? ''));
+                if ($rawMinQty !== '') {
+                    if (! is_numeric($rawMinQty) || (float) $rawMinQty <= 0) {
+                        $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => "Invalid min_qty '{$rawMinQty}'; must be a positive number."];
+                        $hasCsvValidationErrors = true;
+
+                        continue;
+                    }
+                    $minQty = round((float) $rawMinQty, 3);
+                } else {
+                    $minQty = 1.0;
+                }
+
+                $rawSelling = trim((string) ($cols[2] ?? ''));
+                if ($rawSelling === '' || ! is_numeric($rawSelling)) {
+                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => "Invalid selling price '{$rawSelling}'; must be a valid positive number."];
+                    $hasCsvValidationErrors = true;
+
+                    continue;
+                }
+                $sellingFloat = (float) $rawSelling;
+                if ($sellingFloat <= 0) {
+                    $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => "Selling price '{$rawSelling}' must be greater than 0."];
+                    $hasCsvValidationErrors = true;
+
+                    continue;
+                }
+                $sellingPaise = (int) round($sellingFloat * 100);
+
+                $rawMrp = isset($cols[3]) ? trim((string) $cols[3]) : '';
+                if ($rawMrp !== '') {
+                    if (! is_numeric($rawMrp) || (float) $rawMrp <= 0) {
+                        $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => "Invalid MRP '{$rawMrp}'; must be a valid positive number."];
+                        $hasCsvValidationErrors = true;
+
+                        continue;
+                    }
+                    $mrpPaise = (int) round(((float) $rawMrp) * 100);
+                    if ($mrpPaise < $sellingPaise) {
+                        $errors[] = ['row' => $rowIdx + 1, 'sku' => trim((string) $cols[0]), 'error' => 'MRP cannot be lower than selling price.'];
+                        $hasCsvValidationErrors = true;
+
+                        continue;
+                    }
+                } else {
+                    $mrpPaise = $sellingPaise;
+                }
 
                 $entries[] = [
                     'index' => $rowIdx,
                     'store_item_id' => (string) $matchedItem->id,
                     'min_qty' => $minQty,
-                    'selling_price_paise' => max(0, $sellingPaise),
-                    'mrp_paise' => max($sellingPaise, $mrpPaise),
+                    'selling_price_paise' => $sellingPaise,
+                    'mrp_paise' => $mrpPaise,
                     'starts_at' => now()->subMinute(),
                     'ends_at' => null,
                 ];
             }
         }
 
+        if ($hasCsvValidationErrors) {
+            return ApiResponse::error(
+                'validation.invalid_price',
+                'Price list CSV contains invalid, non-numeric, or negative price rows.',
+                422,
+                [
+                    'price_list_id' => $priceList,
+                    'applied' => 0,
+                    'failed' => count($errors),
+                    'errors' => $errors,
+                ],
+            );
+        }
+
         if ($entries === [] && $errors === []) {
             return ApiResponse::error('validation.failed', 'Provide items[] or csv_text/csv_file to update price list items.', 422);
+        }
+        if ($entries === [] && $errors !== []) {
+            return ApiResponse::error(
+                'validation.failed',
+                'No valid price list items could be applied.',
+                422,
+                [
+                    'price_list_id' => $priceList,
+                    'applied' => 0,
+                    'failed' => count($errors),
+                    'errors' => $errors,
+                ],
+            );
         }
 
         $hasMinQty = Schema::hasColumn('store_item_prices', 'min_qty');
         $applied = 0;
 
-        DB::transaction(function () use ($tenantId, $priceList, $entries, $hasMinQty, &$applied, &$errors): void {
+        DB::transaction(function () use ($tenantId, $priceList, $entries, $hasMinQty, $assignedStoreIds, &$applied, &$errors): void {
             $validItemIds = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
                 ->whereNull('deleted_at')
+                ->when($assignedStoreIds !== null, fn ($q) => $q->whereIn('store_id', $assignedStoreIds))
                 ->whereIn('id', array_values(array_unique(array_column($entries, 'store_item_id'))))
                 ->pluck('id')
                 ->map(static fn ($id): string => (string) $id)

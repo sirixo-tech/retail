@@ -23,17 +23,20 @@ class PosShiftController
             ->where('store_id', $storeId)
             ->where('status', 'open');
 
+        // HIGH-06: When a specific terminal/counter is requested, scope strictly to that counter
+        // so Counter 2 never reads, mutates, or closes Counter 1's shift.
         if ($terminalId !== null && trim($terminalId) !== '') {
-            $scoped = (clone $query)->where('counter_id', trim($terminalId));
+            $scoped = (clone $query)
+                ->where('counter_id', trim($terminalId))
+                ->orderByDesc('opened_at');
             if ($lock) {
                 $scoped->lockForUpdate();
             }
-            $found = $scoped->first();
-            if ($found) {
-                return $found;
-            }
+
+            return $scoped->first();
         }
 
+        $query->orderByDesc('opened_at');
         if ($lock) {
             $query->lockForUpdate();
         }
@@ -76,20 +79,22 @@ class PosShiftController
                 ->where('store_id', $model->id)
                 ->where('status', 'open')
                 ->lockForUpdate();
-            if ($explicitTerminalId && $resolvedCounterId) {
-                $openQuery->where('counter_id', $resolvedCounterId);
+            // HIGH-06: Scope open-shift uniqueness per resolved counter so multiple counters can operate concurrently.
+            if ($resolvedCounterId !== null && trim((string) $resolvedCounterId) !== '') {
+                $openQuery->where('counter_id', trim((string) $resolvedCounterId));
             }
             $open = $openQuery->first();
             if ($open) {
-                return ['id' => $open->id, 'status' => 'open', 'created' => false];
+                return ['id' => $open->id, 'counter_id' => $open->counter_id ?? $resolvedCounterId, 'status' => 'open', 'created' => false];
             }
 
             $id = (string) Str::uuid7();
+            $finalCounterId = $resolvedCounterId ?? (string) Str::uuid7();
             DB::table('shifts')->insert([
                 'id' => $id,
                 'tenant_id' => $model->tenant_id,
                 'store_id' => $model->id,
-                'counter_id' => $resolvedCounterId ?? (string) Str::uuid7(),
+                'counter_id' => $finalCounterId,
                 'user_id' => $request->user()->id,
                 'opened_at' => now(),
                 'opening_cash_paise' => $data['opening_cash_paise'],
@@ -98,11 +103,11 @@ class PosShiftController
                 'updated_at' => now(),
             ]);
 
-            return ['id' => $id, 'status' => 'open', 'created' => true];
+            return ['id' => $id, 'counter_id' => $finalCounterId, 'status' => 'open', 'created' => true];
         });
 
         return ApiResponse::ok(
-            ['id' => $result['id'], 'status' => 'open'],
+            ['id' => $result['id'], 'counter_id' => $result['counter_id'] ?? null, 'status' => 'open'],
             $result['created'] ? 201 : 200
         );
     }
@@ -334,16 +339,35 @@ class PosShiftController
         $q = DB::table('sale_credit_notes as cn')
             ->join('sales as s', 's.id', '=', 'cn.sale_id')
             ->where('cn.tenant_id', $open->tenant_id)
-            ->where('s.store_id', $open->store_id)
-            ->where(function ($w) use ($open): void {
-                $w->where('s.shift_id', $open->id)
-                    ->orWhere(function ($window) use ($open): void {
-                        $window->where('cn.created_at', '>=', $open->opened_at);
-                        if (! empty($open->closed_at)) {
-                            $window->where('cn.created_at', '<=', $open->closed_at);
-                        }
-                    });
+            ->where('s.store_id', $open->store_id);
+
+        if (Schema::hasColumn('sale_credit_notes', 'status')) {
+            $q->where(function ($st): void {
+                $st->whereNull('cn.status')->orWhere('cn.status', '!=', 'voided');
             });
+        }
+
+        $q->where(function ($w) use ($open): void {
+            $w->where('s.shift_id', $open->id)
+                ->orWhere(function ($window) use ($open): void {
+                    $window->where('cn.created_at', '>=', $open->opened_at);
+                    if (! empty($open->closed_at)) {
+                        $window->where('cn.created_at', '<=', $open->closed_at);
+                    }
+                    // Scope window refunds to this counter's shifts (or unshifted sales) so multi-counter shifts never double-count.
+                    if (! empty($open->counter_id)) {
+                        $window->where(function ($counterScope) use ($open): void {
+                            $counterScope->whereNull('s.shift_id')
+                                ->orWhereIn('s.shift_id', function ($sub) use ($open): void {
+                                    $sub->select('id')
+                                        ->from('shifts')
+                                        ->where('store_id', $open->store_id)
+                                        ->where('counter_id', $open->counter_id);
+                                });
+                        });
+                    }
+                });
+        });
 
         $notes = $q->get(['cn.id', 'cn.sale_id', 'cn.total_paise']);
         if ($notes->isEmpty()) {
@@ -404,15 +428,28 @@ class PosShiftController
                 $cashSalesPaise += $net;
             }
             if (! isset($byMethodMap[$method])) {
-                $byMethodMap[$method] = ['method' => $method, 'label' => ucfirst($method), 'count' => 0, 'amount_paise' => 0];
+                $byMethodMap[$method] = [
+                    'method' => $method,
+                    'label' => ucfirst($method),
+                    'count' => 0,
+                    'amount_paise' => 0,
+                    'total_paise' => 0,
+                ];
             }
             $byMethodMap[$method]['count']++;
             $byMethodMap[$method]['amount_paise'] += $net;
+            $byMethodMap[$method]['total_paise'] += $net;
         }
 
         // If no cash payments recorded yet, still show Cash (0)
         if (! isset($byMethodMap['cash'])) {
-            $byMethodMap['cash'] = ['method' => 'cash', 'label' => 'Cash', 'count' => 0, 'amount_paise' => 0];
+            $byMethodMap['cash'] = [
+                'method' => 'cash',
+                'label' => 'Cash',
+                'count' => 0,
+                'amount_paise' => 0,
+                'total_paise' => 0,
+            ];
         }
 
         $totalSalesPaise = (int) $sales->sum('total_paise');
@@ -448,6 +485,7 @@ class PosShiftController
 
         return [
             'id' => $open->id,
+            'counter_id' => $open->counter_id ?? null,
             'status' => $open->status,
             'opened_at' => ! empty($open->opened_at)
                 ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->utc()->toIso8601String()

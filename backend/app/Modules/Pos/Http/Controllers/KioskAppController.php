@@ -3,6 +3,7 @@
 namespace App\Modules\Pos\Http\Controllers;
 
 use App\Http\Controllers\Controller;
+use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Support\TerminalHealthService;
@@ -993,25 +994,190 @@ class KioskAppController extends Controller
             return $ctx;
         }
 
-        $request->query->set('branch_id', $ctx['store_id']);
-        $res = $saleController->publicKioskPaymentStatus($request, $gateways);
-        $body = $res->getData(true);
-
-        if ($res->getStatusCode() === 200 && ! empty($body['data']['paid']) && $orderId !== 'draft' && Str::isUuid($orderId)) {
+        $order = null;
+        if ($orderId !== 'draft' && Str::isUuid($orderId)) {
             $order = DB::table('orders')
                 ->where('id', $orderId)
                 ->where('store_id', $ctx['store_id'])
                 ->where('tenant_id', $ctx['tenant_id'])
                 ->first();
-            if ($order && ! in_array((string) $order->payment_status, ['captured', 'paid'], true)) {
-                DB::table('orders')->where('id', $order->id)->update([
-                    'payment_status' => 'captured',
-                    'updated_at' => now(),
-                ]);
-                try {
-                    $receiptDispatch->forOrder($ctx['store'], (string) $order->id, 'kiosk');
-                } catch (\Throwable) {
-                    // Best-effort print dispatch
+            if (! $order) {
+                return ApiResponse::error('resource.not_found', 'Kiosk order not found.', 404);
+            }
+            $request->query->set('expected_amount_paise', (string) (int) $order->total_paise);
+        }
+
+        $request->query->set('branch_id', $ctx['store_id']);
+        $res = $saleController->publicKioskPaymentStatus($request, $gateways);
+        $body = $res->getData(true);
+
+        if ($order !== null && $res->getStatusCode() === 200) {
+            $gatewayData = is_array($body['data'] ?? null) ? $body['data'] : [];
+            $gatewayStatus = strtoupper((string) ($gatewayData['status'] ?? ''));
+            $isPaid = ! empty($gatewayData['paid']);
+            $paidAmountPaise = array_key_exists('amount_paise', $gatewayData) && is_numeric($gatewayData['amount_paise'])
+                ? (int) $gatewayData['amount_paise']
+                : null;
+            $orderTotalPaise = (int) $order->total_paise;
+
+            // CRIT-26: Never capture an order if gateway reports AMOUNT_MISMATCH or paid amount < order total.
+            if ($gatewayStatus === 'AMOUNT_MISMATCH'
+                || ($isPaid && ($paidAmountPaise === null || $paidAmountPaise < $orderTotalPaise))
+            ) {
+                return ApiResponse::error(
+                    'payment.amount_mismatch',
+                    'Verified paid amount is less than the kiosk order total.',
+                    422,
+                    [
+                        'expected_paise' => $orderTotalPaise,
+                        'paid_paise' => $paidAmountPaise ?? 0,
+                    ],
+                );
+            }
+
+            if ($isPaid) {
+                $txnId = trim((string) ($gatewayData['transaction_id'] ?? $request->query('transaction_id', '')));
+                if ($txnId === '') {
+                    return ApiResponse::error('payment.unverified', 'A verified payment transaction reference is required.', 422);
+                }
+                $resolvedProvider = strtolower(trim((string) ($gatewayData['provider'] ?? $request->query('provider', 'phonepe')))) ?: 'phonepe';
+
+                $txOutcome = app(TenantContext::class)->actingAsTenant($ctx['tenant_id'], function () use ($ctx, $order, $txnId, $resolvedProvider, $paidAmountPaise): array {
+                    return DB::transaction(function () use ($ctx, $order, $txnId, $resolvedProvider, $paidAmountPaise): array {
+                        $lockedOrder = DB::table('orders')
+                            ->where('id', $order->id)
+                            ->where('store_id', $ctx['store_id'])
+                            ->where('tenant_id', $ctx['tenant_id'])
+                            ->lockForUpdate()
+                            ->first();
+                        if (! $lockedOrder) {
+                            return ['error' => 'not_found'];
+                        }
+
+                        // CRIT-26: Reject replay of a transaction_id already claimed by any other order.
+                        $existingSameOrderPayment = false;
+                        if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'provider_reference')) {
+                            $existingPayment = DB::table('payments')
+                                ->where('tenant_id', $ctx['tenant_id'])
+                                ->where('provider_reference', $txnId)
+                                ->lockForUpdate()
+                                ->first();
+                            if ($existingPayment) {
+                                if ((string) ($existingPayment->order_id ?? '') !== (string) $lockedOrder->id) {
+                                    return ['error' => 'duplicate_reference'];
+                                }
+                                $existingSameOrderPayment = true;
+                            }
+                        }
+
+                        $eventKey = Str::limit($txnId, 160, '');
+                        $hasReceiptForSameOrder = false;
+                        if (Schema::hasTable('webhook_receipts')) {
+                            $existingReceipt = DB::table('webhook_receipts')
+                                ->where('provider_event_id', $eventKey)
+                                ->where('provider', 'like', 'kiosk:%')
+                                ->lockForUpdate()
+                                ->first();
+                            if ($existingReceipt) {
+                                $rcPayload = is_string($existingReceipt->payload ?? null)
+                                    ? (json_decode((string) $existingReceipt->payload, true) ?: [])
+                                    : (is_array($existingReceipt->payload ?? null) ? $existingReceipt->payload : []);
+                                $claimedOrderId = (string) ($rcPayload['order_id'] ?? '');
+                                if ($claimedOrderId !== '' && $claimedOrderId !== (string) $lockedOrder->id) {
+                                    return ['error' => 'duplicate_reference'];
+                                }
+                                $hasReceiptForSameOrder = true;
+                            }
+                        }
+
+                        if (in_array(strtolower((string) ($lockedOrder->payment_status ?? '')), ['captured', 'paid'], true)) {
+                            return ['captured' => false, 'already_paid' => true];
+                        }
+
+                        if (Schema::hasTable('webhook_receipts') && ! $hasReceiptForSameOrder) {
+                            $claimed = DB::table('webhook_receipts')->insertOrIgnore([
+                                'id' => (string) Str::uuid7(),
+                                'provider' => 'kiosk:'.$resolvedProvider,
+                                'provider_event_id' => $eventKey,
+                                'signature_ok' => true,
+                                'payload' => json_encode([
+                                    'store_id' => (string) $ctx['store_id'],
+                                    'order_id' => (string) $lockedOrder->id,
+                                    'amount_paise' => $paidAmountPaise,
+                                ]),
+                                'processed_at' => now(),
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                            if ($claimed === 0) {
+                                $raced = DB::table('webhook_receipts')
+                                    ->where('provider', 'kiosk:'.$resolvedProvider)
+                                    ->where('provider_event_id', $eventKey)
+                                    ->first();
+                                $racedPayload = is_string($raced?->payload ?? null)
+                                    ? (json_decode((string) $raced->payload, true) ?: [])
+                                    : [];
+                                if ((string) ($racedPayload['order_id'] ?? '') !== (string) $lockedOrder->id) {
+                                    return ['error' => 'duplicate_reference'];
+                                }
+                            }
+                        }
+
+                        if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'provider_reference') && ! $existingSameOrderPayment) {
+                            DB::table('payments')->insert([
+                                'id' => (string) Str::uuid7(),
+                                'tenant_id' => $ctx['tenant_id'],
+                                'store_id' => $ctx['store_id'],
+                                'order_id' => (string) $lockedOrder->id,
+                                'provider' => $resolvedProvider,
+                                'mode' => app()->environment(['local', 'testing']) ? 'test' : 'live',
+                                'amount_paise' => $paidAmountPaise,
+                                'status' => 'captured',
+                                'provider_reference' => $txnId,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                        }
+
+                        $orderUpdates = [
+                            'payment_status' => 'captured',
+                            'updated_at' => now(),
+                        ];
+                        $wasAwaiting = strtolower((string) ($lockedOrder->status ?? '')) === 'awaiting_payment';
+                        if ($wasAwaiting) {
+                            $orderUpdates['status'] = 'accepted';
+                        }
+
+                        DB::table('orders')->where('id', $lockedOrder->id)->update($orderUpdates);
+
+                        if ($wasAwaiting) {
+                            $freshOrder = DB::table('orders')->where('id', $lockedOrder->id)->first();
+                            if ($freshOrder) {
+                                app(ReserveStock::class)->reserve($freshOrder);
+                            }
+                        }
+
+                        return ['captured' => true];
+                    });
+                });
+
+                if (($txOutcome['error'] ?? null) === 'duplicate_reference') {
+                    return ApiResponse::error(
+                        'payment.duplicate_reference',
+                        'This payment transaction has already been used for another order.',
+                        409,
+                    );
+                }
+                if (($txOutcome['error'] ?? null) === 'not_found') {
+                    return ApiResponse::error('resource.not_found', 'Kiosk order not found.', 404);
+                }
+
+                if (! empty($txOutcome['captured'])) {
+                    try {
+                        $receiptDispatch->forOrder($ctx['store'], (string) $order->id, 'kiosk');
+                    } catch (\Throwable) {
+                        // Best-effort print dispatch
+                    }
                 }
             }
         }

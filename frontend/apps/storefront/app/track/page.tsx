@@ -40,7 +40,7 @@ import {
   resolveOrderTaxBreakdown,
 } from "../../lib/invoice-actions";
 import { useSmartPoll } from "../lib/use-smart-poll";
-import { authHeaders, initiateMaskedDriverCall } from "../lib/storefront-client";
+import { authHeaders, initiateMaskedDriverCall, makeIdempotencyKey } from "../lib/storefront-client";
 import {
   DEFAULT_STOREFRONT_CURRENCY,
   formatStorefrontCardPrice,
@@ -123,7 +123,10 @@ type OrderData = {
   subtotal_paise?: number | null;
   delivery_fee_paise?: number | null;
   packaging_fee_paise?: number | null;
+  tip_paise?: number | null;
   discount_paise?: number | null;
+  delivery_otp?: string | null;
+  delivery_otp_hint?: string | null;
   tax_paise?: number | null;
   cgst_paise?: number | null;
   sgst_paise?: number | null;
@@ -162,14 +165,6 @@ type OrderData = {
   lines: OrderLine[];
   timeline: TimelineEvent[];
 };
-
-function computeVerificationCode(orderNumber?: string, id?: string): string {
-  const source = `${orderNumber ?? ""} ${id ?? ""}`;
-  const digits = source.replace(/\D+/g, "");
-  if (!digits) return "";
-  const lastFour = digits.slice(-4);
-  return lastFour.length === 4 ? lastFour : lastFour.padStart(4, "0");
-}
 
 function RouteBackdrop() {
   return (
@@ -233,8 +228,7 @@ export default function TrackPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [selectedTip, setSelectedTip] = useState<number | null>(null);
-  const [tipToast, setTipToast] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
   const [showMenu, setShowMenu] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showDetailsAccordion, setShowDetailsAccordion] = useState(true);
@@ -497,9 +491,18 @@ export default function TrackPage() {
   useEffect(() => {
     if (!order?.store?.slug || !order?.number) return;
     let cancelled = false;
+    const tok = trackingToken || order.tracking_token || "";
+    const qs = new URLSearchParams({ order_number: order.number });
+    if (tok) qs.set("tracking_token", tok);
     void fetch(
-      `/api/v1/public/stores/${encodeURIComponent(order.store.slug)}/returns?order_number=${encodeURIComponent(order.number)}`,
-      { credentials: "include", headers: { Accept: "application/json" } },
+      `/api/v1/public/stores/${encodeURIComponent(order.store.slug)}/returns?${qs.toString()}`,
+      {
+        credentials: "include",
+        headers: authHeaders({
+          Accept: "application/json",
+          ...(tok ? { "X-Order-Tracking-Token": tok } : {}),
+        }),
+      },
     )
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
@@ -511,7 +514,7 @@ export default function TrackPage() {
     return () => {
       cancelled = true;
     };
-  }, [order?.store?.slug, order?.number]);
+  }, [order?.store?.slug, order?.number, order?.tracking_token, trackingToken]);
 
   function openReturnModal() {
     if (!order) return;
@@ -539,14 +542,22 @@ export default function TrackPage() {
     }
     setSubmittingReturn(true);
     setReturnNotice(null);
+    const tok = trackingToken || order.tracking_token || "";
     try {
       const res = await fetch(
         `/api/v1/public/stores/${encodeURIComponent(order.store.slug)}/orders/${encodeURIComponent(order.number)}/returns`,
         {
           method: "POST",
-          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          credentials: "include",
+          headers: authHeaders({
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "Idempotency-Key": makeIdempotencyKey("ret"),
+            ...(tok ? { "X-Order-Tracking-Token": tok } : {}),
+          }),
           body: JSON.stringify({
-            phone: (phone || order.customer_phone || "").trim(),
+            phone: (phone || order.customer_phone || "").trim() || undefined,
+            tracking_token: tok || undefined,
             reason_code: returnReason,
             refund_method: returnMethod,
             customer_notes: returnNotes.trim() || undefined,
@@ -565,8 +576,17 @@ export default function TrackPage() {
       });
       setReturnModalOpen(false);
       setReturnNotes("");
+      const listQs = new URLSearchParams({ order_number: order.number });
+      if (tok) listQs.set("tracking_token", tok);
       const listRes = await fetch(
-        `/api/v1/public/stores/${encodeURIComponent(order.store.slug)}/returns?order_number=${encodeURIComponent(order.number)}`,
+        `/api/v1/public/stores/${encodeURIComponent(order.store.slug)}/returns?${listQs.toString()}`,
+        {
+          credentials: "include",
+          headers: authHeaders({
+            Accept: "application/json",
+            ...(tok ? { "X-Order-Tracking-Token": tok } : {}),
+          }),
+        },
       );
       if (listRes.ok) {
         const listJson = await listRes.json();
@@ -584,19 +604,6 @@ export default function TrackPage() {
     void navigator.clipboard.writeText(order.number);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  }
-
-  function handleSelectTip(amount: number) {
-    if (selectedTip === amount) {
-      setSelectedTip(null);
-      setTipToast(null);
-      return;
-    }
-    setSelectedTip(amount);
-    setTipToast(
-      `Added ${formatOrderMoney(amount * 100)} tip for ${order?.delivery_staff_name || "your shopper"}`,
-    );
-    setTimeout(() => setTipToast(null), 3500);
   }
 
   const orderStatusMeta = useMemo(() => getOrderStatusMeta(order?.status), [order?.status]);
@@ -659,8 +666,10 @@ export default function TrackPage() {
     return arrival ? `Arriving ${arrival}` : "Delivery date updates once the store confirms dispatch";
   }, [order, deliverySlot, orderStatusMeta]);
 
+  // HIGH-07: Never fabricate a deterministic 4-digit OTP from order_id; display only the real server-issued delivery OTP.
   const verificationCode = useMemo(() => {
-    return computeVerificationCode(order?.number, order?.id ?? undefined);
+    if (!order || order.verified === false) return "";
+    return String(order.delivery_otp_hint || order.delivery_otp || "").trim();
   }, [order]);
 
   // Delivery rider assignment resolution (reflecting real assigned delivery staff from delivery orders)
@@ -1426,51 +1435,19 @@ export default function TrackPage() {
             </div>
           </div>
 
-          {/* ROW 4: TIP YOUR SHOPPER SECTION */}
-          <div className="space-y-3 pt-1">
-            <div>
-              <h4 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                Tip your shopper
-              </h4>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Everyone deserve a little kindness
-              </p>
-            </div>
-
-            {/* Preset Tip Pill Buttons */}
-            <div className="grid grid-cols-4 gap-2">
-              {[20, 50, 100, 150].map((amt) => {
-                const isSelected = selectedTip === amt;
-                return (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => handleSelectTip(amt)}
-                    className={`h-11 rounded-full border text-xs sm:text-sm font-bold transition flex items-center justify-center active:scale-95 cursor-pointer ${
-                      isSelected
-                        ? "border-[#16a34a] bg-emerald-50 text-[#16a34a] shadow-2xs ring-2 ring-emerald-200"
-                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    {formatOrderMoney(amt * 100)}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Tip Confirmation Toast */}
-            {tipToast && (
+            {actionToast && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3.5 py-2 text-xs font-semibold text-emerald-800 flex items-center justify-between animate-in fade-in slide-in-from-top-1 duration-150">
-                <span className="inline-flex items-center gap-1.5">
-                  <Heart size={14} className="fill-emerald-600 text-emerald-600" />
-                  {tipToast}
-                </span>
-                <span className="text-[10px] uppercase tracking-wider text-emerald-600 font-bold">
-                  THANK YOU!
-                </span>
+                <span>{actionToast}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionToast(null)}
+                  className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                  aria-label="Dismiss notice"
+                >
+                  <X size={13} />
+                </button>
               </div>
             )}
-          </div>
 
           {/* ==================================================================== */}
           {/* 4. FULL ORDER DETAILS (ITEMS, BILL, ADDRESS, QR HANDOVER CODE)       */}
@@ -1524,22 +1501,29 @@ export default function TrackPage() {
                       if (!subUuidByLine[key]) {
                         setSubUuidByLine((prev) => ({ ...prev, [key]: uuid }));
                       }
+                      const tok = trackingToken || order.tracking_token || "";
                       const res = await fetch(`/api/v1/public/orders/${order.id}/substitution`, {
                         method: "POST",
-                        headers: { Accept: "application/json", "Content-Type": "application/json" },
+                        credentials: "include",
+                        headers: authHeaders({
+                          Accept: "application/json",
+                          "Content-Type": "application/json",
+                          ...(tok ? { "X-Order-Tracking-Token": tok } : {}),
+                        }),
                         body: JSON.stringify({
                           line_id: line.id,
                           accept,
-                          phone: phone || order.customer_phone,
+                          phone: phone || order.customer_phone || undefined,
+                          tracking_token: tok || undefined,
                           client_uuid: uuid,
                         }),
                       });
                       const body = await res.json().catch(() => null);
                       if (!res.ok) {
-                        setTipToast(body?.error?.message ?? "Could not update substitution decision.");
+                        setActionToast(body?.error?.message ?? "Could not update substitution decision.");
                         return;
                       }
-                      setTipToast(accept ? "Replacement item accepted." : "Line removed and bill recalculated.");
+                      setActionToast(accept ? "Replacement item accepted." : "Line removed and bill recalculated.");
                       void fetchTrack(order.number, phone || order.customer_phone || "", true);
                     };
 
@@ -1662,10 +1646,10 @@ export default function TrackPage() {
                       {order?.delivery_fee_paise === 0 ? "FREE" : formatOrderMoney(order?.delivery_fee_paise ?? 0)}
                     </span>
                   </div>
-                  {selectedTip && (
+                  {(order?.tip_paise ?? 0) > 0 && (
                     <div className="flex justify-between text-emerald-600 font-medium">
-                      <span>Shopper Tip</span>
-                      <span>{formatOrderMoney(selectedTip * 100)}</span>
+                      <span>Delivery Tip</span>
+                      <span>{formatOrderMoney(order?.tip_paise ?? 0)}</span>
                     </div>
                   )}
                   {(order?.discount_paise ?? 0) > 0 && (
@@ -1732,8 +1716,8 @@ export default function TrackPage() {
 
                   <div className="border-t border-slate-100 dark:border-slate-800 pt-2 flex justify-between text-sm font-black text-slate-900 dark:text-white">
                     <span>Total Paid</span>
-                    <span className="text-[#16a34a]">
-                      {formatOrderMoney((order?.total_paise ?? 0) + (selectedTip ? selectedTip * 100 : 0))}
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      {formatOrderMoney(order?.total_paise ?? 0)}
                     </span>
                   </div>
                 </div>
@@ -2073,8 +2057,11 @@ export default function TrackPage() {
           callingDriver={callingDriver}
           onCallDriver={useMaskedCallFlow || canCallDriver ? () => void handleCallDriver() : undefined}
           storeName={order?.store?.name || "Store"}
+          storeSlug={order?.store?.slug || null}
           destinationAddress={addressLine || ""}
           orderNumber={order?.number || ""}
+          orderId={order?.id || null}
+          trackingToken={trackingToken || order?.tracking_token || null}
         />
 
         {/* Masked / Branded Delivery Calling Connecting Sheet */}

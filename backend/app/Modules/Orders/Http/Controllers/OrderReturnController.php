@@ -8,6 +8,7 @@ use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
 use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Promotions\Services\GiftCardService;
@@ -18,6 +19,7 @@ use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -299,6 +301,19 @@ class OrderReturnController
             $maxRemainingPaid = max(0, (int) $order->total_paise - $alreadyAllocatedRefund);
             $finalRefundPaise = $requestType === 'replacement' ? 0 : min($maxRemainingPaid, $refundTotalPaise);
 
+            $returnTaxSplit = self::computeReturnTaxBreakdown(
+                $order,
+                array_map(static fn (array $lr): array => [
+                    'sale_line_id' => $lr['sale_line_id'],
+                    'store_item_id' => $lr['store_item_id'],
+                    'qty' => (float) $lr['qty_requested'],
+                    'unit_price_paise' => (int) $lr['unit_price_paise'],
+                    'line_refund_paise' => (int) $lr['line_refund_paise'],
+                ], $lineRows),
+                $finalRefundPaise,
+                $saleLines,
+            );
+
             $insertRow = [
                 'id' => $returnId,
                 'rma_number' => $rmaNumber,
@@ -321,6 +336,11 @@ class OrderReturnController
             ];
             if (Schema::hasColumn('order_returns', 'request_type')) {
                 $insertRow['request_type'] = $requestType;
+            }
+            foreach (['subtotal_paise', 'taxable_paise', 'tax_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise'] as $taxCol) {
+                if (Schema::hasColumn('order_returns', $taxCol)) {
+                    $insertRow[$taxCol] = (int) $returnTaxSplit[$taxCol];
+                }
             }
 
             DB::table('order_returns')->insert($insertRow);
@@ -846,24 +866,49 @@ class OrderReturnController
         }
 
         DB::transaction(function () use ($row, $data, $decision, $reviewNotes, $request): void {
+            $lockedRow = DB::table('order_returns')->where('id', $row->id)->lockForUpdate()->first() ?? $row;
+            $taxColumnUpdates = [];
             if ($decision === 'approve' && is_array($data['approved_quantities'] ?? null)) {
-                $order = DB::table('orders')->where('id', $row->order_id)->first();
+                $order = DB::table('orders')->where('id', $lockedRow->order_id)->first();
                 $orderGrossSubtotal = max(1, (int) ($order->subtotal_paise ?? 0));
                 $orderDiscountPaise = max(0, (int) ($order->discount_paise ?? 0));
-                $isReplacement = (string) ($row->request_type ?? 'return_refund') === 'replacement';
+                $orderExclusiveTaxPaise = $order
+                    ? self::resolveExclusiveTaxPaise($order, $orderGrossSubtotal, $orderDiscountPaise)
+                    : 0;
+                $isReplacement = (string) ($lockedRow->request_type ?? 'return_refund') === 'replacement';
+                $saleLinesAll = ($order && ! empty($order->sale_id))
+                    ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()
+                    : collect();
+                $saleLinesById = $saleLinesAll->keyBy('id');
+                $saleLinesByItem = $saleLinesAll->keyBy('store_item_id');
 
-                $lines = DB::table('order_return_lines')->where('order_return_id', $row->id)->get();
+                $lines = DB::table('order_return_lines')->where('order_return_id', $lockedRow->id)->get();
                 $totalRefund = 0;
+                $taxLineEntries = [];
                 foreach ($lines as $line) {
                     $qtyApp = isset($data['approved_quantities'][$line->id])
                         ? max(0.0, min((float) $line->qty_requested, (float) $data['approved_quantities'][$line->id]))
                         : (float) $line->qty_requested;
-                    $grossLine = (int) round($qtyApp * (int) $line->unit_price_paise);
-                    $proratedDisc = $orderDiscountPaise > 0
-                        ? (int) round($orderDiscountPaise * ($grossLine / $orderGrossSubtotal))
-                        : 0;
-                    $lineRef = $isReplacement ? 0 : max(0, $grossLine - $proratedDisc);
+                    $sl = (! empty($line->sale_line_id) ? $saleLinesById->get((string) $line->sale_line_id) : null)
+                        ?? $saleLinesByItem->get((string) $line->store_item_id);
+                    $lineRef = $isReplacement
+                        ? 0
+                        : self::computeTaxAwareLineRefundPaise(
+                            $sl,
+                            (int) $line->unit_price_paise,
+                            $qtyApp,
+                            $orderGrossSubtotal,
+                            $orderDiscountPaise,
+                            $orderExclusiveTaxPaise,
+                        );
                     $totalRefund += $lineRef;
+                    $taxLineEntries[] = [
+                        'sale_line_id' => $line->sale_line_id,
+                        'store_item_id' => $line->store_item_id,
+                        'qty' => $qtyApp,
+                        'unit_price_paise' => (int) $line->unit_price_paise,
+                        'line_refund_paise' => $lineRef,
+                    ];
                     DB::table('order_return_lines')->where('id', $line->id)->update([
                         'qty_approved' => $qtyApp,
                         'line_refund_paise' => $lineRef,
@@ -871,28 +916,36 @@ class OrderReturnController
                     ]);
                 }
                 $alreadyAllocatedOther = (int) DB::table('order_returns')
-                    ->where('order_id', $row->order_id)
-                    ->where('id', '!=', $row->id)
+                    ->where('order_id', $lockedRow->order_id)
+                    ->where('id', '!=', $lockedRow->id)
                     ->whereNotIn('status', ['rejected', 'cancelled'])
                     ->sum('refund_amount_paise');
                 $maxRemainingOrder = $order ? max(0, (int) $order->total_paise - $alreadyAllocatedOther) : $totalRefund;
-                DB::table('order_returns')->where('id', $row->id)->update([
-                    'refund_amount_paise' => min($maxRemainingOrder, $totalRefund),
-                ]);
+                $cappedRefund = min($maxRemainingOrder, $totalRefund);
+                $taxColumnUpdates['refund_amount_paise'] = $cappedRefund;
+
+                if ($order) {
+                    $revTax = self::computeReturnTaxBreakdown($order, $taxLineEntries, $cappedRefund, $saleLinesByItem, $saleLinesById);
+                    foreach (['subtotal_paise', 'taxable_paise', 'tax_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise'] as $taxCol) {
+                        if (Schema::hasColumn('order_returns', $taxCol)) {
+                            $taxColumnUpdates[$taxCol] = (int) $revTax[$taxCol];
+                        }
+                    }
+                }
             }
 
-            $updates = [
+            $updates = array_merge($taxColumnUpdates, [
                 'status' => $decision === 'approve' ? 'approved' : 'rejected',
-                'refund_status' => $decision === 'reject' ? 'none' : $row->refund_status,
+                'refund_status' => $decision === 'reject' ? 'none' : $lockedRow->refund_status,
                 'reviewed_by' => $request->user()?->id,
-                'review_notes' => $reviewNotes !== '' ? $reviewNotes : $row->review_notes,
+                'review_notes' => $reviewNotes !== '' ? $reviewNotes : $lockedRow->review_notes,
                 'updated_at' => now(),
-            ];
+            ]);
             if (! empty($data['refund_method'])) {
                 $updates['refund_method'] = (string) $data['refund_method'];
             }
 
-            DB::table('order_returns')->where('id', $row->id)->update($updates);
+            DB::table('order_returns')->where('id', $lockedRow->id)->update($updates);
         });
 
         AuditLog::write($tenantId, $request->user()?->id, 'order_return.'.$decision, $row->rma_number, [
@@ -948,6 +1001,12 @@ class OrderReturnController
             $initialRow->sale_id ? (string) $initialRow->sale_id : null,
             (string) $initialRow->order_id,
         );
+        $preAlreadyRestoredForThisReturn = self::alreadyRestoredGiftCardPaiseForReturn(
+            $tenantId,
+            $initialRow->sale_id ? (string) $initialRow->sale_id : null,
+            (string) $initialRow->order_id,
+            (string) $initialRow->rma_number,
+        );
         $expectedRefundPreview = isset($data['refund_amount_paise'])
             ? (int) $data['refund_amount_paise']
             : (int) ($initialRow->refund_amount_paise ?? 0);
@@ -961,7 +1020,8 @@ class OrderReturnController
                 ->orderByDesc('created_at')
                 ->first();
 
-            $fullyCoveredByGiftCard = $preGcInfo['remaining_paise'] > 0 && $preGcInfo['remaining_paise'] >= $expectedRefundPreview;
+            $totalGcCoverage = $preGcInfo['remaining_paise'] + $preAlreadyRestoredForThisReturn;
+            $fullyCoveredByGiftCard = $totalGcCoverage > 0 && $totalGcCoverage >= $expectedRefundPreview;
             if (! $capturedGatewayPayment && ! $fullyCoveredByGiftCard) {
                 return ApiResponse::error(
                     'refund.no_online_payment',
@@ -1000,6 +1060,29 @@ class OrderReturnController
 
                 $computedRefund = 0;
                 $updatedLinesForCn = [];
+                $taxLineEntries = [];
+                $saleLinesAll = ($order && ! empty($order->sale_id))
+                    ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()
+                    : collect();
+                $saleLinesById = $saleLinesAll->keyBy('id');
+                $saleLinesByItem = $saleLinesAll->keyBy('store_item_id');
+
+                // CRIT-13 (B-CRIT-14): Collect ALL allowed store IDs for this order (origin + allocated + split-order Leg 2+ fulfillments)
+                // so Leg 2 returned items restock cleanly onto their fulfilling branch!
+                $allowedReturnStoreIds = array_values(array_unique(array_filter([
+                    (string) $store->id,
+                    $order && ! empty($order->store_id) ? (string) $order->store_id : null,
+                    $order && ! empty($order->allocated_store_id) ? (string) $order->allocated_store_id : null,
+                ])));
+                if ($order && Schema::hasTable('order_fulfillments')) {
+                    $legStoreIds = DB::table('order_fulfillments')
+                        ->where('order_id', $order->id)
+                        ->pluck('store_id')
+                        ->map(static fn ($id): string => (string) $id)
+                        ->all();
+                    $allowedReturnStoreIds = array_values(array_unique(array_merge($allowedReturnStoreIds, $legStoreIds)));
+                }
+                $comboStock = app(ComboStockService::class);
 
                 if (! $alreadyRestocked) {
                     $orderGrossSubtotal = max(1, (int) ($order->subtotal_paise ?? 0));
@@ -1007,12 +1090,6 @@ class OrderReturnController
                     $orderExclusiveTaxPaise = $order
                         ? self::resolveExclusiveTaxPaise($order, $orderGrossSubtotal, $orderDiscountPaise)
                         : 0;
-                    $saleLinesById = ($order && ! empty($order->sale_id))
-                        ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()->keyBy('id')
-                        : collect();
-                    $saleLinesByItem = ($order && ! empty($order->sale_id))
-                        ? DB::table('sale_lines')->where('sale_id', $order->sale_id)->get()->keyBy('store_item_id')
-                        : collect();
 
                     foreach ($dbLines as $line) {
                         $in = $inputByLine->get($line->id);
@@ -1028,25 +1105,53 @@ class OrderReturnController
                         }
                         $disposition = $in['disposition'] ?? ($qtyDamaged > 0 && $qtyRestocked <= 0 ? 'damaged' : 'saleable');
 
-                        $item = StoreItem::withTrashed()->where('id', $line->store_item_id)->where('store_id', $store->id)->first();
+                        // Look up StoreItem across all fulfilling branches for this order (supporting split-order Leg 2!)
+                        $item = StoreItem::withTrashed()
+                            ->where('id', $line->store_item_id)
+                            ->where('tenant_id', $tenantId)
+                            ->whereIn('store_id', $allowedReturnStoreIds)
+                            ->first();
                         if ($item && $qtyRestocked > 0) {
-                            $restockCost = (int) ($item->cost_paise ?? 0);
-                            $this->stock->post(
-                                $item,
-                                $qtyRestocked,
-                                'order_return_restock',
-                                $restockCost > 0 ? $restockCost : null,
-                                false,
-                                'order_return',
-                                (string) $row->id,
-                                $request->user()?->id ? (string) $request->user()->id : null,
-                            );
+                            $itemStoreId = (string) $item->store_id;
+                            if ($comboStock->isCombo($item)) {
+                                $components = $comboStock->resolveComponents($item, $itemStoreId, withTrashed: true);
+                                foreach ($components as $comp) {
+                                    $compItem = $comp['item'];
+                                    $compQty = $qtyRestocked * (float) $comp['qty_per_combo'];
+                                    if ($compQty <= 0) {
+                                        continue;
+                                    }
+                                    $compCost = (int) ($compItem->cost_paise ?? 0);
+                                    $this->stock->post(
+                                        $compItem,
+                                        $compQty,
+                                        'order_return_restock',
+                                        $compCost > 0 ? $compCost : null,
+                                        false,
+                                        'order_return',
+                                        (string) $row->id,
+                                        $request->user()?->id ? (string) $request->user()->id : null,
+                                    );
+                                }
+                            } else {
+                                $restockCost = (int) ($item->cost_paise ?? 0);
+                                $this->stock->post(
+                                    $item,
+                                    $qtyRestocked,
+                                    'order_return_restock',
+                                    $restockCost > 0 ? $restockCost : null,
+                                    false,
+                                    'order_return',
+                                    (string) $row->id,
+                                    $request->user()?->id ? (string) $request->user()->id : null,
+                                );
+                            }
                         }
                         if ($item && $qtyDamaged > 0 && Schema::hasTable('stock_condition_buckets')) {
                             DB::table('stock_condition_buckets')->insert([
                                 'id' => (string) Str::uuid7(),
                                 'tenant_id' => $tenantId,
-                                'store_id' => $store->id,
+                                'store_id' => (string) $item->store_id,
                                 'store_item_id' => $item->id,
                                 'condition' => in_array($disposition, ['damaged', 'expired', 'write_off'], true) ? $disposition : 'damaged',
                                 'qty' => $qtyDamaged,
@@ -1085,9 +1190,16 @@ class OrderReturnController
                         ]);
 
                         $updatedLinesForCn[] = [
-                            'sale_line_id' => $line->sale_line_id,
+                            'sale_line_id' => $line->sale_line_id ?: ($sl?->id ?? null),
                             'qty' => $billableQty,
                             'total_paise' => $lineRefund,
+                        ];
+                        $taxLineEntries[] = [
+                            'sale_line_id' => $line->sale_line_id ?: ($sl?->id ?? null),
+                            'store_item_id' => $line->store_item_id,
+                            'qty' => $billableQty,
+                            'unit_price_paise' => (int) $line->unit_price_paise,
+                            'line_refund_paise' => $lineRefund,
                         ];
                     }
 
@@ -1095,6 +1207,19 @@ class OrderReturnController
                         DB::table('order_returns')->where('id', $row->id)->update([
                             'restocked_at' => now(),
                         ]);
+                    }
+                } else {
+                    foreach ($dbLines as $line) {
+                        $billableQty = ((float) $line->qty_restocked + (float) $line->qty_damaged) > 0
+                            ? ((float) $line->qty_restocked + (float) $line->qty_damaged)
+                            : (float) ($line->qty_approved ?: $line->qty_requested);
+                        $taxLineEntries[] = [
+                            'sale_line_id' => $line->sale_line_id,
+                            'store_item_id' => $line->store_item_id,
+                            'qty' => $billableQty,
+                            'unit_price_paise' => (int) $line->unit_price_paise,
+                            'line_refund_paise' => (int) $line->line_refund_paise,
+                        ];
                     }
                 }
 
@@ -1119,12 +1244,32 @@ class OrderReturnController
                     throw new RuntimeException('Refund amount exceeds remaining refundable order total.');
                 }
 
+                // CRIT-19 / CRIT-13: Compute exact proportional GST tax splits for both order_returns and sale_credit_notes
+                $returnTaxSplit = $order
+                    ? self::computeReturnTaxBreakdown($order, $taxLineEntries, $refundAmountPaise, $saleLinesByItem, $saleLinesById)
+                    : [
+                        'subtotal_paise' => $refundAmountPaise,
+                        'taxable_paise' => $refundAmountPaise,
+                        'tax_paise' => 0,
+                        'cgst_paise' => 0,
+                        'sgst_paise' => 0,
+                        'igst_paise' => 0,
+                        'cess_paise' => 0,
+                        'gst_bps' => null,
+                    ];
+                $returnTaxColUpdates = [];
+                foreach (['subtotal_paise', 'taxable_paise', 'tax_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise'] as $taxCol) {
+                    if (Schema::hasColumn('order_returns', $taxCol)) {
+                        $returnTaxColUpdates[$taxCol] = (int) $returnTaxSplit[$taxCol];
+                    }
+                }
+
                 // Idempotent credit note creation (only once, guarded by ! $alreadyRestocked and empty credit_note_id)
                 $creditNoteId = $row->credit_note_id ?: null;
                 if (! $alreadyRestocked && ! $creditNoteId && $row->sale_id && $refundAmountPaise > 0) {
                     $creditNoteId = (string) Str::uuid7();
                     $cnNumber = $this->nextCreditNoteNumberForTenant($tenantId);
-                    DB::table('sale_credit_notes')->insert([
+                    $cnInsert = [
                         'id' => $creditNoteId,
                         'tenant_id' => $tenantId,
                         'sale_id' => $row->sale_id,
@@ -1134,7 +1279,16 @@ class OrderReturnController
                         'status' => 'issued',
                         'created_at' => now(),
                         'updated_at' => now(),
-                    ]);
+                    ];
+                    foreach (['subtotal_paise', 'taxable_paise', 'tax_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise'] as $taxCol) {
+                        if (Schema::hasColumn('sale_credit_notes', $taxCol)) {
+                            $cnInsert[$taxCol] = (int) $returnTaxSplit[$taxCol];
+                        }
+                    }
+                    if (Schema::hasColumn('sale_credit_notes', 'gst_bps') && $returnTaxSplit['gst_bps'] !== null) {
+                        $cnInsert['gst_bps'] = (int) $returnTaxSplit['gst_bps'];
+                    }
+                    DB::table('sale_credit_notes')->insert($cnInsert);
 
                     if (Schema::hasTable('sale_credit_note_lines')) {
                         foreach ($updatedLinesForCn as $cnLine) {
@@ -1155,34 +1309,46 @@ class OrderReturnController
 
                 $refundRef = trim((string) ($data['refund_reference'] ?? ''));
 
-                // M4 #8: Restore proportional/applicable Gift Card balance on returns of Gift-Card-paid orders.
+                // CRIT-13 (B-CRIT-16): Idempotent Gift Card restoration for THIS exact RMA.
+                // On retry after a failed gateway refund, detect Gift Card balance ALREADY restored for this RMA
+                // so we NEVER restore the Gift Card twice AND NEVER double-refund the Gift Card portion via the gateway!
                 $giftCardRestoredPaise = 0;
                 if ($requestType !== 'replacement' && $order && $refundAmountPaise > 0) {
-                    $gcSvc = app(GiftCardService::class);
-                    $gcInfo = $gcSvc->remainingRestorableForSaleOrOrder(
+                    $alreadyRestoredForThisReturn = self::alreadyRestoredGiftCardPaiseForReturn(
                         $tenantId,
                         $row->sale_id ? (string) $row->sale_id : null,
                         (string) $order->id,
+                        (string) $row->rma_number,
                     );
-                    if ($gcInfo['remaining_paise'] > 0) {
-                        $orderTotalPaise = max(1, (int) ($order->total_paise ?? 1));
-                        $orderNonGcPaidPaise = max(0, (int) ($order->total_paise ?? 0) - $gcInfo['redeemed_paise']);
-                        $priorNonGcRefunded = max(0, $alreadyRefundedPaise - $gcInfo['restored_paise']);
-                        $remainingNonGcRefundable = max(0, $orderNonGcPaidPaise - $priorNonGcRefunded);
-                        $proportionalGc = (int) round($refundAmountPaise * ($gcInfo['redeemed_paise'] / $orderTotalPaise));
-                        $minGcNeeded = max(0, $refundAmountPaise - $remainingNonGcRefundable);
-                        $gcRestoreTarget = min($gcInfo['remaining_paise'], $refundAmountPaise, max($proportionalGc, $minGcNeeded));
+                    if ($alreadyRestoredForThisReturn > 0) {
+                        $giftCardRestoredPaise = min($refundAmountPaise, $alreadyRestoredForThisReturn);
+                    } else {
+                        $gcSvc = app(GiftCardService::class);
+                        $gcInfo = $gcSvc->remainingRestorableForSaleOrOrder(
+                            $tenantId,
+                            $row->sale_id ? (string) $row->sale_id : null,
+                            (string) $order->id,
+                        );
+                        if ($gcInfo['remaining_paise'] > 0) {
+                            $orderTotalPaise = max(1, (int) ($order->total_paise ?? 1));
+                            $orderNonGcPaidPaise = max(0, (int) ($order->total_paise ?? 0) - $gcInfo['redeemed_paise']);
+                            $priorNonGcRefunded = max(0, $alreadyRefundedPaise - $gcInfo['restored_paise']);
+                            $remainingNonGcRefundable = max(0, $orderNonGcPaidPaise - $priorNonGcRefunded);
+                            $proportionalGc = (int) round($refundAmountPaise * ($gcInfo['redeemed_paise'] / $orderTotalPaise));
+                            $minGcNeeded = max(0, $refundAmountPaise - $remainingNonGcRefundable);
+                            $gcRestoreTarget = min($gcInfo['remaining_paise'], $refundAmountPaise, max($proportionalGc, $minGcNeeded));
 
-                        if ($gcRestoreTarget > 0) {
-                            $giftCardRestoredPaise = $gcSvc->restorePartialForSaleOrOrder(
-                                tenantId: $tenantId,
-                                saleId: $row->sale_id ? (string) $row->sale_id : null,
-                                orderId: (string) $order->id,
-                                amountPaise: $gcRestoreTarget,
-                                actorId: $request->user()?->id ? (string) $request->user()->id : null,
-                                note: "Order return {$row->rma_number}",
-                                idempotencyRef: (string) $row->rma_number,
-                            );
+                            if ($gcRestoreTarget > 0) {
+                                $giftCardRestoredPaise = $gcSvc->restorePartialForSaleOrOrder(
+                                    tenantId: $tenantId,
+                                    saleId: $row->sale_id ? (string) $row->sale_id : null,
+                                    orderId: (string) $order->id,
+                                    amountPaise: $gcRestoreTarget,
+                                    actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                                    note: "Order return {$row->rma_number}",
+                                    idempotencyRef: (string) $row->rma_number,
+                                );
+                            }
                         }
                     }
                 }
@@ -1190,7 +1356,7 @@ class OrderReturnController
 
                 // DB-13: Two-phase commit for external payment gateway refunds (only for non-Gift-Card remainder!)
                 if ($requestType !== 'replacement' && $refundMethod === 'original_gateway' && $remainingGatewayOrManualPaise > 0 && $capturedGatewayPayment) {
-                    $processingUpdates = [
+                    $processingUpdates = array_merge($returnTaxColUpdates, [
                         'status' => 'inspected',
                         'refund_method' => $refundMethod,
                         'refund_status' => 'processing',
@@ -1200,7 +1366,7 @@ class OrderReturnController
                         'inspected_by' => $request->user()?->id,
                         'inspected_at' => $row->inspected_at ?: now(),
                         'updated_at' => now(),
-                    ];
+                    ]);
                     if (Schema::hasColumn('order_returns', 'restocked_at') && empty($row->restocked_at)) {
                         $processingUpdates['restocked_at'] = now();
                     }
@@ -1240,7 +1406,7 @@ class OrderReturnController
                     $nextStatus = 'closed';
                 }
 
-                $returnUpdates = [
+                $returnUpdates = array_merge($returnTaxColUpdates, [
                     'status' => $nextStatus,
                     'refund_method' => $refundMethod,
                     'refund_status' => $refundStatus,
@@ -1252,7 +1418,7 @@ class OrderReturnController
                     'inspected_at' => $row->inspected_at ?: now(),
                     'refunded_at' => $refundStatus === 'refunded' ? now() : null,
                     'updated_at' => now(),
-                ];
+                ]);
                 if (Schema::hasColumn('order_returns', 'restocked_at') && empty($row->restocked_at)) {
                     $returnUpdates['restocked_at'] = now();
                 }
@@ -1461,6 +1627,13 @@ class OrderReturnController
             'refund_method' => (string) ($r->refund_method ?? 'original_gateway'),
             'refund_status' => (string) ($r->refund_status ?? 'pending'),
             'refund_amount_paise' => (int) ($r->refund_amount_paise ?? 0),
+            'subtotal_paise' => (int) ($r->subtotal_paise ?? 0),
+            'taxable_paise' => (int) ($r->taxable_paise ?? 0),
+            'tax_paise' => (int) ($r->tax_paise ?? 0),
+            'cgst_paise' => (int) ($r->cgst_paise ?? 0),
+            'sgst_paise' => (int) ($r->sgst_paise ?? 0),
+            'igst_paise' => (int) ($r->igst_paise ?? 0),
+            'cess_paise' => (int) ($r->cess_paise ?? 0),
             'refund_reference' => $r->refund_reference,
             'credit_note_id' => $r->credit_note_id,
             'reviewed_by' => $r->reviewed_by,
@@ -1641,5 +1814,158 @@ class OrderReturnController
         $proratedExclusiveTax = $orderExclusiveTaxPaise > 0 ? (int) round($orderExclusiveTaxPaise * $share) : 0;
 
         return max(0, $grossLinePaise - $proratedDiscount + $proratedExclusiveTax);
+    }
+
+    /**
+     * CRIT-13 (B-CRIT-16): Look up Gift Card balance already restored specifically for this RMA
+     * via `gift_card_transactions` idempotency tag `[RMA-XXXXX]`.
+     */
+    private static function alreadyRestoredGiftCardPaiseForReturn(
+        string $tenantId,
+        ?string $saleId,
+        string $orderId,
+        string $rmaNumber,
+    ): int {
+        if (trim($rmaNumber) === '' || ! Schema::hasTable('gift_card_transactions')) {
+            return 0;
+        }
+        $refTag = '['.trim($rmaNumber).']';
+
+        return (int) DB::table('gift_card_transactions')
+            ->where('tenant_id', $tenantId)
+            ->where('type', 'refund_restore')
+            ->where(function ($q) use ($saleId, $orderId): void {
+                if ($saleId !== null && $saleId !== '') {
+                    $q->where('sale_id', $saleId)->orWhere('order_id', $orderId);
+                } else {
+                    $q->where('order_id', $orderId);
+                }
+            })
+            ->where('note', 'like', '%'.$refTag.'%')
+            ->sum('amount_paise');
+    }
+
+    /**
+     * CRIT-19 / CRIT-13: Compute exact proportional statutory GST tax splits (taxable, CGST, SGST, IGST, Cess)
+     * from returned sale_lines or order_lines + address_snapshot, reconciled cleanly to $finalRefundPaise.
+     *
+     * @param  list<array{sale_line_id?: ?string, store_item_id: string, qty: float, unit_price_paise: int, line_refund_paise: int}>  $lineEntries
+     * @param  Collection<string, object>|null  $saleLinesByItem
+     * @param  Collection<string, object>|null  $saleLinesById
+     * @return array{subtotal_paise: int, taxable_paise: int, tax_paise: int, cgst_paise: int, sgst_paise: int, igst_paise: int, cess_paise: int, gst_bps: ?int}
+     */
+    private static function computeReturnTaxBreakdown(
+        object $order,
+        array $lineEntries,
+        int $finalRefundPaise,
+        ?object $saleLinesByItem = null,
+        ?object $saleLinesById = null,
+    ): array {
+        if ($finalRefundPaise <= 0 || $lineEntries === []) {
+            return [
+                'subtotal_paise' => 0,
+                'taxable_paise' => 0,
+                'tax_paise' => 0,
+                'cgst_paise' => 0,
+                'sgst_paise' => 0,
+                'igst_paise' => 0,
+                'cess_paise' => 0,
+                'gst_bps' => null,
+            ];
+        }
+
+        $subtotalPaise = 0;
+        $taxablePaise = 0;
+        $cgstPaise = 0;
+        $sgstPaise = 0;
+        $igstPaise = 0;
+        $cessPaise = 0;
+        $distinctRates = [];
+        $matchedSaleLines = false;
+
+        foreach ($lineEntries as $entry) {
+            $qty = max(0.0, (float) ($entry['qty'] ?? 0));
+            if ($qty <= 0.0) {
+                continue;
+            }
+            $subtotalPaise += (int) round($qty * (int) ($entry['unit_price_paise'] ?? 0));
+            $sl = null;
+            if (! empty($entry['sale_line_id']) && $saleLinesById !== null) {
+                $sl = $saleLinesById->get((string) $entry['sale_line_id']);
+            }
+            if (! $sl && $saleLinesByItem !== null) {
+                $sl = $saleLinesByItem->get((string) ($entry['store_item_id'] ?? ''));
+            }
+            if ($sl && (float) ($sl->qty ?? 0) > 0) {
+                $matchedSaleLines = true;
+                $ratio = min(1.0, $qty / (float) $sl->qty);
+                $taxablePaise += (int) round(((int) ($sl->taxable_paise ?? 0)) * $ratio);
+                $cgstPaise += (int) round(((int) ($sl->cgst_paise ?? 0)) * $ratio);
+                $sgstPaise += (int) round(((int) ($sl->sgst_paise ?? 0)) * $ratio);
+                $igstPaise += (int) round(((int) ($sl->igst_paise ?? 0)) * $ratio);
+                $cessPaise += (int) round(((int) ($sl->cess_paise ?? 0)) * $ratio);
+                if (property_exists($sl, 'gst_bps') && $sl->gst_bps !== null) {
+                    $distinctRates[(int) $sl->gst_bps] = true;
+                }
+            }
+        }
+
+        if (! $matchedSaleLines) {
+            $snapshot = is_string($order->address_snapshot ?? null)
+                ? (json_decode((string) $order->address_snapshot, true) ?: [])
+                : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+            $snapCgst = max(0, (int) ($snapshot['cgst_paise'] ?? 0));
+            $snapSgst = max(0, (int) ($snapshot['sgst_paise'] ?? 0));
+            $snapIgst = max(0, (int) ($snapshot['igst_paise'] ?? 0));
+            $snapCess = max(0, (int) ($snapshot['cess_paise'] ?? 0));
+            $orderTotalBase = max(1, (int) ($order->total_paise ?? 0) - max(0, (int) ($order->delivery_fee_paise ?? 0)) - max(0, (int) ($snapshot['packaging_fee_paise'] ?? 0)) - max(0, (int) ($order->tip_paise ?? ($snapshot['tip_paise'] ?? 0))));
+            $ratio = min(1.0, $finalRefundPaise / $orderTotalBase);
+            $cgstPaise = (int) round($snapCgst * $ratio);
+            $sgstPaise = (int) round($snapSgst * $ratio);
+            $igstPaise = (int) round($snapIgst * $ratio);
+            $cessPaise = (int) round($snapCess * $ratio);
+            $taxSum = $cgstPaise + $sgstPaise + $igstPaise + $cessPaise;
+            $taxablePaise = max(0, $finalRefundPaise - $taxSum);
+        }
+
+        $rawSum = $taxablePaise + $cgstPaise + $sgstPaise + $igstPaise + $cessPaise;
+        if ($rawSum > 0 && $rawSum !== $finalRefundPaise) {
+            $scale = $finalRefundPaise / $rawSum;
+            $cgstPaise = (int) round($cgstPaise * $scale);
+            $sgstPaise = (int) round($sgstPaise * $scale);
+            $igstPaise = (int) round($igstPaise * $scale);
+            $cessPaise = (int) round($cessPaise * $scale);
+            // Enforce GSTN Rule: intra-state CGST === SGST
+            if ($igstPaise === 0 && ($cgstPaise > 0 || $sgstPaise > 0)) {
+                $half = intdiv($cgstPaise + $sgstPaise, 2);
+                $cgstPaise = $half;
+                $sgstPaise = $half;
+            }
+            $taxPaise = $cgstPaise + $sgstPaise + $igstPaise + $cessPaise;
+            $taxablePaise = max(0, $finalRefundPaise - $taxPaise);
+        } else {
+            if ($igstPaise === 0 && ($cgstPaise > 0 || $sgstPaise > 0) && $cgstPaise !== $sgstPaise) {
+                $half = intdiv($cgstPaise + $sgstPaise, 2);
+                $cgstPaise = $half;
+                $sgstPaise = $half;
+            }
+            $taxPaise = $cgstPaise + $sgstPaise + $igstPaise + $cessPaise;
+            if ($rawSum === 0) {
+                $taxablePaise = $finalRefundPaise;
+            }
+        }
+
+        $gstBps = count($distinctRates) === 1 ? (int) array_key_first($distinctRates) : null;
+
+        return [
+            'subtotal_paise' => max($subtotalPaise, $taxablePaise),
+            'taxable_paise' => $taxablePaise,
+            'tax_paise' => $taxPaise,
+            'cgst_paise' => $cgstPaise,
+            'sgst_paise' => $sgstPaise,
+            'igst_paise' => $igstPaise,
+            'cess_paise' => $cessPaise,
+            'gst_bps' => $gstBps,
+        ];
     }
 }

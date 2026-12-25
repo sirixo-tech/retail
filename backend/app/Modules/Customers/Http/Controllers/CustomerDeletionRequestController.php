@@ -103,6 +103,8 @@ class CustomerDeletionRequestController
                 ]);
             }
 
+            $effectiveBlockers = $liveBlockers ?? (is_array($snapshot) ? $snapshot : null);
+
             return [
                 'id' => (string) $row->id,
                 'tenant_id' => (string) $row->tenant_id,
@@ -115,7 +117,8 @@ class CustomerDeletionRequestController
                 'status' => (string) $row->status,
                 'blockers_snapshot' => is_array($snapshot) ? $snapshot : null,
                 'live_blockers' => $liveBlockers,
-                'can_delete' => (bool) (($liveBlockers ?? $snapshot)['can_delete'] ?? false),
+                'blockers' => $effectiveBlockers,
+                'can_delete' => (bool) ($effectiveBlockers['can_delete'] ?? false),
                 'reviewed_by' => $row->reviewed_by ? (string) $row->reviewed_by : null,
                 'reviewed_by_name' => $row->reviewed_by_name,
                 'review_notes' => $row->review_notes,
@@ -129,6 +132,7 @@ class CustomerDeletionRequestController
         return ApiResponse::ok([
             'requests' => $items,
             'counts' => $counts,
+            'stats' => $counts,
         ]);
     }
 
@@ -243,43 +247,61 @@ class CustomerDeletionRequestController
             return ApiResponse::error('resource.not_found', 'Deletion request not found.', 404);
         }
 
-        $row = DB::table('customer_deletion_requests')
-            ->where('id', $request)
-            ->where('tenant_id', $tenantId)
-            ->first();
-
-        if (! $row) {
-            return ApiResponse::error('resource.not_found', 'Deletion request not found.', 404);
-        }
-
-        if ($row->status !== 'pending') {
-            return ApiResponse::error(
-                'conflict.invalid_status',
-                "Deletion request cannot be rejected because its status is '{$row->status}'.",
-                409,
-            );
-        }
-
         $reviewerId = $httpRequest->user()?->id ? (string) $httpRequest->user()->id : null;
         $now = now();
 
-        DB::table('customer_deletion_requests')
-            ->where('id', $row->id)
-            ->where('tenant_id', $tenantId)
-            ->update([
-                'status' => 'rejected',
-                'reviewed_by' => $reviewerId,
-                'review_notes' => $reviewNotes,
-                'reviewed_at' => $now,
-                'updated_at' => $now,
-            ]);
+        // HIGH-14 / B-HIGH-46: Atomically lock deletion request row & enforce status = 'pending' so concurrent approve+reject cannot revert 'completed'
+        try {
+            $lockedCustomerId = DB::transaction(function () use ($request, $tenantId, $reviewerId, $reviewNotes, $now): string {
+                $locked = DB::table('customer_deletion_requests')
+                    ->where('id', $request)
+                    ->where('tenant_id', $tenantId)
+                    ->lockForUpdate()
+                    ->first();
 
-        AuditLog::write($tenantId, $reviewerId, 'customer.deletion_rejected', (string) $row->id, [
-            'customer_id' => (string) $row->customer_id,
+                if (! $locked) {
+                    throw new RuntimeException('resource.not_found:Deletion request not found.');
+                }
+
+                if ($locked->status !== 'pending') {
+                    throw new RuntimeException("conflict.invalid_status:Deletion request cannot be rejected because its status is '{$locked->status}'.");
+                }
+
+                $affected = DB::table('customer_deletion_requests')
+                    ->where('id', $locked->id)
+                    ->where('tenant_id', $tenantId)
+                    ->where('status', 'pending')
+                    ->update([
+                        'status' => 'rejected',
+                        'reviewed_by' => $reviewerId,
+                        'review_notes' => $reviewNotes,
+                        'reviewed_at' => $now,
+                        'updated_at' => $now,
+                    ]);
+
+                if ($affected === 0) {
+                    throw new RuntimeException('conflict.invalid_status:Deletion request status changed concurrently and can no longer be rejected.');
+                }
+
+                return (string) $locked->customer_id;
+            });
+        } catch (RuntimeException $e) {
+            [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+            if ($code === 'resource.not_found') {
+                return ApiResponse::error($code, $msg, 404);
+            }
+            if (str_starts_with($code, 'conflict.')) {
+                return ApiResponse::error($code, $msg, 409);
+            }
+            throw $e;
+        }
+
+        AuditLog::write($tenantId, $reviewerId, 'customer.deletion_rejected', $request, [
+            'customer_id' => $lockedCustomerId,
             'review_notes' => $reviewNotes,
         ]);
 
-        $updated = DB::table('customer_deletion_requests')->where('id', $row->id)->first();
+        $updated = DB::table('customer_deletion_requests')->where('id', $request)->first();
         if ($updated && is_string($updated->blockers_snapshot ?? null)) {
             $updated->blockers_snapshot = json_decode($updated->blockers_snapshot, true);
         }

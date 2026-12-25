@@ -21,7 +21,8 @@ class Store extends Model
     protected $keyType = 'string';
 
     protected $fillable = [
-        'tenant_id', 'name', 'code', 'public_slug', 'gstin', 'address_line', 'city',
+        'tenant_id', 'name', 'code', 'public_slug', 'gstin', 'pan_number', 'cin_number',
+        'fssai_number', 'drug_license_number', 'address_line', 'city',
         'state_code', 'pincode', 'lat', 'lng', 'service_radius_km', 'serviceable_pincodes',
         'max_concurrent_orders', 'online_routing_priority', 'timezone', 'gst_pricing_mode', 'round_to_rupee',
         'is_composition_dealer', 'default_gst_bps', 'reverse_charge_default',

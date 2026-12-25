@@ -673,12 +673,11 @@ class MaskedCallingPromotionsStudioAndHandoffTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('data.description', 'Updated festive description');
 
-        // Public promotions endpoint excludes draft promo & includes new studio fields
+        // Public promotions endpoint excludes draft promos AND private code-gated promos (HIGH-14)
         $pubPromos = $this->getJson("/api/v1/public/stores/{$store->public_slug}/promotions")->assertOk();
         $pubList = collect($pubPromos->json('data.promotions'));
-        $this->assertTrue($pubList->contains('id', $pctId));
+        $this->assertFalse($pubList->contains('id', $pctId));
         $this->assertFalse($pubList->contains('id', $draftId));
-        $this->assertSame('Updated festive description', $pubList->firstWhere('id', $pctId)['description']);
 
         $engine = app(PromotionEngineService::class);
         $oneItemLine = [[

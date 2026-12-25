@@ -102,12 +102,12 @@ import {
 } from "../lib/weighing-scale";
 import {
   cacheCatalogLocally,
-  clearOutbox,
   loadCachedCatalog,
   loadPosSettings,
   getEffectiveAvailable,
   isItemOutOfStock,
   playPosSound,
+  posDb,
   printCreditNoteSlipWindow,
   printHeldEstimateWindow,
   printKioskHandoverReceiptWindow,
@@ -191,6 +191,52 @@ function isPosRuleActive(rule: PosRecommendationRule): boolean {
   return true;
 }
 
+type OfflineTaxConfig = {
+  gstPricingMode: "inclusive" | "exclusive";
+  roundToRupee: boolean;
+  isCompositionDealer: boolean;
+  defaultGstBps: number;
+  storeStateCode: string;
+};
+
+type ItemTaxMeta = {
+  gst_bps: number | null;
+  cess_bps: number;
+  hsn: string | null;
+};
+
+const POS_TAX_CONFIG_KEY = "selfx.pos.tax_config.v1";
+const POS_ITEM_TAX_META_KEY = "selfx.pos.item_tax_meta.v1";
+
+const DEFAULT_OFFLINE_TAX_CONFIG: OfflineTaxConfig = {
+  gstPricingMode: "inclusive",
+  roundToRupee: false,
+  isCompositionDealer: false,
+  defaultGstBps: 0,
+  storeStateCode: "",
+};
+
+/**
+ * Remove only individually server-acknowledged outbox entries from IndexedDB (`HIGH-06`),
+ * preserving any new offline sales queued while sync was in flight.
+ */
+async function removeAckedOutboxItems(clientUuids: string[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(clientUuids.filter((id) => typeof id === "string" && id.trim() !== "")),
+  );
+  if (uniqueIds.length === 0) return;
+  const db = await posDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("outbox", "readwrite");
+    const store = tx.objectStore("outbox");
+    for (const id of uniqueIds) {
+      store.delete(id);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function PosScreen() {
   const brandConfig = useBrandConfig();
   const [query, setQuery] = useState("");
@@ -206,6 +252,39 @@ function PosScreen() {
   // Live POS Quote (auto-applied BOGO / Slab / Happy-Hour promotions)
   const [liveQuote, setLiveQuote] = useState<PosQuoteData | null>(null);
   const [quoteLoading, setQuoteLoading] = useState<boolean>(false);
+  // Cached store tax config & per-SKU GST/Cess metadata for accurate offline GST & round-off (`CRIT-19`)
+  const [offlineTaxConfig, setOfflineTaxConfig] = useState<OfflineTaxConfig>(() => {
+    if (typeof window === "undefined") return DEFAULT_OFFLINE_TAX_CONFIG;
+    try {
+      const raw = window.localStorage.getItem(POS_TAX_CONFIG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<OfflineTaxConfig>;
+        return {
+          gstPricingMode: parsed.gstPricingMode === "exclusive" ? "exclusive" : "inclusive",
+          roundToRupee: Boolean(parsed.roundToRupee),
+          isCompositionDealer: Boolean(parsed.isCompositionDealer),
+          defaultGstBps: Math.max(0, Math.round(Number(parsed.defaultGstBps ?? 0) || 0)),
+          storeStateCode: typeof parsed.storeStateCode === "string" ? parsed.storeStateCode : "",
+        };
+      }
+    } catch {
+      // Ignore malformed localStorage cache
+    }
+    return DEFAULT_OFFLINE_TAX_CONFIG;
+  });
+  const [itemTaxMeta, setItemTaxMeta] = useState<Record<string, ItemTaxMeta>>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem(POS_ITEM_TAX_META_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, ItemTaxMeta>;
+        return parsed && typeof parsed === "object" ? parsed : {};
+      }
+    } catch {
+      // Ignore malformed localStorage cache
+    }
+    return {};
+  });
 
   const activePriceList = useMemo(
     () => priceLists.find((pl) => pl.id === activePriceListId) ?? null,
@@ -709,6 +788,14 @@ function PosScreen() {
               requirePinForDiscount?: boolean;
               maxCashierDiscountPercent?: string | number;
               autoLockMinutes?: string | number;
+              taxCalculationMethod?: string;
+              gstPricingMode?: string;
+              roundToRupee?: boolean;
+              isCompositionDealer?: boolean;
+              defaultGstPercent?: string | number;
+              defaultGstBps?: string | number;
+              stateCode?: string;
+              gstin?: string;
             } | null;
             popular_items_settings?: { show_in_pos?: boolean } | null;
             upi_vpa?: string;
@@ -717,6 +804,31 @@ function PosScreen() {
           };
         }).data;
         if (rData?.receipt_footer != null) setReceiptFooter(rData.receipt_footer);
+        if (rData?.tenant_settings) {
+          const ts = rData.tenant_settings;
+          const rawMethod = String(ts.taxCalculationMethod ?? ts.gstPricingMode ?? "").toLowerCase();
+          const gstPricingMode: "inclusive" | "exclusive" =
+            rawMethod === "exclusive" ? "exclusive" : "inclusive";
+          const defaultGstBps =
+            ts.defaultGstBps != null && Number.isFinite(Number(ts.defaultGstBps))
+              ? Math.max(0, Math.round(Number(ts.defaultGstBps)))
+              : Math.max(0, Math.round((Number(ts.defaultGstPercent ?? 0) || 0) * 100));
+          const gstinTrim = String(ts.gstin ?? "").trim().toUpperCase();
+          const stateFromGstin = /^\d{2}/.test(gstinTrim) ? gstinTrim.slice(0, 2) : "";
+          const nextTaxCfg: OfflineTaxConfig = {
+            gstPricingMode,
+            roundToRupee: Boolean(ts.roundToRupee),
+            isCompositionDealer: Boolean(ts.isCompositionDealer),
+            defaultGstBps,
+            storeStateCode: String(ts.stateCode ?? "").trim() || stateFromGstin,
+          };
+          setOfflineTaxConfig(nextTaxCfg);
+          try {
+            window.localStorage.setItem(POS_TAX_CONFIG_KEY, JSON.stringify(nextTaxCfg));
+          } catch {
+            // Ignore quota errors
+          }
+        }
         if (rData?.printer_settings) {
           const ps = rData.printer_settings;
           const defaultMm = normalizePaperWidthMm(ps.default_paper_width_mm ?? ps.activeTemplateTab ?? 80);
@@ -792,6 +904,11 @@ function PosScreen() {
             variant_group_id?: string | null;
             variant_label?: string | null;
             variant_parent_name?: string | null;
+            gst_bps?: number | null;
+            effective_gst_bps?: number | null;
+            cess_bps?: number | null;
+            effective_cess_bps?: number | null;
+            hsn_code?: string | null;
             batches?: ItemBatch[] | null;
             details?: { sold_by?: string; plu?: string; predefined_barcode?: string; min_weight_kg?: number; max_weight_kg?: number; is_popular?: boolean; featured?: boolean; wholesale_paise?: number | null; min_price_paise?: number | null } | null;
           }[];
@@ -799,6 +916,32 @@ function PosScreen() {
         if (payload.data.length === 0) {
           setCatalog([]);
         } else {
+          const nextTaxMeta: Record<string, ItemTaxMeta> = {};
+          for (const rawItem of payload.data) {
+            const resolvedGst =
+              rawItem.effective_gst_bps != null && Number.isFinite(Number(rawItem.effective_gst_bps))
+                ? Math.max(0, Math.round(Number(rawItem.effective_gst_bps)))
+                : rawItem.gst_bps != null && Number.isFinite(Number(rawItem.gst_bps))
+                  ? Math.max(0, Math.round(Number(rawItem.gst_bps)))
+                  : null;
+            const resolvedCess =
+              rawItem.effective_cess_bps != null && Number.isFinite(Number(rawItem.effective_cess_bps))
+                ? Math.max(0, Math.round(Number(rawItem.effective_cess_bps)))
+                : rawItem.cess_bps != null && Number.isFinite(Number(rawItem.cess_bps))
+                  ? Math.max(0, Math.round(Number(rawItem.cess_bps)))
+                  : 0;
+            nextTaxMeta[rawItem.id] = {
+              gst_bps: resolvedGst,
+              cess_bps: resolvedCess,
+              hsn: rawItem.hsn_code ?? null,
+            };
+          }
+          setItemTaxMeta(nextTaxMeta);
+          try {
+            window.localStorage.setItem(POS_ITEM_TAX_META_KEY, JSON.stringify(nextTaxMeta));
+          } catch {
+            // Ignore quota errors
+          }
           const mapped = payload.data.map((item) => {
             const onHandNum = Number(item.on_hand ?? 0);
             const reservedNum = Number(item.reserved ?? 0);
@@ -2280,8 +2423,14 @@ function PosScreen() {
         number: offlineNum,
         store: storeName || brandConfig.app_name,
         created_at: new Date().toISOString(),
-        subtotal_paise: total,
+        subtotal_paise: offlineTaxEstimate ? offlineTaxEstimate.taxable_paise : total,
         discount_paise: (payload.discount_paise ?? 0) + couponDiscountPaise + loyaltyDiscountPaise,
+        cgst_paise: quoteCgstPaise,
+        sgst_paise: quoteSgstPaise,
+        igst_paise: quoteIgstPaise,
+        cess_paise: quoteCessPaise,
+        shipping_paise: shippingPaise,
+        round_off_paise: quoteRoundOffPaise,
         total_paise: payable,
         payment_method: isSplitTender ? "Split" : actualMethod,
         order_type: "Offline POS",
@@ -2542,17 +2691,37 @@ function PosScreen() {
         return;
       }
       const json = (await response.json().catch(() => null)) as {
-        data?: { synced_count?: number; rejected_count?: number };
+        data?: {
+          synced_count?: number;
+          rejected_count?: number;
+          results?: Array<{ client_uuid?: string; status?: string }>;
+        };
       } | null;
-      await clearOutbox();
-      setPendingSyncCount(0);
-      const synced = json?.data?.synced_count ?? parked.length;
+      const resultRows = Array.isArray(json?.data?.results) ? json.data.results : null;
+      const ackedUuids = resultRows
+        ? resultRows
+            .filter(
+              (r) =>
+                typeof r.client_uuid === "string" &&
+                r.client_uuid.trim() !== "" &&
+                (r.status === "synced" || r.status === "rejected"),
+            )
+            .map((r) => r.client_uuid as string)
+        : parked
+            .map((p) => p.client_uuid)
+            .filter((id): id is string => typeof id === "string" && id.trim() !== "");
+      await removeAckedOutboxItems(ackedUuids);
+      const remainingOutbox = await readOutbox();
+      setPendingSyncCount(remainingOutbox.length);
+      const synced = json?.data?.synced_count ?? ackedUuids.length;
       const rejected = json?.data?.rejected_count ?? 0;
       await refreshOfflineSyncStatus();
       showNotice(
         rejected > 0
           ? `Synced ${synced} offline sale(s); ${rejected} rejected — review in Offline Sales.`
-          : `Synced ${synced} offline sale(s) successfully.`,
+          : remainingOutbox.length > 0
+            ? `Synced ${synced} offline sale(s); ${remainingOutbox.length} newly queued bill(s) remain.`
+            : `Synced ${synced} offline sale(s) successfully.`,
         rejected > 0 ? "error" : "ok",
       );
       void loadPosOrders({ quiet: true });
@@ -3439,17 +3608,160 @@ function PosScreen() {
     0,
     total - manualDiscountPaise - promoDiscountPaise - loyaltyDiscountPaise - couponDiscountPaise + shippingPaise,
   );
-  const isExclusiveGst = liveQuote?.gst_pricing_mode === "exclusive";
-  const quoteCgstPaise = Math.max(0, liveQuote?.cgst_paise ?? 0);
-  const quoteSgstPaise = Math.max(0, liveQuote?.sgst_paise ?? 0);
-  const quoteIgstPaise = Math.max(0, liveQuote?.igst_paise ?? 0);
-  const quoteCessPaise = Math.max(0, liveQuote?.cess_paise ?? 0);
+  // Offline GST + Cess + Decision D5 symmetric CGST/SGST + round-off calculator (`CRIT-19`).
+  const offlineTaxEstimate = useMemo(() => {
+    if (entries.length === 0 || liveQuote) return null;
+    const preTaxDiscountTotal = Math.max(0, manualDiscountPaise + promoDiscountPaise + couponDiscountPaise);
+    const grossLineAmounts = entries.map((item) => {
+      const qty = Math.max(0, Number(lines[item.id] ?? 0));
+      return Math.round(effectivePricePaise(item) * qty);
+    });
+    const grossSum = grossLineAmounts.reduce((sum, amt) => sum + amt, 0);
+    const clampedPreTaxDisc = Math.min(preTaxDiscountTotal, grossSum);
+
+    let allocatedDisc = 0;
+    const lineDiscounts = grossLineAmounts.map((gross, idx) => {
+      if (clampedPreTaxDisc <= 0 || grossSum <= 0) return 0;
+      if (idx === grossLineAmounts.length - 1) {
+        return Math.max(0, clampedPreTaxDisc - allocatedDisc);
+      }
+      const share = Math.round((gross * clampedPreTaxDisc) / grossSum);
+      allocatedDisc += share;
+      return share;
+    });
+
+    const buyerGstin = String(customer?.gstin ?? "").trim().toUpperCase();
+    const buyerStateCode = /^\d{2}/.test(buyerGstin) ? buyerGstin.slice(0, 2) : "";
+    const isInterState =
+      buyerStateCode !== "" &&
+      offlineTaxConfig.storeStateCode !== "" &&
+      buyerStateCode !== offlineTaxConfig.storeStateCode;
+
+    let taxablePaise = 0;
+    let cgstPaise = 0;
+    let sgstPaise = 0;
+    let igstPaise = 0;
+    let cessPaise = 0;
+    let lineRoundOffPaise = 0;
+    let goodsTotalPaise = 0;
+
+    entries.forEach((item, idx) => {
+      const lineNet = Math.max(0, grossLineAmounts[idx] - lineDiscounts[idx]);
+      if (offlineTaxConfig.isCompositionDealer) {
+        taxablePaise += lineNet;
+        goodsTotalPaise += lineNet;
+        return;
+      }
+      const meta = itemTaxMeta[item.id];
+      const gstBps = meta?.gst_bps != null ? meta.gst_bps : offlineTaxConfig.defaultGstBps;
+      const cessBps = meta?.cess_bps ?? 0;
+
+      if (offlineTaxConfig.gstPricingMode === "exclusive") {
+        const taxable = lineNet;
+        const rawGst = Math.round((taxable * gstBps) / 10000);
+        const cess = Math.round((taxable * cessBps) / 10000);
+        let cgst = 0;
+        let sgst = 0;
+        let igst = 0;
+        let ro = 0;
+        if (isInterState) {
+          igst = rawGst;
+        } else {
+          // Decision D5 symmetric intra-state rounding: cgst === sgst, ±1p absorbed in round_off_paise.
+          const half = Math.round(rawGst / 2);
+          cgst = half;
+          sgst = half;
+          ro = rawGst - (cgst + sgst);
+        }
+        taxablePaise += taxable;
+        cgstPaise += cgst;
+        sgstPaise += sgst;
+        igstPaise += igst;
+        cessPaise += cess;
+        lineRoundOffPaise += ro;
+        goodsTotalPaise += taxable + cgst + sgst + igst + cess + ro;
+      } else {
+        const totalBps = gstBps + cessBps;
+        let taxable = totalBps > 0 ? Math.round((lineNet * 10000) / (10000 + totalBps)) : lineNet;
+        const cess = Math.min(Math.max(0, lineNet - taxable), Math.round((taxable * cessBps) / 10000));
+        const rawGst = Math.max(0, lineNet - taxable - cess);
+        let cgst = 0;
+        let sgst = 0;
+        let igst = 0;
+        if (isInterState) {
+          igst = rawGst;
+        } else if (rawGst % 2 !== 0) {
+          const half = Math.round(rawGst / 2);
+          const symGst = half * 2;
+          taxable = Math.max(0, lineNet - symGst - cess);
+          cgst = half;
+          sgst = half;
+        } else {
+          cgst = Math.floor(rawGst / 2);
+          sgst = cgst;
+        }
+        taxablePaise += taxable;
+        cgstPaise += cgst;
+        sgstPaise += sgst;
+        igstPaise += igst;
+        cessPaise += cess;
+        goodsTotalPaise += lineNet;
+      }
+    });
+
+    const preRoundTotal = Math.max(0, goodsTotalPaise + shippingPaise - loyaltyDiscountPaise);
+    let finalTotal = preRoundTotal;
+    let totalRoundOff = lineRoundOffPaise;
+    if (offlineTaxConfig.roundToRupee && preRoundTotal > 0) {
+      const rounded = Math.round(preRoundTotal / 100) * 100;
+      totalRoundOff += rounded - preRoundTotal;
+      finalTotal = rounded;
+    }
+
+    return {
+      gst_pricing_mode: offlineTaxConfig.gstPricingMode,
+      taxable_paise: taxablePaise,
+      cgst_paise: cgstPaise,
+      sgst_paise: sgstPaise,
+      igst_paise: igstPaise,
+      cess_paise: cessPaise,
+      round_off_paise: totalRoundOff,
+      total_paise: finalTotal,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    entries,
+    lines,
+    linePrices,
+    activePriceListId,
+    priceListItems,
+    liveQuote,
+    manualDiscountPaise,
+    promoDiscountPaise,
+    couponDiscountPaise,
+    loyaltyDiscountPaise,
+    shippingPaise,
+    customer,
+    offlineTaxConfig,
+    itemTaxMeta,
+  ]);
+  const isExclusiveGst = liveQuote
+    ? liveQuote.gst_pricing_mode === "exclusive"
+    : offlineTaxConfig.gstPricingMode === "exclusive";
+  const quoteCgstPaise = Math.max(0, liveQuote?.cgst_paise ?? offlineTaxEstimate?.cgst_paise ?? 0);
+  const quoteSgstPaise = Math.max(0, liveQuote?.sgst_paise ?? offlineTaxEstimate?.sgst_paise ?? 0);
+  const quoteIgstPaise = Math.max(0, liveQuote?.igst_paise ?? offlineTaxEstimate?.igst_paise ?? 0);
+  const quoteCessPaise = Math.max(0, liveQuote?.cess_paise ?? offlineTaxEstimate?.cess_paise ?? 0);
   const quoteTaxTotalPaise = quoteCgstPaise + quoteSgstPaise + quoteIgstPaise + quoteCessPaise;
-  const quoteRoundOffPaise = liveQuote?.round_off_paise ?? 0;
+  const quoteRoundOffPaise = liveQuote
+    ? (liveQuote.round_off_paise ?? 0)
+    : (offlineTaxEstimate?.round_off_paise ?? 0);
   const totalDuePaise =
     entries.length > 0 && liveQuote && typeof liveQuote.total_paise === "number"
       ? Math.max(0, liveQuote.total_paise)
-      : netPayablePaise;
+      : offlineTaxEstimate
+        ? Math.max(0, offlineTaxEstimate.total_paise)
+        : netPayablePaise;
 
   // Auto-Applied BOGO / Slab / Happy-Hour Promotions Quote (POST /api/v1/stores/{storeId}/pos/quote)
   const quoteLinesFingerprint = useMemo(

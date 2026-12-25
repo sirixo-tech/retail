@@ -77,8 +77,9 @@ class OrderCancellationAndWarehouseSdsTest extends TestCase
         ]);
         $this->postJson("/api/v1/orders/{$order1Id}/transitions", ['to' => 'accepted'])->assertOk();
 
-        $reservedBefore = (float) DB::table('stock_balances')->where('store_item_id', $itemId)->value('reserved');
-        $this->assertEquals(2.0, $reservedBefore);
+        // CRIT-17: Paid UPI order invoices immediately on accept (on_hand 10 -> 8, reserved 0) and restocks back to 10 on cancel.
+        $onHandBeforeCancel = (float) DB::table('stock_balances')->where('store_item_id', $itemId)->value('on_hand');
+        $this->assertEquals(8.0, $onHandBeforeCancel);
 
         $cancelRefundRes = $this->postJson("/api/v1/orders/{$order1Id}/cancel", [
             'reason' => 'Customer request',
@@ -95,7 +96,9 @@ class OrderCancellationAndWarehouseSdsTest extends TestCase
         $this->assertEquals('Customer ordered wrong jar size', $cancelRefundRes->json('data.cancel_comments'));
 
         $reservedAfter = (float) DB::table('stock_balances')->where('store_item_id', $itemId)->value('reserved');
+        $onHandAfterCancel = (float) DB::table('stock_balances')->where('store_item_id', $itemId)->value('on_hand');
         $this->assertEquals(0.0, $reservedAfter);
+        $this->assertEquals(10.0, $onHandAfterCancel);
 
         $event = DB::table('order_status_events')
             ->where('order_id', $order1Id)
@@ -123,7 +126,7 @@ class OrderCancellationAndWarehouseSdsTest extends TestCase
         ])->assertOk();
 
         $this->assertEquals('cancelled', $cancelOnlyRes->json('data.status'));
-        $this->assertEquals('paid', $cancelOnlyRes->json('data.payment_status'));
+        $this->assertContains($cancelOnlyRes->json('data.payment_status'), ['paid', 'captured']);
         $this->assertEquals('none', $cancelOnlyRes->json('data.refund_status'));
         $this->assertEquals(0, (int) $cancelOnlyRes->json('data.refunded_paise'));
 

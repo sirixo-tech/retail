@@ -4,6 +4,7 @@ namespace App\Modules\Ai\Services;
 
 use App\Modules\Plans\Support\Entitlement;
 use App\Support\BusinessModules;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -21,9 +22,33 @@ class AiUsageMeter
     ];
 
     /**
-     * Check whether a tenant is allowed to run an AI feature (master switch, module flag, daily & monthly quota).
+     * Minutes an in-flight `'reserved'` quota hold remains active before auto-expiring
+     * (protects against crashed PHP workers permanently holding credits).
+     */
+    private const RESERVATION_TTL_MINUTES = 3;
+
+    /**
+     * Request attribute key used to deduplicate repeated pre-checks inside the same
+     * routed HTTP request (e.g. controller pre-check followed by AiGateway check).
+     */
+    private const REQUEST_ATTR_RESERVATION = '_ai_quota_reservation';
+
+    /**
+     * Per-process FIFO queue of direct (non-HTTP-routed) reservation IDs so a subsequent
+     * `record()` call in the same PHP process promotes its own reservation in-place.
      *
-     * @return array{allowed: bool, code?: string, message?: string, credits_left?: int}
+     * @var array<string, list<string>>
+     */
+    private static array $directReservations = [];
+
+    /**
+     * Atomically check AND reserve tenant AI quota (master switch, module flag, daily & monthly limit).
+     *
+     * Replaces check-then-increment with a single transactional lock + conditional SQL
+     * `INSERT ... SELECT ... WHERE (used_and_reserved + requested) <= limit`, eliminating
+     * concurrent TOCTOU quota bypass (`CRIT-25`).
+     *
+     * @return array{allowed: bool, code?: string, message?: string, credits_left?: int, reservation_id?: string}
      */
     public static function checkTenantQuota(?string $tenantId, string $feature = 'ai_assistant', int $creditsRequired = 1): array
     {
@@ -53,24 +78,33 @@ class AiUsageMeter
 
         $dailyLimit = max(10, (int) ($cfg['per_tenant_daily_limit'] ?? 500));
         $monthlyCredits = self::monthlyCreditAllowance($tenantId, $cfg);
+        $creditsNeeded = max(0, $creditsRequired);
 
         if (! Schema::hasTable('ai_usage_logs')) {
-            return ['allowed' => true, 'credits_left' => $monthlyCredits];
+            return ['allowed' => true, 'credits_left' => $monthlyCredits < 0 ? 999999 : $monthlyCredits];
         }
 
-        $todayCalls = DB::table('ai_usage_logs')
-            ->where('tenant_id', $tenantId)
-            ->where('created_at', '>=', now()->startOfDay())
-            ->where('status', 'ok')
-            ->count();
-
-        if ($todayCalls >= $dailyLimit) {
-            return [
-                'allowed' => false,
-                'code' => 'ai.daily_limit_exceeded',
-                'message' => "Daily AI request limit ({$dailyLimit}) reached for today.",
-                'credits_left' => 0,
-            ];
+        // Deduplicate controller pre-check + AiGateway check within the exact same routed HTTP request.
+        $routedRequest = self::currentRoutedRequest();
+        if ($routedRequest !== null) {
+            $existing = $routedRequest->attributes->get(self::REQUEST_ATTR_RESERVATION);
+            if (is_array($existing)
+                && ($existing['tenant_id'] ?? null) === $tenantId
+                && ($existing['feature'] ?? null) === $feature
+                && ((int) ($existing['credits'] ?? 0)) >= $creditsNeeded
+                && ! empty($existing['id'])) {
+                $stillActive = DB::table('ai_usage_logs')
+                    ->where('id', (string) $existing['id'])
+                    ->where('status', 'reserved')
+                    ->exists();
+                if ($stillActive) {
+                    return [
+                        'allowed' => true,
+                        'credits_left' => self::creditsRemaining($tenantId),
+                        'reservation_id' => (string) $existing['id'],
+                    ];
+                }
+            }
         }
 
         $monthlyTokenBudget = (int) ($cfg['monthly_token_budget'] ?? 0);
@@ -86,41 +120,227 @@ class AiUsageMeter
             }
         }
 
-        $usedCredits = (int) DB::table('ai_usage_logs')
-            ->where('tenant_id', $tenantId)
-            ->where('created_at', '>=', now()->startOfMonth())
-            ->where('status', 'ok')
-            ->sum('credits_charged');
+        $reservationId = (string) Str::uuid();
+        $nowTs = now()->toDateTimeString();
+        $dayStartTs = now()->startOfDay()->toDateTimeString();
+        $monthStartTs = now()->startOfMonth()->toDateTimeString();
+        $reservationCutoffTs = now()->subMinutes(self::RESERVATION_TTL_MINUTES)->toDateTimeString();
+        $provider = substr((string) ($cfg['active_provider'] ?? 'gemini'), 0, 30);
+        $featureKey = substr($feature, 0, 60);
+        $isUnlimited = $monthlyCredits < 0;
 
-        if ($monthlyCredits < 0) {
-            return ['allowed' => true, 'credits_left' => 999999];
-        }
+        $result = DB::transaction(function () use (
+            $tenantId,
+            $reservationId,
+            $featureKey,
+            $provider,
+            $creditsNeeded,
+            $dailyLimit,
+            $monthlyCredits,
+            $isUnlimited,
+            $nowTs,
+            $dayStartTs,
+            $monthStartTs,
+            $reservationCutoffTs
+        ): array {
+            // Serialize concurrent requests for the same tenant on PostgreSQL.
+            if (DB::getDriverName() === 'pgsql' && Schema::hasTable('tenants')) {
+                DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first(['id']);
+            }
 
-        $left = max(0, $monthlyCredits - $usedCredits);
-        if ($creditsRequired > 0 && $left < $creditsRequired) {
+            $isPg = DB::getDriverName() === 'pgsql';
+            $idExpr = $isPg ? 'CAST(? AS uuid)' : '?';
+            $tenantExpr = $isPg ? 'CAST(? AS uuid)' : '?';
+            $strExpr = $isPg ? 'CAST(? AS varchar)' : '?';
+            $intExpr = $isPg ? 'CAST(? AS integer)' : '?';
+            $tsExpr = $isPg ? 'CAST(? AS timestamp)' : '?';
+
+            if ($isUnlimited) {
+                $sql = "INSERT INTO ai_usage_logs (
+                        id, tenant_id, user_id, feature, provider, model,
+                        input_tokens, output_tokens, credits_charged,
+                        estimated_cost_usd, latency_ms, status, error_code, created_at
+                    )
+                    SELECT {$idExpr}, {$tenantExpr}, NULL, {$strExpr}, {$strExpr}, NULL,
+                           0, 0, {$intExpr}, 0, 0, 'reserved', NULL, {$tsExpr}
+                    WHERE (
+                        SELECT COUNT(*)
+                        FROM ai_usage_logs
+                        WHERE tenant_id = {$tenantExpr}
+                          AND created_at >= {$tsExpr}
+                          AND (status = 'ok' OR (status = 'reserved' AND created_at >= {$tsExpr}))
+                    ) < {$intExpr}";
+                $bindings = [
+                    $reservationId,
+                    $tenantId,
+                    $featureKey,
+                    $provider,
+                    $creditsNeeded,
+                    $nowTs,
+                    $tenantId,
+                    $dayStartTs,
+                    $reservationCutoffTs,
+                    $dailyLimit,
+                ];
+            } else {
+                $sql = "INSERT INTO ai_usage_logs (
+                        id, tenant_id, user_id, feature, provider, model,
+                        input_tokens, output_tokens, credits_charged,
+                        estimated_cost_usd, latency_ms, status, error_code, created_at
+                    )
+                    SELECT {$idExpr}, {$tenantExpr}, NULL, {$strExpr}, {$strExpr}, NULL,
+                           0, 0, {$intExpr}, 0, 0, 'reserved', NULL, {$tsExpr}
+                    WHERE (
+                        SELECT COALESCE(SUM(credits_charged), 0)
+                        FROM ai_usage_logs
+                        WHERE tenant_id = {$tenantExpr}
+                          AND created_at >= {$tsExpr}
+                          AND (status = 'ok' OR (status = 'reserved' AND created_at >= {$tsExpr}))
+                    ) + {$intExpr} <= {$intExpr}
+                    AND (
+                        SELECT COUNT(*)
+                        FROM ai_usage_logs
+                        WHERE tenant_id = {$tenantExpr}
+                          AND created_at >= {$tsExpr}
+                          AND (status = 'ok' OR (status = 'reserved' AND created_at >= {$tsExpr}))
+                    ) < {$intExpr}";
+                $bindings = [
+                    $reservationId,
+                    $tenantId,
+                    $featureKey,
+                    $provider,
+                    $creditsNeeded,
+                    $nowTs,
+                    $tenantId,
+                    $monthStartTs,
+                    $reservationCutoffTs,
+                    $creditsNeeded,
+                    $monthlyCredits,
+                    $tenantId,
+                    $dayStartTs,
+                    $reservationCutoffTs,
+                    $dailyLimit,
+                ];
+            }
+
+            $inserted = DB::affectingStatement($sql, $bindings);
+
+            if ($inserted === 1) {
+                if ($isUnlimited) {
+                    return ['allowed' => true, 'credits_left' => 999999, 'reservation_id' => $reservationId];
+                }
+
+                $usedAfter = (int) DB::table('ai_usage_logs')
+                    ->where('tenant_id', $tenantId)
+                    ->where('created_at', '>=', $monthStartTs)
+                    ->where(function ($q) use ($reservationCutoffTs): void {
+                        $q->where('status', 'ok')
+                            ->orWhere(function ($sub) use ($reservationCutoffTs): void {
+                                $sub->where('status', 'reserved')->where('created_at', '>=', $reservationCutoffTs);
+                            });
+                    })
+                    ->sum('credits_charged');
+
+                return [
+                    'allowed' => true,
+                    'credits_left' => max(0, $monthlyCredits - $usedAfter),
+                    'reservation_id' => $reservationId,
+                ];
+            }
+
+            // Atomic conditional insert did not pass — determine exact reason (daily limit vs monthly credits).
+            $todayCalls = (int) DB::table('ai_usage_logs')
+                ->where('tenant_id', $tenantId)
+                ->where('created_at', '>=', $dayStartTs)
+                ->where(function ($q) use ($reservationCutoffTs): void {
+                    $q->where('status', 'ok')
+                        ->orWhere(function ($sub) use ($reservationCutoffTs): void {
+                            $sub->where('status', 'reserved')->where('created_at', '>=', $reservationCutoffTs);
+                        });
+                })
+                ->count();
+
+            if ($todayCalls >= $dailyLimit) {
+                return [
+                    'allowed' => false,
+                    'code' => 'ai.daily_limit_exceeded',
+                    'message' => "Daily AI request limit ({$dailyLimit}) reached for today.",
+                    'credits_left' => 0,
+                ];
+            }
+
             return [
                 'allowed' => false,
                 'code' => 'ai.credits_exhausted',
                 'message' => 'Monthly AI credits exhausted. Upgrade plan or increase store credit allowance.',
                 'credits_left' => 0,
             ];
+        });
+
+        if (! empty($result['allowed']) && ! empty($result['reservation_id'])) {
+            $resId = (string) $result['reservation_id'];
+            if ($routedRequest !== null) {
+                $routedRequest->attributes->set(self::REQUEST_ATTR_RESERVATION, [
+                    'id' => $resId,
+                    'tenant_id' => $tenantId,
+                    'feature' => $feature,
+                    'credits' => $creditsNeeded,
+                ]);
+                // Automatically release unconsumed reservations if the controller returns early (e.g. 503 not configured).
+                app()->terminating(static function () use ($resId): void {
+                    self::releaseReservation($resId);
+                });
+            } else {
+                $queueKey = $tenantId.'|'.$featureKey;
+                self::$directReservations[$queueKey][] = $resId;
+            }
         }
 
-        return ['allowed' => true, 'credits_left' => $left];
+        return $result;
+    }
+
+    /**
+     * Release an unconsumed `'reserved'` quota hold (sets `status = 'released'` and `credits_charged = 0`).
+     */
+    public static function releaseReservation(string $reservationId): void
+    {
+        if ($reservationId === '' || ! Schema::hasTable('ai_usage_logs')) {
+            return;
+        }
+
+        try {
+            DB::table('ai_usage_logs')
+                ->where('id', $reservationId)
+                ->where('status', 'reserved')
+                ->update([
+                    'status' => 'released',
+                    'credits_charged' => 0,
+                ]);
+        } catch (\Throwable) {
+        }
     }
 
     public static function creditsRemaining(?string $tenantId): int
     {
         $cfg = AiConfigStore::get();
         $allowance = self::monthlyCreditAllowance($tenantId, $cfg);
+        if ($allowance < 0) {
+            return 999999;
+        }
         if (! $tenantId || ! Schema::hasTable('ai_usage_logs')) {
-            return $allowance;
+            return max(0, $allowance);
         }
 
+        $reservationCutoffTs = now()->subMinutes(self::RESERVATION_TTL_MINUTES)->toDateTimeString();
         $used = (int) DB::table('ai_usage_logs')
             ->where('tenant_id', $tenantId)
-            ->where('created_at', '>=', now()->startOfMonth())
-            ->where('status', 'ok')
+            ->where('created_at', '>=', now()->startOfMonth()->toDateTimeString())
+            ->where(function ($q) use ($reservationCutoffTs): void {
+                $q->where('status', 'ok')
+                    ->orWhere(function ($sub) use ($reservationCutoffTs): void {
+                        $sub->where('status', 'reserved')->where('created_at', '>=', $reservationCutoffTs);
+                    });
+            })
             ->sum('credits_charged');
 
         return max(0, $allowance - $used);
@@ -135,6 +355,7 @@ class AiUsageMeter
         return (int) DB::table('ai_usage_logs')
             ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->where('created_at', '>=', now()->startOfMonth())
+            ->whereNotIn('status', ['reserved', 'released'])
             ->selectRaw('COALESCE(SUM(input_tokens + output_tokens), 0) as total')
             ->value('total');
     }
@@ -151,21 +372,70 @@ class AiUsageMeter
         $totalTokens = $inputTokens + $outputTokens;
         $rate = self::COST_PER_1M_TOKENS[$provider] ?? 0.30;
         $cost = $entry['estimated_cost_usd'] ?? round(($totalTokens / 1_000_000) * $rate, 6);
+        $status = substr((string) ($entry['status'] ?? 'ok'), 0, 24);
+        $tenantId = isset($entry['tenant_id']) && $entry['tenant_id'] !== '' ? (string) $entry['tenant_id'] : null;
+        $featureKey = substr((string) ($entry['feature'] ?? 'chat'), 0, 60);
+        $creditsCharged = max(0, (int) ($entry['credits_charged'] ?? 0));
+
+        // Promote or release an active reservation in-place (never hijack another request's row on 'blocked').
+        $reservationId = null;
+        if ($status !== 'blocked' && $tenantId !== null) {
+            if (! empty($entry['reservation_id'])) {
+                $reservationId = (string) $entry['reservation_id'];
+            } else {
+                $routedRequest = self::currentRoutedRequest();
+                if ($routedRequest !== null) {
+                    $attr = $routedRequest->attributes->get(self::REQUEST_ATTR_RESERVATION);
+                    if (is_array($attr) && ($attr['tenant_id'] ?? null) === $tenantId && ! empty($attr['id'])) {
+                        $reservationId = (string) $attr['id'];
+                        $routedRequest->attributes->remove(self::REQUEST_ATTR_RESERVATION);
+                    }
+                } else {
+                    $queueKey = $tenantId.'|'.$featureKey;
+                    if (! empty(self::$directReservations[$queueKey])) {
+                        $reservationId = array_shift(self::$directReservations[$queueKey]);
+                    }
+                }
+            }
+        }
 
         try {
+            if ($reservationId !== null) {
+                $updated = DB::table('ai_usage_logs')
+                    ->where('id', $reservationId)
+                    ->where('status', 'reserved')
+                    ->update([
+                        'user_id' => $entry['user_id'] ?? null,
+                        'feature' => $featureKey,
+                        'provider' => substr($provider, 0, 30),
+                        'model' => isset($entry['model']) ? substr((string) $entry['model'], 0, 100) : null,
+                        'input_tokens' => $inputTokens,
+                        'output_tokens' => $outputTokens,
+                        'credits_charged' => $status === 'ok' ? $creditsCharged : 0,
+                        'estimated_cost_usd' => $cost,
+                        'latency_ms' => max(0, (int) ($entry['latency_ms'] ?? 0)),
+                        'status' => $status,
+                        'error_code' => isset($entry['error_code']) ? substr((string) $entry['error_code'], 0, 80) : null,
+                    ]);
+
+                if ($updated > 0) {
+                    return;
+                }
+            }
+
             DB::table('ai_usage_logs')->insert([
                 'id' => (string) Str::uuid(),
-                'tenant_id' => $entry['tenant_id'] ?? null,
+                'tenant_id' => $tenantId,
                 'user_id' => $entry['user_id'] ?? null,
-                'feature' => substr((string) ($entry['feature'] ?? 'chat'), 0, 60),
+                'feature' => $featureKey,
                 'provider' => substr($provider, 0, 30),
                 'model' => isset($entry['model']) ? substr((string) $entry['model'], 0, 100) : null,
                 'input_tokens' => $inputTokens,
                 'output_tokens' => $outputTokens,
-                'credits_charged' => max(0, (int) ($entry['credits_charged'] ?? 0)),
+                'credits_charged' => $creditsCharged,
                 'estimated_cost_usd' => $cost,
                 'latency_ms' => max(0, (int) ($entry['latency_ms'] ?? 0)),
-                'status' => substr((string) ($entry['status'] ?? 'ok'), 0, 24),
+                'status' => $status,
                 'error_code' => isset($entry['error_code']) ? substr((string) $entry['error_code'], 0, 80) : null,
                 'created_at' => now(),
             ]);
@@ -196,11 +466,13 @@ class AiUsageMeter
         $since = now()->subDays(max(1, min(365, $days)));
         $totals = DB::table('ai_usage_logs')
             ->where('created_at', '>=', $since)
+            ->whereNotIn('status', ['reserved', 'released'])
             ->selectRaw('COUNT(*) as reqs, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
             ->first();
 
         $byFeature = DB::table('ai_usage_logs')
             ->where('created_at', '>=', $since)
+            ->whereNotIn('status', ['reserved', 'released'])
             ->groupBy('feature')
             ->selectRaw('feature, COUNT(*) as requests, COALESCE(SUM(input_tokens + output_tokens), 0) as tokens, COALESCE(SUM(credits_charged), 0) as credits, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd, AVG(latency_ms) as avg_latency_ms')
             ->orderByDesc('requests')
@@ -208,6 +480,7 @@ class AiUsageMeter
 
         $byProvider = DB::table('ai_usage_logs')
             ->where('created_at', '>=', $since)
+            ->whereNotIn('status', ['reserved', 'released'])
             ->groupBy('provider')
             ->selectRaw('provider, COUNT(*) as requests, SUM(CASE WHEN status = \'error\' THEN 1 ELSE 0 END) as errors, COALESCE(SUM(estimated_cost_usd), 0) as cost_usd')
             ->get();
@@ -215,6 +488,7 @@ class AiUsageMeter
         $byTenant = DB::table('ai_usage_logs')
             ->leftJoin('tenants', 'tenants.id', '=', 'ai_usage_logs.tenant_id')
             ->where('ai_usage_logs.created_at', '>=', $since)
+            ->whereNotIn('ai_usage_logs.status', ['reserved', 'released'])
             ->whereNotNull('ai_usage_logs.tenant_id')
             ->groupBy('ai_usage_logs.tenant_id', 'tenants.name')
             ->selectRaw('ai_usage_logs.tenant_id, COALESCE(tenants.name, \'Unknown\') as tenant_name, COUNT(*) as requests, COALESCE(SUM(ai_usage_logs.credits_charged), 0) as credits, COALESCE(SUM(ai_usage_logs.estimated_cost_usd), 0) as cost_usd')
@@ -234,6 +508,19 @@ class AiUsageMeter
         ];
     }
 
+    private static function currentRoutedRequest(): ?Request
+    {
+        if (! app()->bound('request')) {
+            return null;
+        }
+        $req = app('request');
+        if (! $req instanceof Request || $req->route() === null) {
+            return null;
+        }
+
+        return $req;
+    }
+
     /**
      * Resolve monthly AI credit allowance via real Entitlements (`subscriptions`, `plan_features`,
      * `features`, `tenant_feature_overrides`, organization billing, or licensed mode).
@@ -242,7 +529,9 @@ class AiUsageMeter
      */
     private static function monthlyCreditAllowance(?string $tenantId, array $cfg): int
     {
-        $default = max(10, (int) ($cfg['credits_per_store'] ?? 200));
+        $default = array_key_exists('credits_per_store', $cfg) && is_numeric($cfg['credits_per_store'])
+            ? (int) $cfg['credits_per_store']
+            : 200;
         if (! $tenantId) {
             return $default;
         }

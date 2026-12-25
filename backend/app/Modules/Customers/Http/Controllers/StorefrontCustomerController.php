@@ -150,22 +150,43 @@ class StorefrontCustomerController extends Controller
                         422,
                     );
                 }
-                $otpRow = DB::table('phone_otps')
-                    ->where('phone', $ten)
-                    ->whereNull('verified_at')
-                    ->where('expires_at', '>', now())
-                    ->orderByDesc('created_at')
-                    ->first();
-                if (! $otpRow || (int) ($otpRow->attempts ?? 0) >= 5) {
+                // HIGH-07 (B-HIGH-14): Verify OTP against customer_otps (where storefront OTPs are stored)
+                // inside an atomic transaction with lockForUpdate to prevent OTP replay.
+                $otpVerifyError = DB::transaction(function () use ($store, $ten, $otpCode): ?string {
+                    $otpRow = DB::table('customer_otps')
+                        ->where('store_id', $store->id)
+                        ->whereIn('phone', [$ten, '+91'.$ten, '91'.$ten])
+                        ->whereNull('verified_at')
+                        ->where('expires_at', '>', now())
+                        ->orderByDesc('created_at')
+                        ->lockForUpdate()
+                        ->first();
+                    if (! $otpRow || (int) ($otpRow->attempts ?? 0) >= 5) {
+                        return 'expired';
+                    }
+                    $expectedHash = hash_hmac('sha256', $otpCode, (string) config('app.key'));
+                    if (! hash_equals((string) $otpRow->code_hash, $expectedHash)) {
+                        DB::table('customer_otps')->where('id', $otpRow->id)->increment('attempts');
+
+                        return 'invalid';
+                    }
+                    $consumed = DB::table('customer_otps')
+                        ->where('id', $otpRow->id)
+                        ->whereNull('verified_at')
+                        ->update(['verified_at' => now()]);
+                    if ($consumed !== 1) {
+                        return 'expired';
+                    }
+
+                    return null;
+                });
+
+                if ($otpVerifyError === 'expired') {
                     return ApiResponse::error('auth.invalid_code', 'That verification code is invalid or has expired.', 422);
                 }
-                $expectedHash = hash_hmac('sha256', $otpCode, (string) config('app.key'));
-                if (! hash_equals((string) $otpRow->code_hash, $expectedHash)) {
-                    DB::table('phone_otps')->where('id', $otpRow->id)->increment('attempts');
-
+                if ($otpVerifyError === 'invalid') {
                     return ApiResponse::error('auth.invalid_code', 'That verification code is invalid.', 422);
                 }
-                DB::table('phone_otps')->where('id', $otpRow->id)->update(['verified_at' => now()]);
                 $phoneVerifiedThisRequest = true;
 
                 $conflict = DB::table('customers')

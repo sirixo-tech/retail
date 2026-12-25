@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Orders\Support;
 
 use App\Modules\Tenancy\Models\Store;
+use App\Support\IndianStates;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
@@ -42,6 +43,7 @@ class OrderTaxCalculator
      *     cess_paise: int,
      *     gst_paise: int,
      *     total_tax_paise: int,
+     *     round_off_paise: int,
      *     goods_total_paise: int,
      *     delivery_fee_paise: int,
      *     packaging_fee_paise: int,
@@ -59,6 +61,7 @@ class OrderTaxCalculator
      *         igst_paise: int,
      *         cess_paise: int,
      *         gst_paise: int,
+     *         round_off_paise: int,
      *         line_total_paise: int,
      *     }>
      * }
@@ -76,14 +79,21 @@ class OrderTaxCalculator
     ): array {
         $effectiveDispatch = $dispatchStore ?? $store;
         $storeSettings = is_array($store->settings) ? $store->settings : [];
+        $dispatchSettings = is_array($effectiveDispatch->settings) ? $effectiveDispatch->settings : [];
         $isComposition = (bool) ($store->is_composition_dealer ?? false)
             || (bool) ($storeSettings['tenant']['isCompositionDealer'] ?? false);
         $inclusive = $this->isTaxInclusive($store, $addressSnapshot);
 
         $dispatchState = $this->normalizeStateCode(
-            (string) ($effectiveDispatch->state_code ?? $store->state_code ?? ($storeSettings['tenant']['stateCode'] ?? '')),
-            (string) ($effectiveDispatch->gstin ?? $store->gstin ?? ''),
+            (string) ($effectiveDispatch->state_code ?: ($dispatchSettings['tenant']['stateCode'] ?? '')),
+            (string) ($effectiveDispatch->gstin ?? ''),
         );
+        if ($dispatchState === '' && (string) $effectiveDispatch->id !== (string) $store->id) {
+            $dispatchState = $this->normalizeStateCode(
+                (string) ($store->state_code ?: ($storeSettings['tenant']['stateCode'] ?? '')),
+                (string) ($store->gstin ?? ''),
+            );
+        }
         $buyerStateCode = $this->normalizeStateCode(
             (string) ($buyerState ?? ($addressSnapshot['state_code'] ?? $addressSnapshot['state'] ?? '')),
             (string) ($buyerGstin ?? ($addressSnapshot['gstin'] ?? '')),
@@ -175,9 +185,9 @@ class OrderTaxCalculator
                     ? trim($line['hsn'])
                     : null);
             $hsn = $explicitHsn
-                ?? (($taxClass && ! empty($taxClass->hsn))
-                    ? (string) $taxClass->hsn
-                    : (is_string($itemHsn) && $itemHsn !== '' ? $itemHsn : null));
+                ?? (is_string($itemHsn) && trim($itemHsn) !== ''
+                    ? trim($itemHsn)
+                    : (($taxClass && ! empty($taxClass->hsn)) ? (string) $taxClass->hsn : null));
 
             $prepared[] = [
                 'gross_paise' => $grossPaise,
@@ -198,6 +208,7 @@ class OrderTaxCalculator
         $sgstPaise = 0;
         $igstPaise = 0;
         $cessPaise = 0;
+        $roundOffPaise = 0;
         $goodsTotalPaise = 0;
         $computedLines = [];
 
@@ -230,6 +241,7 @@ class OrderTaxCalculator
                 'igst_paise' => $split['igst_paise'],
                 'cess_paise' => $split['cess_paise'],
                 'gst_paise' => $split['gst_paise'],
+                'round_off_paise' => $split['round_off_paise'],
                 'line_total_paise' => $split['line_total_paise'],
             ];
 
@@ -238,6 +250,7 @@ class OrderTaxCalculator
             $sgstPaise += $split['sgst_paise'];
             $igstPaise += $split['igst_paise'];
             $cessPaise += $split['cess_paise'];
+            $roundOffPaise += $split['round_off_paise'];
             $goodsTotalPaise += $split['line_total_paise'];
         }
 
@@ -262,6 +275,7 @@ class OrderTaxCalculator
             'cess_paise' => $cessPaise,
             'gst_paise' => $totalGstPaise,
             'total_tax_paise' => $totalTaxPaise,
+            'round_off_paise' => $roundOffPaise,
             'goods_total_paise' => $goodsTotalPaise,
             'delivery_fee_paise' => $cleanDelivery,
             'packaging_fee_paise' => $cleanPackaging,
@@ -271,43 +285,83 @@ class OrderTaxCalculator
     }
 
     /**
-     * Split a net line amount into taxable value, CGST/SGST or IGST, and Cess.
+     * Split a net line amount into taxable value, CGST/SGST or IGST, Cess, and Decision D5 symmetric round-off.
      *
-     * @return array{taxable_paise: int, gst_paise: int, cgst_paise: int, sgst_paise: int, igst_paise: int, cess_paise: int, line_total_paise: int}
+     * Decision D5: For intra-state supplies (`$interstate === false`), CGST and SGST are always strictly equal
+     * (`cgst_paise === sgst_paise`) for GSTN GSTR-1 `camt == samt` compliance:
+     *  - Inclusive pricing absorbs any 1-paise parity adjustment into `taxable_paise` so MRP `line_total_paise` stays exact (`round_off_paise === 0`).
+     *  - Exclusive pricing rounds CGST & SGST symmetrically (`round($rawGst / 2)` each) and places the ±1 paise parity adjustment into `round_off_paise` so `taxable + cgst + sgst + cess + round_off === line_total`.
+     *
+     * @return array{taxable_paise: int, gst_paise: int, cgst_paise: int, sgst_paise: int, igst_paise: int, cess_paise: int, round_off_paise: int, line_total_paise: int}
      */
     public function splitAmount(int $netAmountPaise, int $gstBps, int $cessBps, bool $inclusive, bool $interstate): array
     {
         $netAmountPaise = max(0, $netAmountPaise);
         $gstBps = max(0, $gstBps);
         $cessBps = max(0, $cessBps);
+        $roundOff = 0;
 
         if ($inclusive) {
             $combinedBps = $gstBps + $cessBps;
             if ($combinedBps <= 0 || $netAmountPaise === 0) {
                 $taxable = $netAmountPaise;
                 $cess = 0;
-                $gst = 0;
+                $rawGst = 0;
+            } elseif ($gstBps === 0) {
+                // TAX-06: 0% GST + >0% Cess must never spill a rounding paise into GST.
+                $taxable = (int) round($netAmountPaise * 10000 / (10000 + $cessBps));
+                $cess = max(0, $netAmountPaise - $taxable);
+                $rawGst = 0;
             } else {
                 $taxable = (int) round($netAmountPaise * 10000 / (10000 + $combinedBps));
                 $cess = $cessBps > 0 ? (int) round($taxable * $cessBps / 10000) : 0;
-                $gst = max(0, $netAmountPaise - $taxable - $cess);
+                $cess = min($cess, $netAmountPaise);
+                $rawGst = max(0, $netAmountPaise - $taxable - $cess);
+            }
+
+            if ($interstate) {
+                $gst = $rawGst;
+                $cgst = 0;
+                $sgst = 0;
+                $igst = $gst;
+            } else {
+                if (($rawGst % 2) === 1) {
+                    $roundedUp = $rawGst + 1;
+                    $gst = ($roundedUp + $cess <= $netAmountPaise) ? $roundedUp : max(0, $rawGst - 1);
+                    $taxable = max(0, $netAmountPaise - $gst - $cess);
+                } else {
+                    $gst = $rawGst;
+                }
+                $cgst = intdiv($gst, 2);
+                $sgst = $cgst;
+                $igst = 0;
             }
             $lineTotal = $taxable + $gst + $cess;
         } else {
             $taxable = $netAmountPaise;
-            $gst = $gstBps > 0 ? (int) round($taxable * $gstBps / 10000) : 0;
+            $rawGst = $gstBps > 0 ? (int) round($taxable * $gstBps / 10000) : 0;
             $cess = $cessBps > 0 ? (int) round($taxable * $cessBps / 10000) : 0;
-            $lineTotal = $taxable + $gst + $cess;
-        }
 
-        if ($interstate) {
-            $cgst = 0;
-            $sgst = 0;
-            $igst = $gst;
-        } else {
-            $cgst = intdiv($gst, 2);
-            $sgst = $gst - $cgst;
-            $igst = 0;
+            if ($interstate) {
+                $gst = $rawGst;
+                $cgst = 0;
+                $sgst = 0;
+                $igst = $gst;
+            } else {
+                if (($rawGst % 2) === 1) {
+                    $half = (int) round($rawGst / 2);
+                    $cgst = $half;
+                    $sgst = $half;
+                    $gst = $cgst + $sgst;
+                    $roundOff = $rawGst - $gst;
+                } else {
+                    $cgst = intdiv($rawGst, 2);
+                    $sgst = $cgst;
+                    $gst = $rawGst;
+                }
+                $igst = 0;
+            }
+            $lineTotal = $taxable + $gst + $cess + $roundOff;
         }
 
         return [
@@ -317,12 +371,14 @@ class OrderTaxCalculator
             'sgst_paise' => $sgst,
             'igst_paise' => $igst,
             'cess_paise' => $cess,
+            'round_off_paise' => $roundOff,
             'line_total_paise' => $lineTotal,
         ];
     }
 
     /**
-     * Resolve effective GST & Cess bps for a line, honoring explicit 0% items without overriding to 5%.
+     * Resolve effective GST & Cess bps for a line:
+     *   explicit line snapshot -> store_items.gst_bps (when non-null, incl. explicit 0%) -> catalog.tax_classes.gst_bps -> stores.default_gst_bps.
      *
      * @return array{gst_bps: int, cess_bps: int}
      */
@@ -343,13 +399,11 @@ class OrderTaxCalculator
 
         if ($explicitGstBps !== null) {
             $gstBps = max(0, $explicitGstBps);
-        } elseif ($taxClass !== null) {
-            $tcGst = max(0, (int) ($taxClass->gst_bps ?? 0));
-            // Honor explicit 0% tax class (e.g. exempt staples/milk); allow positive store_item override if configured.
-            $gstBps = $tcGst > 0 ? $tcGst : ($itemGst > 0 ? $itemGst : 0);
         } elseif ($hasItemGst) {
-            // Honor store_items.gst_bps directly (including explicit 0% items — NEVER override to 5%!).
+            // HIGH-10: store_items.gst_bps (when non-null, including explicit 0% exempt) takes precedence over catalog tax_class & store default.
             $gstBps = $itemGst;
+        } elseif ($taxClass !== null && isset($taxClass->gst_bps)) {
+            $gstBps = max(0, (int) $taxClass->gst_bps);
         } else {
             $gstBps = max(0, (int) ($store->default_gst_bps ?? 0));
         }
@@ -383,57 +437,7 @@ class OrderTaxCalculator
 
     public function normalizeStateCode(string $rawState, string $gstin = ''): string
     {
-        $cleanGstin = strtoupper(trim($gstin));
-        if (strlen($cleanGstin) >= 2 && ctype_digit(substr($cleanGstin, 0, 2))) {
-            return substr($cleanGstin, 0, 2);
-        }
-
-        $clean = strtoupper(trim($rawState));
-        if ($clean === '') {
-            return '';
-        }
-        $digits = preg_replace('/\D+/', '', $clean) ?? '';
-        if (strlen($digits) >= 2) {
-            return substr($digits, 0, 2);
-        }
-
-        $map = [
-            'JK' => '01', 'JAMMU AND KASHMIR' => '01',
-            'HP' => '02', 'HIMACHAL PRADESH' => '02',
-            'PB' => '03', 'PUNJAB' => '03',
-            'CH' => '04', 'CHANDIGARH' => '04',
-            'UK' => '05', 'UTTARAKHAND' => '05',
-            'HR' => '06', 'HARYANA' => '06',
-            'DL' => '07', 'DELHI' => '07', 'NEW DELHI' => '07',
-            'RJ' => '08', 'RAJASTHAN' => '08',
-            'UP' => '09', 'UTTAR PRADESH' => '09',
-            'BR' => '10', 'BIHAR' => '10',
-            'SK' => '11', 'SIKKIM' => '11',
-            'AR' => '12', 'ARUNACHAL PRADESH' => '12',
-            'NL' => '13', 'NAGALAND' => '13',
-            'MN' => '14', 'MANIPUR' => '14',
-            'MZ' => '15', 'MIZORAM' => '15',
-            'TR' => '16', 'TRIPURA' => '16',
-            'ML' => '17', 'MEGHALAYA' => '17',
-            'AS' => '18', 'ASSAM' => '18',
-            'WB' => '19', 'WEST BENGAL' => '19',
-            'JH' => '20', 'JHARKHAND' => '20',
-            'OR' => '21', 'OD' => '21', 'ODISHA' => '21',
-            'CG' => '22', 'CHHATTISGARH' => '22',
-            'MP' => '23', 'MADHYA PRADESH' => '23',
-            'GJ' => '24', 'GUJARAT' => '24',
-            'MH' => '27', 'MAHARASHTRA' => '27',
-            'KA' => '29', 'KARNATAKA' => '29',
-            'GA' => '30', 'GOA' => '30',
-            'KL' => '32', 'KERALA' => '32',
-            'TN' => '33', 'TAMIL NADU' => '33',
-            'PY' => '34', 'PUDUCHERRY' => '34',
-            'TS' => '36', 'TG' => '36', 'TELANGANA' => '36',
-            'AP' => '37', 'ANDHRA PRADESH' => '37',
-            'LA' => '38', 'LADAKH' => '38',
-        ];
-
-        return $map[$clean] ?? $clean;
+        return IndianStates::normalizeCode($rawState, $gstin);
     }
 
     /**

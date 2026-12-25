@@ -163,6 +163,18 @@ type OrderDetail = {
   delivery_fee_paise?: number;
   cgst_paise?: number;
   sgst_paise?: number;
+  is_split_order?: boolean;
+  fulfillments?: Array<{
+    id: string;
+    fulfillment_number?: string | null;
+    leg_index?: number;
+    store_id: string;
+    store_name?: string | null;
+    store_code?: string | null;
+    status: string;
+    packing_status?: string | null;
+    subtotal_paise?: number;
+  }>;
   igst_paise?: number;
   round_off_paise?: number;
   total_paise: number;
@@ -992,11 +1004,13 @@ export default function OrderDetailPage() {
     { label: isPickup ? "Picked up" : "Delivered", time: "", icon: Check },
   ];
 
-  // Next Action & Secondary Actions Computation (prevents 409 deadlock when rider is assigned)
+  // Next Action & Secondary Actions Computation (prevents 409 deadlock when rider is assigned;
+  // CRIT-12: blocks accepting/packing unpaid awaiting_payment orders until online payment captures)
+  const isAwaitingPayment = !isCancelled && !isCompleted && stLower === "awaiting_payment";
   let nextAction: { label: string; to: string; hint: string; needsOtp?: boolean } | null = null;
   let secondaryActions: { label: string; to: string }[] = [];
-  if (!isCancelled && !isCompleted) {
-    if (stLower === "placed" || stLower === "awaiting_payment" || stLower === "pending") {
+  if (!isCancelled && !isCompleted && !isAwaitingPayment) {
+    if (stLower === "placed" || stLower === "pending") {
       nextAction = {
         label: "Accept order",
         to: "accepted",
@@ -1054,7 +1068,7 @@ export default function OrderDetailPage() {
         to: isPickup ? "picked_up" : "delivered",
         hint:
           isDelivery && order.has_delivery_otp
-            ? "Requires customer's 4-digit delivery OTP to complete handoff."
+            ? "Requires customer's 6-digit delivery OTP to complete handoff."
             : "Complete final order handoff.",
         needsOtp: isDelivery && Boolean(order.has_delivery_otp),
       };
@@ -1964,6 +1978,36 @@ export default function OrderDetailPage() {
                   <CheckCircle2 size={16} className="shrink-0" />
                   <span>Order fulfilled and completed.</span>
                 </div>
+              ) : isAwaitingPayment ? (
+                <div className="space-y-3">
+                  <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-left text-[13.5px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      <p className="font-semibold">Awaiting payment capture</p>
+                      <p className="mt-0.5 text-[13px] opacity-90">
+                        Online payment has not been captured yet. Accept and packing actions stay locked until payment completes.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled
+                      title="Awaiting payment capture"
+                      className="flex h-10 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-line bg-bg px-3 text-[13.5px] font-semibold text-muted opacity-60"
+                    >
+                      <span>Accept order</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled
+                      title="Awaiting payment capture"
+                      className="flex h-10 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-line bg-bg px-3 text-[13.5px] font-semibold text-muted opacity-60"
+                    >
+                      <span>Start packing</span>
+                    </button>
+                  </div>
+                </div>
               ) : nextAction ? (
                 <div className="space-y-3 text-center">
                   <p className="text-[14px] leading-relaxed text-muted">{nextAction.hint}</p>
@@ -2083,6 +2127,37 @@ export default function OrderDetailPage() {
                     ) : null}
                   </div>
                 </div>
+
+                {order.is_split_order && Array.isArray(order.fulfillments) && order.fulfillments.length > 1 ? (
+                  <div className="rounded-xl border border-line bg-bg/50 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-[11.5px] font-semibold uppercase tracking-wider text-muted">
+                      <span>Split Fulfillment Legs ({order.fulfillments.length})</span>
+                      <span className="rounded-full border border-accent/25 bg-accent-soft px-2 py-0.5 text-[10.5px] text-accent">
+                        Multi-Branch
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {order.fulfillments.map((leg, idx) => (
+                        <div
+                          key={leg.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-line/80 bg-surface px-2.5 py-2 text-[12.5px]"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-ink">
+                              Leg {leg.leg_index ?? idx + 1}: {leg.store_name || leg.store_code || leg.store_id}
+                            </p>
+                            {leg.fulfillment_number ? (
+                              <p className="font-mono text-[11px] text-muted">{leg.fulfillment_number}</p>
+                            ) : null}
+                          </div>
+                          <span className="shrink-0 rounded-md border border-line bg-bg px-2 py-0.5 text-[11px] font-semibold capitalize text-ink">
+                            {(leg.status || "placed").replace(/_/g, " ")}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className={`grid gap-2 ${canReassignLocation ? "grid-cols-2" : "grid-cols-1"}`}>
                   <button
@@ -2537,7 +2612,7 @@ export default function OrderDetailPage() {
         onClose={() => setOtpModalOpen(false)}
         title="Enter Customer Delivery OTP"
         eyebrow="DELIVERY VERIFICATION"
-        description={`Ask the customer for their 4-digit delivery OTP to mark ${order.number} as delivered.`}
+        description={`Ask the customer for their 6-digit delivery OTP to mark ${order.number} as delivered.`}
         icon={<ShieldCheck size={16} />}
         tone="success"
         size="sm"
@@ -2550,7 +2625,7 @@ export default function OrderDetailPage() {
               maxLength={6}
               value={otpInput}
               onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              placeholder="4-digit OTP"
+              placeholder="6-digit OTP"
               autoFocus
               className="h-11 w-full rounded-xl border border-line bg-bg px-4 text-center font-mono text-lg font-semibold tracking-[0.4em] text-ink outline-none focus:border-accent"
             />

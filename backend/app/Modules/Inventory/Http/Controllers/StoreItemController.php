@@ -1151,162 +1151,210 @@ class StoreItemController
             'status' => ['nullable', 'in:active,inactive'],
             'cost_paise' => ['nullable', 'integer', 'min:0'],
             'selling_price_paise' => ['nullable', 'integer', 'min:0'],
+            'cess_bps' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'preferred_supplier_id' => ['nullable', 'uuid'],
             'opening_stock' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'reorder_point' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
 
+        // CRIT-16 / CRIT-12 Governance: direct stock creation via warehouse-assign requires explicit `inventory.manual_receive`
+        $openingQtyRequested = (float) ($data['opening_stock'] ?? 0);
+        if ($openingQtyRequested > 0.0001) {
+            $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id);
+            $canReceive = app(PermissionResolver::class)->hasAny(
+                (string) ($request->user()?->id ?? ''),
+                $tenantId,
+                ['inventory.manual_receive'],
+                (string) $model->id,
+                (bool) $request->session()->get('impersonator_id'),
+            );
+            if (! $canReceive) {
+                return ApiResponse::error(
+                    'permission.denied',
+                    'Direct stock assignment requires Owner/Manager approval (inventory.manual_receive). Use a verified GRN or stock transfer instead.',
+                    403
+                );
+            }
+        }
+
         $actorId = $request->user()?->id ? (string) $request->user()->id : null;
         $openingSvc = app(OpeningStockService::class);
 
-        $item = DB::transaction(function () use ($model, $data, $actorId, $openingSvc): StoreItem {
-            if (! empty($data['source_store_item_id'])) {
-                $source = StoreItem::query()
-                    ->where('tenant_id', $model->tenant_id)
-                    ->find($data['source_store_item_id']);
-                if (! $source) {
-                    throw new \RuntimeException('Selected product was not found.');
-                }
-                $item = $openingSvc->resolveOrProvisionItem($model, $source);
-            } else {
-                $sku = trim((string) ($data['sku'] ?? ''));
-                if ($sku === '') {
-                    $sku = 'SKU-'.strtoupper(Str::random(6));
-                }
-                $existing = StoreItem::query()
-                    ->where('tenant_id', $model->tenant_id)
-                    ->where('store_id', $model->id)
-                    ->where('sku', $sku)
-                    ->first();
-                if ($existing) {
-                    $item = $existing;
+        try {
+            $item = DB::transaction(function () use ($model, $data, $actorId, $openingSvc): StoreItem {
+                if (! empty($data['source_store_item_id'])) {
+                    $source = StoreItem::query()
+                        ->where('tenant_id', $model->tenant_id)
+                        ->find($data['source_store_item_id']);
+                    if (! $source) {
+                        throw new \RuntimeException('Selected product was not found.');
+                    }
+                    $item = $openingSvc->resolveOrProvisionItem($model, $source);
                 } else {
-                    $item = StoreItem::query()->create([
-                        'id' => (string) Str::uuid7(),
-                        'tenant_id' => $model->tenant_id,
-                        'store_id' => $model->id,
-                        'sku' => $sku,
-                        'name_override' => trim((string) $data['name']),
-                        'unit_id' => $data['unit_id'] ?? null,
-                        'cost_paise' => (int) ($data['cost_paise'] ?? 0),
-                        'reorder_point' => (float) ($data['reorder_point'] ?? 0),
-                        'track_stock' => true,
-                        'online_visible' => false,
-                        'status' => $data['status'] ?? 'active',
-                        'details' => [],
-                    ]);
+                    $sku = trim((string) ($data['sku'] ?? ''));
+                    if ($sku === '') {
+                        $sku = 'SKU-'.strtoupper(Str::random(6));
+                    }
+                    $existing = StoreItem::query()
+                        ->where('tenant_id', $model->tenant_id)
+                        ->where('store_id', $model->id)
+                        ->where('sku', $sku)
+                        ->first();
+                    if ($existing) {
+                        $item = $existing;
+                    } else {
+                        $item = StoreItem::query()->create([
+                            'id' => (string) Str::uuid7(),
+                            'tenant_id' => $model->tenant_id,
+                            'store_id' => $model->id,
+                            'sku' => $sku,
+                            'name_override' => trim((string) $data['name']),
+                            'unit_id' => $data['unit_id'] ?? null,
+                            'cost_paise' => (int) ($data['cost_paise'] ?? 0),
+                            'reorder_point' => (float) ($data['reorder_point'] ?? 0),
+                            'track_stock' => true,
+                            'online_visible' => false,
+                            'status' => $data['status'] ?? 'active',
+                            'details' => [],
+                        ]);
 
-                    $sellPaise = isset($data['selling_price_paise']) && (int) $data['selling_price_paise'] > 0
-                        ? (int) $data['selling_price_paise']
-                        : (int) ($data['cost_paise'] ?? 0);
-                    if ($sellPaise > 0) {
-                        $priceListId = DB::table('price_lists')
-                            ->where('tenant_id', $model->tenant_id)
-                            ->orderByDesc('is_default')
-                            ->value('id');
-                        if (! $priceListId) {
-                            $priceListId = (string) Str::uuid7();
-                            DB::table('price_lists')->insert([
-                                'id' => $priceListId,
-                                'tenant_id' => $model->tenant_id,
-                                'name' => 'Standard',
-                                'is_default' => true,
+                        $sellPaise = isset($data['selling_price_paise']) && (int) $data['selling_price_paise'] > 0
+                            ? (int) $data['selling_price_paise']
+                            : (int) ($data['cost_paise'] ?? 0);
+                        if ($sellPaise > 0) {
+                            $priceListId = DB::table('price_lists')
+                                ->where('tenant_id', $model->tenant_id)
+                                ->orderByDesc('is_default')
+                                ->value('id');
+                            if (! $priceListId) {
+                                $priceListId = (string) Str::uuid7();
+                                DB::table('price_lists')->insert([
+                                    'id' => $priceListId,
+                                    'tenant_id' => $model->tenant_id,
+                                    'name' => 'Standard',
+                                    'is_default' => true,
+                                    'created_at' => now(),
+                                    'updated_at' => now(),
+                                ]);
+                            }
+                            DB::table('store_item_prices')->insert([
+                                'id' => (string) Str::uuid7(),
+                                'store_item_id' => $item->id,
+                                'price_list_id' => $priceListId,
+                                'mrp_paise' => $sellPaise,
+                                'selling_price_paise' => $sellPaise,
+                                'starts_at' => now(),
                                 'created_at' => now(),
                                 'updated_at' => now(),
                             ]);
                         }
-                        DB::table('store_item_prices')->insert([
-                            'id' => (string) Str::uuid7(),
-                            'store_item_id' => $item->id,
-                            'price_list_id' => $priceListId,
-                            'mrp_paise' => $sellPaise,
-                            'selling_price_paise' => $sellPaise,
-                            'starts_at' => now(),
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
                     }
                 }
-            }
 
-            // Apply updated inventory metadata (cost, reorder, unit, status, preferred supplier, notes)
-            $details = is_array($item->details) ? $item->details : [];
-            if (array_key_exists('cost_paise', $data) && $data['cost_paise'] !== null) {
-                $item->cost_paise = (int) $data['cost_paise'];
-            }
-            if (array_key_exists('reorder_point', $data) && $data['reorder_point'] !== null) {
-                $item->reorder_point = (float) $data['reorder_point'];
-            }
-            if (array_key_exists('unit_id', $data) && ! empty($data['unit_id'])) {
-                $item->unit_id = $data['unit_id'];
-            }
-            if (! empty($data['status'])) {
-                $item->status = $data['status'];
-            }
-            if (array_key_exists('preferred_supplier_id', $data)) {
-                $details['preferred_supplier_id'] = $data['preferred_supplier_id'] ?: null;
-            }
-            if (array_key_exists('notes', $data)) {
-                $details['notes'] = trim((string) ($data['notes'] ?? ''));
-            }
-            $item->details = $details;
-            $item->save();
+                // Apply updated inventory metadata (cost, reorder, unit, status, preferred supplier, notes)
+                $details = is_array($item->details) ? $item->details : [];
+                if (array_key_exists('cost_paise', $data) && $data['cost_paise'] !== null) {
+                    $item->cost_paise = (int) $data['cost_paise'];
+                }
+                if (array_key_exists('reorder_point', $data) && $data['reorder_point'] !== null) {
+                    $item->reorder_point = (float) $data['reorder_point'];
+                }
+                if (array_key_exists('unit_id', $data) && ! empty($data['unit_id'])) {
+                    $item->unit_id = $data['unit_id'];
+                }
+                if (! empty($data['status'])) {
+                    $item->status = $data['status'];
+                }
+                if (array_key_exists('cess_bps', $data) && $data['cess_bps'] !== null && Schema::hasColumn('store_items', 'cess_bps')) {
+                    $item->cess_bps = (int) $data['cess_bps'];
+                }
+                if (array_key_exists('preferred_supplier_id', $data)) {
+                    $details['preferred_supplier_id'] = $data['preferred_supplier_id'] ?: null;
+                }
+                if (array_key_exists('notes', $data)) {
+                    $details['notes'] = trim((string) ($data['notes'] ?? ''));
+                }
+                $item->details = $details;
+                $item->save();
 
-            // Sync supplier_products preferred mapping if supplier provided
-            if (! empty($data['preferred_supplier_id'])) {
-                $supExists = DB::table('suppliers')
-                    ->where('id', $data['preferred_supplier_id'])
-                    ->where('tenant_id', $model->tenant_id)
-                    ->whereNull('deleted_at')
-                    ->exists();
-                if ($supExists) {
-                    $existingMap = DB::table('supplier_products')
+                // Sync supplier_products preferred mapping if supplier provided
+                if (! empty($data['preferred_supplier_id'])) {
+                    $supExists = DB::table('suppliers')
+                        ->where('id', $data['preferred_supplier_id'])
                         ->where('tenant_id', $model->tenant_id)
-                        ->where('supplier_id', $data['preferred_supplier_id'])
-                        ->where('store_item_id', $item->id)
-                        ->first();
-                    if ($existingMap) {
-                        DB::table('supplier_products')->where('id', $existingMap->id)->update([
-                            'purchase_price_paise' => (int) ($item->cost_paise ?? 0),
-                            'is_preferred' => true,
-                            'updated_at' => now(),
-                        ]);
-                    } else {
-                        DB::table('supplier_products')->insert([
-                            'id' => (string) Str::uuid7(),
-                            'tenant_id' => $model->tenant_id,
-                            'supplier_id' => $data['preferred_supplier_id'],
-                            'store_item_id' => $item->id,
-                            'purchase_price_paise' => (int) ($item->cost_paise ?? 0),
-                            'is_preferred' => true,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
+                        ->whereNull('deleted_at')
+                        ->exists();
+                    if ($supExists) {
+                        $existingMap = DB::table('supplier_products')
+                            ->where('tenant_id', $model->tenant_id)
+                            ->where('supplier_id', $data['preferred_supplier_id'])
+                            ->where('store_item_id', $item->id)
+                            ->first();
+                        if ($existingMap) {
+                            DB::table('supplier_products')->where('id', $existingMap->id)->update([
+                                'purchase_price_paise' => (int) ($item->cost_paise ?? 0),
+                                'is_preferred' => true,
+                                'updated_at' => now(),
+                            ]);
+                        } else {
+                            DB::table('supplier_products')->insert([
+                                'id' => (string) Str::uuid7(),
+                                'tenant_id' => $model->tenant_id,
+                                'supplier_id' => $data['preferred_supplier_id'],
+                                'store_item_id' => $item->id,
+                                'purchase_price_paise' => (int) ($item->cost_paise ?? 0),
+                                'is_preferred' => true,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                        }
                     }
                 }
+
+                // Post opening stock into the immutable ledger if > 0 (block re-posting onto an SKU that already has ledger history)
+                $openingQty = (float) ($data['opening_stock'] ?? 0);
+                if ($openingQty > 0.0001) {
+                    DB::table('stock_balances')
+                        ->where('store_item_id', $item->id)
+                        ->where('store_id', $model->id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    $hasExistingLedger = DB::table('stock_ledger_entries')
+                        ->where('store_item_id', $item->id)
+                        ->where('store_id', $model->id)
+                        ->exists();
+                    if ($hasExistingLedger) {
+                        throw new \RuntimeException("conflict.opening_stock_exists:Cannot post opening stock via warehouse-assign for SKU '{$item->sku}' because stock ledger entries already exist at this location.");
+                    }
+
+                    $this->stock->post(
+                        item: $item,
+                        qtyDelta: $openingQty,
+                        reason: 'opening',
+                        unitCostPaise: (int) ($item->cost_paise ?? 0) ?: null,
+                        allowNegative: false,
+                        referenceType: 'opening_stock',
+                        referenceId: (string) $item->id,
+                        actorId: $actorId,
+                        warehouseHubId: ($model->location_role ?? 'store') === 'warehouse' ? (string) $model->id : null,
+                        reasonCode: 'opening_stock',
+                        notes: ! empty($data['notes']) ? trim((string) $data['notes']) : 'Opening stock',
+                    );
+                }
+
+                return $item;
+            });
+        } catch (\RuntimeException $e) {
+            if (str_starts_with($e->getMessage(), 'conflict.')) {
+                [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+
+                return ApiResponse::error($code, $msg, 409);
             }
 
-            // Post opening stock into the immutable ledger if > 0
-            $openingQty = (float) ($data['opening_stock'] ?? 0);
-            if ($openingQty > 0) {
-                $this->stock->post(
-                    item: $item,
-                    qtyDelta: $openingQty,
-                    reason: 'opening',
-                    unitCostPaise: (int) ($item->cost_paise ?? 0) ?: null,
-                    allowNegative: false,
-                    referenceType: 'opening_stock',
-                    referenceId: (string) $item->id,
-                    actorId: $actorId,
-                    warehouseHubId: ($model->location_role ?? 'store') === 'warehouse' ? (string) $model->id : null,
-                    reasonCode: 'opening_stock',
-                    notes: ! empty($data['notes']) ? trim((string) $data['notes']) : 'Opening stock',
-                );
-            }
-
-            return $item;
-        });
+            return ApiResponse::error('validation.failed', $e->getMessage(), 422);
+        }
 
         $onHand = (float) (DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand') ?? 0);
 
@@ -1316,6 +1364,7 @@ class StoreItemController
             'sku' => (string) $item->sku,
             'name' => (string) ($item->name_override ?: $item->sku),
             'cost_paise' => (int) ($item->cost_paise ?? 0),
+            'cess_bps' => (int) ($item->cess_bps ?? 0),
             'reorder_point' => (string) $item->reorder_point,
             'on_hand' => (string) $onHand,
             'status' => (string) $item->status,
@@ -1343,6 +1392,7 @@ class StoreItemController
             'sku' => ['nullable', 'string', 'max:80'],
             'unit_id' => ['nullable', 'uuid'],
             'cost_paise' => ['nullable', 'integer', 'min:0'],
+            'cess_bps' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'reorder_point' => ['nullable', 'numeric', 'min:0', 'max:999999'],
             'status' => ['nullable', 'in:active,inactive'],
             'preferred_supplier_id' => ['nullable', 'uuid'],
@@ -1368,6 +1418,9 @@ class StoreItemController
         }
         if (array_key_exists('cost_paise', $data) && $data['cost_paise'] !== null) {
             $row->cost_paise = (int) $data['cost_paise'];
+        }
+        if (array_key_exists('cess_bps', $data) && $data['cess_bps'] !== null && Schema::hasColumn('store_items', 'cess_bps')) {
+            $row->cess_bps = (int) $data['cess_bps'];
         }
         if (array_key_exists('reorder_point', $data) && $data['reorder_point'] !== null) {
             $row->reorder_point = (float) $data['reorder_point'];
@@ -1426,6 +1479,7 @@ class StoreItemController
             'sku' => (string) $row->sku,
             'name' => (string) ($row->name_override ?: $row->sku),
             'cost_paise' => (int) ($row->cost_paise ?? 0),
+            'cess_bps' => (int) ($row->cess_bps ?? 0),
             'reorder_point' => (string) $row->reorder_point,
             'status' => (string) $row->status,
             'preferred_supplier_id' => $details['preferred_supplier_id'] ?? null,

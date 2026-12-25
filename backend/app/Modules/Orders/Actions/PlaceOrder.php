@@ -26,6 +26,7 @@ use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
+use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\AuditLog;
@@ -51,9 +52,9 @@ class PlaceOrder
 
     /** @var array<string, list<string>> */
     public const EDGES = [
-        'awaiting_payment' => ['placed', 'accepted', 'rejected', 'cancelled'],
+        'awaiting_payment' => ['placed', 'rejected', 'cancelled', 'expired'],
         'placed' => ['accepted', 'rejected', 'cancelled'],
-        'accepted' => ['packing', 'cancelled'],
+        'accepted' => ['packing', 'partner_assigned', 'cancelled'],
         'packing' => ['partner_assigned', 'ready', 'ready_for_pickup', 'accepted', 'cancelled'],
         'partner_assigned' => ['packing', 'ready', 'out_for_delivery', 'arrived', 'cancelled'],
         'arrived' => ['delivered', 'cancelled'],
@@ -269,6 +270,18 @@ class PlaceOrder
             $rankedCandidates = [];
 
             if ($orgDirect !== null) {
+                // HIGH-07: Enforce operational/closed-hours gate on Organization Central Supply & darkstore routing
+                // unless the order is scheduled and allow_scheduled_orders_when_closed is enabled.
+                $availSvc = app(StoreAvailabilityService::class);
+                $originAvail = $availSvc->evaluate($store);
+                if (! ($originAvail['open_now'] ?? true) && ! ($isScheduled && ! empty($originAvail['allow_scheduled_orders_when_closed']))) {
+                    throw new RuntimeException('delivery.all_locations_closed');
+                }
+                $whAvail = $availSvc->evaluate($orgDirect['org_warehouse']);
+                if (! ($whAvail['open_now'] ?? true) && ! ($isScheduled && ! empty($whAvail['allow_scheduled_orders_when_closed']))) {
+                    throw new RuntimeException('delivery.all_locations_closed');
+                }
+
                 $fulfillingStore = $orgDirect['org_warehouse'];
                 $built = $orgDirect['remapped_built'];
                 $rankedCandidates = [$fulfillingStore];
@@ -421,6 +434,8 @@ class PlaceOrder
                 ? (string) $addressData['authenticated_customer_id']
                 : null;
 
+            // Evaluate promotions against origin storefront items so item-targeted promos match StorefrontCartQuoteAction 1:1
+            // even after multi-branch/warehouse remapping.
             $promoLines = array_map(static fn (array $b): array => [
                 'store_item_id' => (string) $b[0]->id,
                 'qty' => (float) $b[1],
@@ -429,7 +444,7 @@ class PlaceOrder
                 'category_id' => $b[0]->category_id ? (string) $b[0]->category_id : null,
                 'brand_id' => $b[0]->brand_id ? (string) $b[0]->brand_id : null,
                 'name' => (string) $b[3],
-            ], $built);
+            ], $originBuilt);
             $promoEngine = app(PromotionEngineService::class);
             $promoEval = $promoEngine->evaluate(
                 (string) $store->tenant_id,
@@ -732,7 +747,7 @@ class PlaceOrder
                         'store_id' => $legSpec['store_id'],
                         'fulfillment_number' => $legSpec['fulfillment_number'],
                         'leg_index' => $legSpec['leg_index'],
-                        'status' => 'new',
+                        'status' => $orderInsert['status'] === 'awaiting_payment' ? 'awaiting_payment' : 'placed',
                         'subtotal_paise' => $legSpec['subtotal_paise'],
                         'tax_paise' => $legSpec['tax_paise'],
                         'total_paise' => $legSpec['total_paise'],
@@ -1005,10 +1020,12 @@ class PlaceOrder
             }
 
             $isAwaitingPayment = $isPrepaid && ! $isFullyPaidByGiftCard;
+            $isOfflinePostpaid = in_array($resolvedPaymentMethod, ['cod', 'pay_at_store'], true) && ! $isFullyPaidByGiftCard;
+            $creditEarnNow = ! $isAwaitingPayment && ! $isOfflinePostpaid;
 
-            // Redeem held loyalty immediately (refunded atomically on payment failure),
-            // but defer EARNING loyalty & customer order-placed notifications for prepaid orders until payment capture!
-            $this->applyLoyalty($store, $name, $phone, $orderId, $finalTotal, $loyaltyProgram, $loyaltyCustomerId, $redeemPoints, ! $isAwaitingPayment, $discount > 0);
+            // CRIT-23: Redeem held loyalty immediately (refunded atomically on payment failure/cancel),
+            // defer EARNING loyalty for prepaid orders until payment capture AND for COD/offline orders strictly until delivered + paid!
+            $this->applyLoyalty($store, $name, $phone, $orderId, $finalTotal, $loyaltyProgram, $loyaltyCustomerId, $redeemPoints, $creditEarnNow, $commercialDiscount > 0);
 
             if (! $isAwaitingPayment) {
                 app(MarketingDispatchService::class)->attributeOrder(
@@ -1439,13 +1456,32 @@ class PlaceOrder
         return 'placed';
     }
 
-    public function transition(string $tenantId, string $orderId, string $to, ?string $actorId, ?string $otp = null, ?string $reason = null): array
+    public function transition(string $tenantId, string $orderId, string $to, ?string $actorId, ?string $otp = null, ?string $reason = null, bool $requireOtp = true): array
     {
         // DB-29: Never run global releaseExpired() synchronously on order transitions;
         // scheduled `stock:release-reservations` handles expired holds using SKIP LOCKED.
 
-        // F-11: Delegate ALL 'cancelled' and 'rejected' transitions through CancelOrderOrSale so prepaid/wallet
-        // refunds, loyalty reversals, coupon release, and stock restock ALWAYS execute consistently!
+        // F-11: Delegate ALL 'cancelled', 'rejected', and 'expired' transitions through CancelUnpaidOrderAction / CancelOrderOrSale
+        // so prepaid/gift-card refunds, loyalty reversals, coupon release, and stock restock ALWAYS execute consistently!
+        if ($to === 'expired') {
+            $preOrder = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
+            if (! $preOrder) {
+                throw new RuntimeException('resource.not_found');
+            }
+            if ((string) $preOrder->status !== 'awaiting_payment' || in_array((string) ($preOrder->payment_status ?? ''), ['captured', 'paid'], true)) {
+                throw new RuntimeException('conflict.transition');
+            }
+            app(CancelUnpaidOrderAction::class)->execute(
+                $orderId,
+                ($reason !== null && trim($reason) !== '') ? trim($reason) : 'Payment session expired',
+                'payment_expired',
+                true,
+            );
+            $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+
+            return $this->present($freshOrder ?? $preOrder);
+        }
+
         if (in_array($to, ['cancelled', 'rejected'], true)) {
             $preOrder = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
             if (! $preOrder) {
@@ -1476,32 +1512,39 @@ class PlaceOrder
 
         // DB-20: Validate & increment deliveries.otp_attempts BEFORE entering DB::transaction()
         // so failed OTP guesses persist even when the transition throws and rolls back!
-        if ($to === 'delivered') {
+        if ($to === 'delivered' && $requireOtp) {
             $preOrder = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
             if ($preOrder && in_array($to, self::EDGES[$preOrder->status] ?? [], true)) {
                 $this->checkOtp($preOrder->id, (string) $otp, persistFailure: true);
             }
         }
 
-        $txResult = DB::transaction(function () use ($tenantId, $orderId, $to, $actorId, $otp, $reason) {
+        $txResult = DB::transaction(function () use ($tenantId, $orderId, $to, $actorId, $otp, $reason, $requireOtp) {
             $order = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->lockForUpdate()->first();
             if (! $order) {
                 throw new RuntimeException('resource.not_found');
             }
+
+            // CRIT-12: NEVER allow leaving awaiting_payment into any fulfillment state without captured payment!
+            if ((string) $order->status === 'awaiting_payment' && ! in_array((string) ($order->payment_status ?? ''), ['captured', 'paid'], true)) {
+                throw new RuntimeException('conflict.unpaid_order');
+            }
+
             $allowed = self::EDGES[$order->status] ?? [];
             if (! in_array($to, $allowed, true)) {
                 throw new RuntimeException('conflict.transition');
             }
-            if ($order->fulfillment === 'pickup' && $to === 'out_for_delivery') {
+            if ($order->fulfillment === 'pickup' && in_array($to, ['partner_assigned', 'out_for_delivery', 'arrived', 'delivered'], true)) {
                 throw new RuntimeException('conflict.transition');
             }
-            if ($order->fulfillment === 'delivery' && $to === 'ready_for_pickup') {
+            if ($order->fulfillment === 'delivery' && in_array($to, ['ready_for_pickup', 'picked_up'], true)) {
                 throw new RuntimeException('conflict.transition');
             }
-            if ($to === 'accepted' || ($to === 'packing' && in_array($order->status, ['placed', 'accepted'], true))) {
+            // CRIT-11: Skip stock reservation when the order is already invoiced (sale_id set).
+            if (empty($order->sale_id) && ($to === 'accepted' || ($to === 'packing' && in_array($order->status, ['placed', 'accepted'], true)))) {
                 $this->reservations->reserve($order);
             }
-            if ($to === 'delivered') {
+            if ($to === 'delivered' && $requireOtp) {
                 $this->checkOtp($order->id, (string) $otp, persistFailure: false);
             }
 
@@ -1550,6 +1593,9 @@ class PlaceOrder
                 }
             } elseif ($to === 'picked_up' || $to === 'completed') {
                 $packingStatus = 'collected';
+                if (in_array((string) ($order->payment_method ?? ''), ['cod', 'pay_at_store'], true)) {
+                    $orderUpdates['payment_status'] = 'captured';
+                }
                 if (Schema::hasColumn('orders', 'delivered_at') && empty($order->delivered_at)) {
                     $orderUpdates['delivered_at'] = now();
                 }
@@ -1651,9 +1697,21 @@ class PlaceOrder
             }
 
             $freshOrder = DB::table('orders')->where('id', $order->id)->first();
-            if ($freshOrder && $this->invoices->applies($freshOrder, $to)) {
-                $this->invoices->create($freshOrder);
-                $freshOrder = DB::table('orders')->where('id', $order->id)->first();
+            $isFulfilledTerminal = in_array($to, ['delivered', 'picked_up'], true);
+            $isPaidNow = $freshOrder && in_array((string) ($freshOrder->payment_status ?? ''), ['captured', 'paid'], true);
+            if ($freshOrder && empty($freshOrder->sale_id) && ($this->invoices->applies($freshOrder, $to) || ($isFulfilledTerminal && $isPaidNow))) {
+                if (DB::table('invoice_series')->where('store_id', $freshOrder->store_id)->exists()) {
+                    $this->invoices->create($freshOrder);
+                    $freshOrder = DB::table('orders')->where('id', $order->id)->first();
+                } elseif ($isFulfilledTerminal) {
+                    // Ensure stock conversion/deduction still runs even if invoice_series is unconfigured
+                    $this->reservations->convert($freshOrder);
+                }
+            }
+
+            // CRIT-23: Award deferred COD / postpaid loyalty strictly upon delivery/pickup with captured payment (idempotent).
+            if ($freshOrder && $isFulfilledTerminal && in_array((string) ($freshOrder->payment_status ?? ''), ['captured', 'paid'], true)) {
+                $this->settleDeferredLoyaltyOnFulfillment($freshOrder);
             }
 
             return [
@@ -1921,6 +1979,105 @@ class PlaceOrder
                     'loyalty_settled_at' => now(),
                 ]);
             }
+        }
+    }
+
+    /**
+     * CRIT-23: Idempotently credit deferred loyalty points when a COD/offline order is delivered/picked up and paid.
+     * Runs inside PlaceOrder::transition()'s DB transaction; acquires lockForUpdate() on customer before checking idempotency.
+     */
+    private function settleDeferredLoyaltyOnFulfillment(object $order): void
+    {
+        $store = Store::query()->withoutGlobalScopes()->find($order->store_id);
+        if (! $store) {
+            return;
+        }
+
+        $loyaltyService = app(LoyaltyProgramService::class);
+        $program = $loyaltyService->effectiveOnlineProgram($store);
+        if (empty($program['enabled']) || empty($program['onlineEnabled'])) {
+            return;
+        }
+
+        $candidateIds = array_values(array_filter([
+            (string) $order->id,
+            ! empty($order->sale_id) ? (string) $order->sale_id : null,
+        ]));
+
+        $customerId = ! empty($order->customer_id) ? (string) $order->customer_id : null;
+        $digits = substr(preg_replace('/\D+/', '', (string) ($order->customer_phone ?? '')) ?? '', -10);
+
+        $customerRow = null;
+        if ($customerId !== null) {
+            $customerRow = DB::table('customers')
+                ->where('id', $customerId)
+                ->where('tenant_id', $store->tenant_id)
+                ->whereNull('deleted_at')
+                ->lockForUpdate()
+                ->first();
+        }
+        if (! $customerRow && strlen($digits) === 10) {
+            $customerRow = DB::table('customers')
+                ->where('tenant_id', $store->tenant_id)
+                ->whereNull('deleted_at')
+                ->where(function ($q) use ($digits): void {
+                    $q->where('phone_e164', $digits)
+                        ->orWhere('phone_e164', '+91'.$digits)
+                        ->orWhere('phone_e164', '91'.$digits)
+                        ->orWhere('phone_e164', 'like', '%'.$digits);
+                })
+                ->lockForUpdate()
+                ->first();
+        }
+        if (! $customerRow || empty($customerRow->loyalty_enrolled_at)) {
+            return;
+        }
+
+        $alreadyEarned = DB::table('loyalty_entries')
+            ->whereIn('sale_id', $candidateIds)
+            ->where('direction', 'earn')
+            ->exists();
+        if ($alreadyEarned) {
+            return;
+        }
+
+        $snapshot = is_string($order->address_snapshot ?? null)
+            ? (json_decode((string) $order->address_snapshot, true) ?: [])
+            : (is_array($order->address_snapshot ?? null) ? $order->address_snapshot : []);
+        $commercialDiscount = array_key_exists('commercial_discount_paise', $snapshot)
+            ? max(0, (int) $snapshot['commercial_discount_paise'])
+            : max(0, (int) ($order->discount_paise ?? 0) - max(0, (int) ($snapshot['loyalty_discount_paise'] ?? 0)));
+        if ($commercialDiscount > 0 && ! empty($program['excludeDiscountedItems'])) {
+            return;
+        }
+
+        $totalPaise = max(0, (int) ($order->total_paise ?? 0));
+        $minOrder = max(0, (int) ($program['minOrderToEarnRupees'] ?? 0)) * 100;
+        $spend = max(1, (int) ($program['earnRupeesPerPoint'] ?? $program['earn_rupees_per_point'] ?? 100));
+        $earned = $totalPaise < $minOrder ? 0 : intdiv($totalPaise, $spend * 100);
+        if ($earned <= 0) {
+            return;
+        }
+
+        $expiryMonths = max(0, (int) ($program['expiryMonths'] ?? 0));
+        DB::table('customers')->where('id', $customerRow->id)->increment('loyalty_points', $earned);
+        DB::table('loyalty_entries')->insert([
+            'id' => (string) Str::uuid7(),
+            'tenant_id' => $store->tenant_id,
+            'customer_id' => (string) $customerRow->id,
+            'sale_id' => (string) $order->id,
+            'direction' => 'earn',
+            'points' => $earned,
+            'channel' => 'online',
+            'expires_at' => $expiryMonths > 0 ? now()->addMonths($expiryMonths) : null,
+            'created_at' => now(),
+        ]);
+        $bonus = $loyaltyService->creditFirstOrderBonus((string) $store->tenant_id, (string) $customerRow->id, (string) $order->id, $program, 'online');
+        if (Schema::hasColumn('orders', 'loyalty_points_earned')) {
+            DB::table('orders')->where('id', $order->id)->update([
+                'loyalty_points_earned' => $earned + $bonus,
+                'loyalty_settled_at' => now(),
+            ]);
         }
     }
 

@@ -55,11 +55,15 @@ export type ReceiptData = {
   cgst_paise?: number;
   sgst_paise?: number;
   igst_paise?: number;
+  cess_paise?: number;
+  shipping_paise?: number;
   round_off_paise?: number;
   total_paise: number;
   tender_paise?: number;
   change_paise?: number;
   payment_method?: string;
+  payment_status?: string;
+  status?: string;
   order_type?: string;
   customer_name?: string;
   customer_phone?: string;
@@ -123,34 +127,79 @@ export type GstBreakdownRow = {
   paise: number;
 };
 
+function sanitizeLogoUrl(raw?: string | null): string {
+  const url = String(raw ?? "").trim();
+  if (!url) return "";
+  if (/^https?:\/\//i.test(url)) return url;
+  if (/^\/(?!\/)/.test(url)) return url;
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(url)) return url;
+  return "";
+}
+
+function resolvePaymentStatusLabel(receipt: ReceiptData): string {
+  if (receipt.is_provisional) return "Recorded Offline (Pending Sync)";
+  const status = String(receipt.status ?? "").toLowerCase();
+  if (status === "voided" || status === "void") return "Voided";
+  if (status === "cancelled" || status === "rejected") return "Cancelled";
+  const payStatus = String(receipt.payment_status ?? "").toLowerCase();
+  if (payStatus === "unpaid" || payStatus === "pending" || payStatus === "awaiting_payment") {
+    return "Payment Pending";
+  }
+  if (payStatus === "partial") return "Partially Paid";
+  if (payStatus === "refunded") return "Refunded";
+  const method = String(receipt.payment_method ?? "").toLowerCase();
+  if (method === "cod" && payStatus !== "paid" && payStatus !== "captured") {
+    return "Cash on Delivery";
+  }
+  return "Paid";
+}
+
 export function computeGstBreakdown(receipt: ReceiptData): {
   subtotalPaise: number;
+  taxableBasePaise: number;
+  discountAlreadyApplied: boolean;
   rows: GstBreakdownRow[];
 } {
   let cgst = Math.max(0, Math.round(receipt.cgst_paise ?? 0));
   let sgst = Math.max(0, Math.round(receipt.sgst_paise ?? 0));
   let igst = Math.max(0, Math.round(receipt.igst_paise ?? 0));
+  const cess = Math.max(0, Math.round(receipt.cess_paise ?? 0));
 
   if (cgst === 0 && sgst === 0 && igst === 0) {
     const lineTaxSum = (receipt.lines || []).reduce(
       (sum, l) => sum + Math.max(0, Math.round(l.tax_paise ?? 0)),
       0,
     );
-    const totalTax = Math.max(0, Math.round(receipt.tax_paise ?? lineTaxSum));
+    const totalTax = Math.max(0, Math.round(receipt.tax_paise ?? lineTaxSum) - cess);
     if (totalTax > 0) {
       cgst = Math.floor(totalTax / 2);
       sgst = totalTax - cgst;
     }
   }
 
-  const totalTaxPaise = cgst + sgst + igst;
+  const totalTaxPaise = cgst + sgst + igst + cess;
   const discountPaise = Math.max(0, Math.round(receipt.discount_paise ?? 0));
+  const shippingPaise = Math.max(0, Math.round(receipt.shipping_paise ?? 0));
+  const roundOffPaise = Math.round(receipt.round_off_paise ?? 0);
+  const totalPaise = Math.max(0, Math.round(receipt.total_paise ?? 0));
+
   const subtotalPaise =
     receipt.subtotal_paise != null
       ? Math.max(0, Math.round(receipt.subtotal_paise))
-      : Math.max(0, Math.round(receipt.total_paise) - totalTaxPaise + discountPaise);
+      : Math.max(0, totalPaise - totalTaxPaise - shippingPaise - roundOffPaise);
 
-  const taxableBase = Math.max(0, subtotalPaise - discountPaise);
+  // HIGH-09: Backend `sales.subtotal_paise` is already net taxable value (post pre-tax discount).
+  // Detect whether `subtotal_paise` is already discounted so we NEVER double-subtract `discount_paise`.
+  const diffIfNet = Math.abs(subtotalPaise + totalTaxPaise + shippingPaise + roundOffPaise - totalPaise);
+  const diffIfGross = Math.abs(
+    subtotalPaise - discountPaise + totalTaxPaise + shippingPaise + roundOffPaise - totalPaise,
+  );
+  const discountAlreadyApplied =
+    discountPaise > 0 && (receipt.subtotal_paise == null || diffIfNet <= diffIfGross);
+
+  const taxableBasePaise = discountAlreadyApplied
+    ? subtotalPaise
+    : Math.max(0, subtotalPaise - discountPaise);
 
   const explicitRates = Array.from(
     new Set(
@@ -172,8 +221,8 @@ export function computeGstBreakdown(receipt: ReceiptData): {
     if (explicitRates.length > 1) {
       return "";
     }
-    if (taxableBase > 0 && componentPaise > 0) {
-      const effectivePct = (componentPaise / taxableBase) * 100;
+    if (taxableBasePaise > 0 && componentPaise > 0) {
+      const effectivePct = (componentPaise / taxableBasePaise) * 100;
       if (effectivePct > 0.05 && effectivePct <= 50) {
         return ` (${formatPct(effectivePct)}%)`;
       }
@@ -191,8 +240,11 @@ export function computeGstBreakdown(receipt: ReceiptData): {
   if (igst > 0) {
     rows.push({ label: `IGST${rateSuffix(igst, true)}`, paise: igst });
   }
+  if (cess > 0) {
+    rows.push({ label: "Cess", paise: cess });
+  }
 
-  return { subtotalPaise, rows };
+  return { subtotalPaise, taxableBasePaise, discountAlreadyApplied, rows };
 }
 
 function resolveReceiptMeta(receipt: ReceiptData) {
@@ -202,13 +254,13 @@ function resolveReceiptMeta(receipt: ReceiptData) {
     tagline: ps?.headerTagline?.trim() || "",
     address: ps?.headerAddress?.trim() || receipt.address || receipt.city || "",
     phone: ps?.headerPhone?.trim() || receipt.support_phone || "",
-    gstin: ps?.headerGstin?.trim() || receipt.gstin || "",
-    fssai: ps?.headerFssai?.trim() || receipt.fssai || "",
-    drugLic: ps?.headerDrugLic?.trim() || receipt.drug_license || "",
+    gstin: receipt.gstin?.trim() || ps?.headerGstin?.trim() || "",
+    fssai: receipt.fssai?.trim() || ps?.headerFssai?.trim() || "",
+    drugLic: receipt.drug_license?.trim() || ps?.headerDrugLic?.trim() || "",
     invoiceTitle: ps?.invoiceTitle?.trim() || "",
     returnPolicy: ps?.returnPolicyText?.trim() || "",
     footerThankYou: ps?.footerThankYou?.trim() || receipt.footer || "THANK YOU FOR YOUR ORDER!",
-    logoUrl: ps?.storeLogoUrl?.trim() || receipt.logo_url || "",
+    logoUrl: sanitizeLogoUrl(ps?.storeLogoUrl?.trim() || receipt.logo_url || ""),
   };
 }
 
@@ -227,6 +279,11 @@ export function printThermalReceipt(
 
   const popup = window.open("", "_blank", "width=380,height=680");
   if (!popup) return;
+  try {
+    popup.opener = null;
+  } catch {
+    // Ignore cross-origin opener restrictions
+  }
 
   const meta = resolveReceiptMeta(receipt);
   const tokenNum = computeTokenNumber(receipt.number, receipt.display_token, receipt.token_number);
@@ -239,7 +296,8 @@ export function printThermalReceipt(
     hour12: true,
   });
 
-  const { subtotalPaise, rows: gstRows } = computeGstBreakdown(receipt);
+  const { subtotalPaise, discountAlreadyApplied, rows: gstRows } = computeGstBreakdown(receipt);
+  const paymentStatusLabel = resolvePaymentStatusLabel(receipt);
 
   const writeHtml = (qrImgDataUrl: string) => {
     const linesHtml = (receipt.lines || [])
@@ -279,10 +337,20 @@ export function printThermalReceipt(
     );
 
     if ((receipt.discount_paise ?? 0) > 0) {
+      const discPaise = receipt.discount_paise ?? 0;
       taxRowsHtml.push(`
-        <div style="display:flex; justify-content:space-between; margin:2px 0; color:#15803d;">
-          <span>Discount</span>
-          <span>-${((receipt.discount_paise ?? 0) / 100).toFixed(2)}</span>
+        <div style="display:flex; justify-content:space-between; margin:2px 0;">
+          <span>${discountAlreadyApplied ? "Discount (Applied)" : "Discount"}</span>
+          <span>${discountAlreadyApplied ? "" : "-"}${(discPaise / 100).toFixed(2)}</span>
+        </div>
+      `);
+    }
+
+    if ((receipt.shipping_paise ?? 0) > 0) {
+      taxRowsHtml.push(`
+        <div style="display:flex; justify-content:space-between; margin:2px 0;">
+          <span>Shipping / Delivery</span>
+          <span>+${((receipt.shipping_paise ?? 0) / 100).toFixed(2)}</span>
         </div>
       `);
     }
@@ -379,7 +447,7 @@ export function printThermalReceipt(
     <span>${(receipt.total_paise / 100).toFixed(2)}</span>
   </div>
   <div class="center" style="margin-top: 7px; font-size: 10.5px;">
-    <div class="bold">${receipt.is_provisional ? "Recorded Offline (Pending Sync)" : "Paid"}</div>
+    <div class="bold">${escHtml(paymentStatusLabel)}</div>
     <div class="muted">Method: ${escHtml((receipt.payment_method || "Cash").replaceAll("_", " "))}</div>
   </div>
   ${qrBlockHtml}
@@ -461,7 +529,10 @@ export function ReceiptModal({
   const tokenNum = computeTokenNumber(data?.number, data?.display_token, data?.token_number);
   const meta = data ? resolveReceiptMeta(data) : null;
   const effectivePaperWidth = data ? resolvePaperWidth(data, paperWidth) : (paperWidth ?? "80mm");
-  const breakdown = data ? computeGstBreakdown(data) : { subtotalPaise: 0, rows: [] };
+  const breakdown = data
+    ? computeGstBreakdown(data)
+    : { subtotalPaise: 0, taxableBasePaise: 0, discountAlreadyApplied: false, rows: [] };
+  const modalPaymentStatusLabel = data ? resolvePaymentStatusLabel(data) : "Paid";
 
   const formattedDate = data?.created_at
     ? new Date(data.created_at).toLocaleString("en-IN", {
@@ -642,9 +713,18 @@ export function ReceiptModal({
               ))}
               {(data.discount_paise ?? 0) > 0 ? (
                 <div className="flex justify-between text-emerald-600">
-                  <span>Discount</span>
+                  <span>{breakdown.discountAlreadyApplied ? "Discount (Applied)" : "Discount"}</span>
                   <span className="tabular-nums font-medium">
-                    -{((data.discount_paise ?? 0) / 100).toFixed(2)}
+                    {breakdown.discountAlreadyApplied ? "" : "-"}
+                    {((data.discount_paise ?? 0) / 100).toFixed(2)}
+                  </span>
+                </div>
+              ) : null}
+              {(data.shipping_paise ?? 0) > 0 ? (
+                <div className="flex justify-between">
+                  <span>Shipping / Delivery</span>
+                  <span className="tabular-nums font-medium">
+                    +{((data.shipping_paise ?? 0) / 100).toFixed(2)}
                   </span>
                 </div>
               ) : null}
@@ -669,9 +749,7 @@ export function ReceiptModal({
 
             {/* Payment Info */}
             <div className="mt-2 text-center text-[11px] text-muted">
-              <p className="font-semibold text-ink">
-                {data.is_provisional ? "Recorded Offline (Pending Sync)" : "Paid"}
-              </p>
+              <p className="font-semibold text-ink">{modalPaymentStatusLabel}</p>
               <p className="text-muted capitalize">
                 Method: {(data.payment_method || "Cash").replaceAll("_", " ")}
               </p>

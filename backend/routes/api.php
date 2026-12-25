@@ -1203,6 +1203,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('purchases/catalog', [PurchaseController::class, 'purchaseCatalog'])->middleware('perm:purchases.view,purchases.manage,inventory.view');
         Route::post('purchases/import', [PurchaseController::class, 'importPurchases'])->middleware('perm:purchases.manage');
         Route::get('purchases/grn-by-qr/{token}', [PurchaseController::class, 'grnByQr'])->middleware('perm:purchases.view,purchases.manage,inventory.view');
+        Route::post('purchases/grn-by-qr/{token}/confirm', [PurchaseController::class, 'confirmGrnByQr'])->middleware('perm:purchases.create_grn,purchases.manage');
         Route::post('purchases', [PurchaseController::class, 'storePurchase'])->middleware('perm:purchases.manage');
         Route::put('purchases/{purchase}', [PurchaseController::class, 'updatePurchase'])->middleware('perm:purchases.manage');
         Route::get('purchases/{purchase}/pdf', [PurchaseController::class, 'downloadPurchasePdf'])->middleware('perm:purchases.view,purchases.manage,supplier.orders');
