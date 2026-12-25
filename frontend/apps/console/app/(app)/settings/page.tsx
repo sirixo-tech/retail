@@ -20,6 +20,7 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Coins,
   Copy,
@@ -33,6 +34,7 @@ import {
   Gift,
   Globe,
   Image as ImageIcon,
+  Info,
   KeyRound,
   Link2,
   Loader2,
@@ -41,6 +43,7 @@ import {
   Monitor,
   Palette,
   Percent,
+  Plus,
   Printer,
   QrCode,
   Radio,
@@ -301,6 +304,44 @@ const GATEWAY_CATALOG: GatewayMeta[] = [
         placeholder: "Please keep exact change or scan rider UPI QR on delivery.",
         helper: "Displayed to shoppers on storefront checkout when Cash on Delivery is selected.",
       },
+    ],
+  },
+];
+
+type GlobalTaxRateRow = {
+  id: string;
+  name: string;
+  ratePercent: string;
+  mode: "inclusive" | "exclusive";
+};
+
+const GLOBAL_TAX_PRESETS: ReadonlyArray<{
+  label: string;
+  totalPct: number;
+  rows: ReadonlyArray<{ name: string; ratePercent: string }>;
+}> = [
+  {
+    label: "5% GST (2.5% + 2.5%)",
+    totalPct: 5,
+    rows: [
+      { name: "CGST", ratePercent: "2.5" },
+      { name: "SGST", ratePercent: "2.5" },
+    ],
+  },
+  {
+    label: "12% GST (6% + 6%)",
+    totalPct: 12,
+    rows: [
+      { name: "CGST", ratePercent: "6" },
+      { name: "SGST", ratePercent: "6" },
+    ],
+  },
+  {
+    label: "18% GST (9% + 9%)",
+    totalPct: 18,
+    rows: [
+      { name: "CGST", ratePercent: "9" },
+      { name: "SGST", ratePercent: "9" },
     ],
   },
 ];
@@ -1582,8 +1623,8 @@ const SECTION_META: Record<
   },
   taxes: {
     label: "Taxes & GST",
-    title: "Taxes, GSTIN & Statutory Compliance",
-    subtitle: "Manage GSTIN, PAN, FSSAI, Drug License, default GST slabs, inclusive/exclusive pricing, and e-Way bill rules.",
+    title: "Taxes & GST",
+    subtitle: "Configure store-wide tax rules, inclusive/exclusive pricing, and GST compliance across POS, Online Store, and Kiosk.",
   },
   loyalty: {
     label: "Loyalty",
@@ -1740,6 +1781,12 @@ export function SettingsWorkspace({
   const [webPosPinConfirm, setWebPosPinConfirm] = useState("");
   const [showWebPosPin, setShowWebPosPin] = useState(false);
   const [clearingWebPosPin, setClearingWebPosPin] = useState(false);
+  // v17 Track 1: Simplified Global Tax & GST state (persisted in `stores.settings.tax`)
+  const [taxEnabled, setTaxEnabled] = useState<boolean>(true);
+  const [taxScope, setTaxScope] = useState<"global" | "per_product">("per_product");
+  const [globalTaxRates, setGlobalTaxRates] = useState<GlobalTaxRateRow[]>([]);
+  const [statutoryOpen, setStatutoryOpen] = useState<boolean>(false);
+  const [gstinAutoDetectedState, setGstinAutoDetectedState] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -1885,6 +1932,37 @@ export function SettingsWorkspace({
       const rBody = (await receipt.json()) as {
         data: {
           order_prefix?: string;
+          tax_enabled?: boolean;
+          tax_scope?: "global" | "per_product" | string;
+          global_tax_rates?: Array<{
+            name?: string;
+            rate_bps?: number;
+            rate_percent?: number;
+            mode?: string;
+          }>;
+          tax_config?: {
+            tax_enabled?: boolean;
+            tax_scope?: "global" | "per_product" | string;
+            global_tax_rates?: Array<{
+              name?: string;
+              rate_bps?: number;
+              rate_percent?: number;
+              mode?: string;
+            }>;
+            gstin?: string | null;
+            state_code?: string | null;
+            gst_pricing_mode?: string | null;
+            default_gst_bps?: number | null;
+            round_to_rupee?: boolean | null;
+            is_composition_dealer?: boolean | null;
+            reverse_charge_default?: boolean | null;
+            enable_einvoice?: boolean | null;
+            eway_bill_threshold_paise?: number | null;
+            pan_number?: string | null;
+            cin_number?: string | null;
+            fssai_number?: string | null;
+            drug_license_number?: string | null;
+          } | null;
           localization?: {
             currency_code?: string | null;
           } | null;
@@ -1896,7 +1974,16 @@ export function SettingsWorkspace({
             title?: string;
             subtitle?: string;
           };
-          tenant_settings?: Partial<TenantSettings>;
+          tenant_settings?: Partial<TenantSettings> & {
+            taxEnabled?: boolean;
+            taxScope?: string;
+            globalTaxRates?: Array<{
+              name?: string;
+              rate_bps?: number;
+              rate_percent?: number;
+              mode?: string;
+            }>;
+          };
           store_profile?: StoreTaxColumns & { logo_url?: string };
           store?: StoreTaxColumns;
           store_tax?: StoreTaxColumns;
@@ -1938,6 +2025,7 @@ export function SettingsWorkspace({
         activeStoreRow,
         rBody.data.store,
         rBody.data.store_tax,
+        rBody.data.tax_config,
       );
       const rawTenant = (rBody.data.tenant_settings ?? {}) as Record<string, unknown>;
       const rTenant: Partial<TenantSettings> = {};
@@ -1946,6 +2034,69 @@ export function SettingsWorkspace({
           (rTenant as Record<string, unknown>)[k] = v;
         }
       }
+      const hydratedPricingMode: "inclusive" | "exclusive" =
+        String(
+          typedStore.gst_pricing_mode ??
+            rBody.data.tax_config?.gst_pricing_mode ??
+            rTenant.taxCalculationMethod ??
+            "inclusive",
+        ).toLowerCase() === "exclusive"
+          ? "exclusive"
+          : "inclusive";
+      const resolvedTaxEnabled =
+        typeof rBody.data.tax_enabled === "boolean"
+          ? rBody.data.tax_enabled
+          : typeof rBody.data.tax_config?.tax_enabled === "boolean"
+            ? rBody.data.tax_config.tax_enabled
+            : typeof rawTenant.taxEnabled === "boolean"
+              ? rawTenant.taxEnabled
+              : true;
+      const rawResolvedScope = String(
+        rBody.data.tax_scope ??
+          rBody.data.tax_config?.tax_scope ??
+          rawTenant.taxScope ??
+          "per_product",
+      ).toLowerCase();
+      const resolvedTaxScope: "global" | "per_product" =
+        rawResolvedScope === "global" ? "global" : "per_product";
+      const rawGlobalRates = Array.isArray(rBody.data.global_tax_rates)
+        ? rBody.data.global_tax_rates
+        : Array.isArray(rBody.data.tax_config?.global_tax_rates)
+          ? rBody.data.tax_config.global_tax_rates
+          : Array.isArray(rawTenant.globalTaxRates)
+            ? (rawTenant.globalTaxRates as Array<{
+                name?: string;
+                rate_bps?: number;
+                rate_percent?: number;
+                mode?: string;
+              }>)
+            : [];
+      setTaxEnabled(resolvedTaxEnabled);
+      setTaxScope(resolvedTaxScope);
+      setGlobalTaxRates(
+        rawGlobalRates.map((row, idx) => {
+          const pct =
+            typeof row.rate_percent === "number" && Number.isFinite(row.rate_percent)
+              ? row.rate_percent
+              : typeof row.rate_bps === "number" && Number.isFinite(row.rate_bps)
+                ? row.rate_bps / 100
+                : 0;
+          const rowModeRaw = String(row.mode ?? "inherit").toLowerCase();
+          const rowMode: "inclusive" | "exclusive" =
+            rowModeRaw === "exclusive"
+              ? "exclusive"
+              : rowModeRaw === "inclusive"
+                ? "inclusive"
+                : hydratedPricingMode;
+          return {
+            id: `tax-row-${idx}-${String(row.name ?? "")}`,
+            name: String(row.name ?? ""),
+            ratePercent: String(Number(pct.toFixed(2))),
+            mode: rowMode,
+          };
+        }),
+      );
+      setGstinAutoDetectedState(null);
       const normalizedTimezone = (() => {
         const rawTz = String(rTenant.timezone ?? "").trim();
         if (!rawTz) return null;
@@ -2308,6 +2459,29 @@ export function SettingsWorkspace({
       };
       setTenantCfg(syncedTenantCfg);
 
+      if (taxEnabled && taxScope === "global") {
+        const hasBlankName = globalTaxRates.some((row) => row.name.trim() === "");
+        if (hasBlankName) {
+          notify.error("Enter a name for each global tax rate (e.g., CGST, SGST, VAT).");
+          setSavingSettings(false);
+          return;
+        }
+      }
+      const serializedGlobalTaxRates = globalTaxRates
+        .filter((row) => row.name.trim() !== "")
+        .slice(0, 10)
+        .map((row) => {
+          const parsedPct = Number(row.ratePercent || 0);
+          const safePct = Number.isFinite(parsedPct) ? Math.min(100, Math.max(0, parsedPct)) : 0;
+          return {
+            name: row.name.trim().slice(0, 40),
+            rate_bps: Math.round(safePct * 100),
+            mode: row.mode === "exclusive" ? "exclusive" : "inclusive",
+          };
+        });
+      const resolvedPricingMode =
+        syncedTenantCfg.taxCalculationMethod === "Exclusive" ? "exclusive" : "inclusive";
+
       const profileOk = await saveOperatingProfile.current();
       const portalOk = await savePortalAuth.current();
       const supplierNotifOk = await saveSupplierNotifications.current();
@@ -2322,6 +2496,10 @@ export function SettingsWorkspace({
         body: JSON.stringify({
           order_prefix: syncedTenantCfg.orderPrefix || "ORD",
           tenant_settings: syncedTenantCfg,
+          tax_enabled: taxEnabled,
+          tax_scope: taxScope,
+          global_tax_rates: serializedGlobalTaxRates,
+          gst_pricing_mode: resolvedPricingMode,
           pos_settings: posPatchRecord,
           popular_items_settings: popularItemsCfg,
           store_display: {
@@ -4182,129 +4360,456 @@ export function SettingsWorkspace({
             </div>
           ) : null}
 
-          {/* SECTION 5: TAXES & GST (taxes) */}
+          {/* SECTION 5: TAXES & GST (taxes) — v17 Simplified Global & Multi-Slab Architecture */}
           {activeSection === "taxes" ? (
             <div className="space-y-5 rounded-2xl border border-line bg-surface p-6 shadow-2xs">
-              <div className="grid gap-5 sm:grid-cols-3">
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  GSTIN (15-Digit)
-                  <input
-                    value={tenantCfg.gstin ?? ""}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, gstin: e.target.value.toUpperCase() })}
-                    placeholder="29AAAAA0000A1Z5"
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  PAN number
-                  <input
-                    value={tenantCfg.pan ?? ""}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, pan: e.target.value.toUpperCase() })}
-                    placeholder="AAAAA0000A"
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  CIN / registration number
-                  <input
-                    value={tenantCfg.cin ?? ""}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, cin: e.target.value.toUpperCase() })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  FSSAI food license no.
-                  <input
-                    value={tenantCfg.fssai ?? ""}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, fssai: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  Drug license no. (Pharmacy)
-                  <input
-                    value={tenantCfg.drugLicense ?? ""}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, drugLicense: e.target.value })}
-                    placeholder="DL-20B / 21B"
-                    className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  Default GST slab for new products (%)
-                  <select
-                    value={tenantCfg.defaultGstPercent ?? "5"}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, defaultGstPercent: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  >
-                    <option value="0">0% (Exempt / Unbranded Staples)</option>
-                    <option value="5">5% (Packaged Grocery &amp; Essentials)</option>
-                    <option value="12">12% (Processed Foods &amp; Apparel)</option>
-                    <option value="18">18% (FMCG, Personal Care &amp; Electronics)</option>
-                    <option value="28">28% (Luxury &amp; Aerated Beverages)</option>
-                  </select>
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  Tax calculation mode
-                  <select
-                    value={tenantCfg.taxCalculationMethod ?? "Inclusive"}
-                    onChange={(e) =>
-                      setTenantCfg({
-                        ...tenantCfg,
-                        taxCalculationMethod: e.target.value as "Inclusive" | "Exclusive",
-                      })
-                    }
-                    className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  >
-                    <option value="Inclusive">MRP is GST Inclusive (Retail Standard)</option>
-                    <option value="Exclusive">Add GST on Top of Base Price (B2B Wholesale)</option>
-                  </select>
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  e-Way Bill mandatory threshold (₹)
-                  <input
-                    type="number"
-                    value={tenantCfg.ewayBillThresholdRupees ?? "50000"}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, ewayBillThresholdRupees: e.target.value })}
-                    className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  />
-                </label>
-                <label className="block text-[13.5px] font-semibold text-ink-2">
-                  Place of Supply (GST State Code)
-                  <select
-                    value={formatGstStateLabel(tenantCfg.stateCode)}
-                    onChange={(e) => setTenantCfg({ ...tenantCfg, stateCode: e.target.value })}
-                    className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
-                  >
-                    {INDIAN_GST_STATES.map((st) => (
-                      <option key={st.code} value={st.label}>
-                        {st.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+              {/* 1. Master Enable Tax / GST Toggle */}
+              <SettingsToggleRow
+                title="Enable Tax / GST"
+                description="Apply tax calculations automatically across POS billing, Online Store checkout, and Self-Service Kiosk."
+                checked={taxEnabled}
+                onChange={(checked) => {
+                  setTaxEnabled(checked);
+                  setSettingsDirty(true);
+                }}
+              />
 
-              <div className="space-y-2.5 border-t border-line pt-5">
+              {!taxEnabled ? (
+                <div className="flex items-start gap-3 rounded-xl border border-line bg-surface-muted/50 px-4 py-3.5 text-[13px] text-ink-2">
+                  <Info size={16} className="mt-0.5 shrink-0 text-ink-3" />
+                  <p className="leading-relaxed">
+                    <span className="font-semibold text-ink">Tax-free store</span> — 0% tax is applied across POS,
+                    Online Store, and Kiosk. Product-level tax inputs are automatically hidden while tax is turned off.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* 2. Tax Identity & Place of Supply (2-column row) */}
+                  <div className="grid gap-5 border-t border-line pt-5 sm:grid-cols-2">
+                    <label className="block text-[13.5px] font-semibold text-ink-2">
+                      Tax ID / GSTIN <span className="font-normal text-muted">(Optional)</span>
+                      <input
+                        value={tenantCfg.gstin ?? ""}
+                        maxLength={15}
+                        onChange={(e) => {
+                          const nextGstin = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 15);
+                          let nextStateCode = tenantCfg.stateCode;
+                          let detectedLabel: string | null = null;
+                          if (nextGstin.length >= 2 && /^\d{2}/.test(nextGstin)) {
+                            const statePrefix = nextGstin.slice(0, 2);
+                            const matchedState = INDIAN_GST_STATES.find((st) => st.code === statePrefix);
+                            if (matchedState) {
+                              nextStateCode = matchedState.label;
+                              detectedLabel = matchedState.label;
+                            }
+                          }
+                          setGstinAutoDetectedState(detectedLabel);
+                          setTenantCfg({ ...tenantCfg, gstin: nextGstin, stateCode: nextStateCode });
+                          setSettingsDirty(true);
+                        }}
+                        placeholder="e.g. 29AAAAA0000A1Z5"
+                        className="num mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] uppercase text-ink outline-none transition focus:border-accent"
+                      />
+                      <span className="mt-1.5 block text-[11.5px] font-normal text-muted">
+                        {gstinAutoDetectedState ? (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            Place of Supply auto-detected: {gstinAutoDetectedState}
+                          </span>
+                        ) : (
+                          "Displayed on receipts and tax invoices. First 2 digits auto-detect your Store State."
+                        )}
+                      </span>
+                    </label>
+
+                    <label className="block text-[13.5px] font-semibold text-ink-2">
+                      Store State (Place of Supply)
+                      <select
+                        value={formatGstStateLabel(tenantCfg.stateCode)}
+                        onChange={(e) => {
+                          setGstinAutoDetectedState(null);
+                          setTenantCfg({ ...tenantCfg, stateCode: e.target.value });
+                          setSettingsDirty(true);
+                        }}
+                        className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none transition focus:border-accent"
+                      >
+                        {INDIAN_GST_STATES.map((st) => (
+                          <option key={st.code} value={st.label}>
+                            {st.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="mt-1.5 block text-[11.5px] font-normal text-muted">
+                        Automatically splits intra-state CGST + SGST vs. inter-state IGST.
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* 3. Price Calculation Mode (Clean segmented pill control) */}
+                  <div className="space-y-2.5 border-t border-line pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[13.5px] font-semibold text-ink">Price Calculation Mode</p>
+                        <p className="text-[12px] text-muted">
+                          Choose whether shelf/menu prices already include tax or add tax at checkout.
+                        </p>
+                      </div>
+                      <span className="rounded-full border border-line bg-surface-muted/60 px-2.5 py-0.5 text-[11px] font-medium text-ink-3">
+                        POS · Online Store · Kiosk
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 rounded-xl border border-line bg-bg/60 p-1.5 sm:grid-cols-2">
+                      {(
+                        [
+                          {
+                            value: "Inclusive" as const,
+                            rowMode: "inclusive" as const,
+                            title: "Inclusive (MRP includes tax)",
+                            desc: "Standard Indian retail — tax is extracted inside selling price",
+                          },
+                          {
+                            value: "Exclusive" as const,
+                            rowMode: "exclusive" as const,
+                            title: "Exclusive (Add tax at checkout)",
+                            desc: "Base price on menu — tax is added on top at billing",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (tenantCfg.taxCalculationMethod ?? "Inclusive") === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              const prevRowMode =
+                                (tenantCfg.taxCalculationMethod ?? "Inclusive") === "Exclusive"
+                                  ? "exclusive"
+                                  : "inclusive";
+                              setTenantCfg({ ...tenantCfg, taxCalculationMethod: opt.value });
+                              setGlobalTaxRates((prev) =>
+                                prev.map((r) =>
+                                  r.mode === prevRowMode ? { ...r, mode: opt.rowMode } : r,
+                                ),
+                              );
+                              setSettingsDirty(true);
+                            }}
+                            className={`cursor-pointer rounded-lg px-3.5 py-2.5 text-left transition ${
+                              active
+                                ? "border border-accent/30 bg-surface text-ink shadow-2xs ring-1 ring-accent/20"
+                                : "border border-transparent text-ink-2 hover:bg-surface/60"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`text-[13px] font-semibold ${active ? "text-accent-strong" : "text-ink"}`}>
+                                {opt.title}
+                              </span>
+                              <span
+                                className={`h-2 w-2 rounded-full ${active ? "bg-accent" : "bg-line"}`}
+                              />
+                            </div>
+                            <p className="mt-0.5 text-[11.5px] text-muted">{opt.desc}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 4. How Tax Applies (Global Tax vs Per-Product GST Slabs) */}
+                  <div className="space-y-3.5 border-t border-line pt-5">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-ink">How Tax Applies</p>
+                      <p className="text-[12px] text-muted">
+                        Use one global rate for cafes/single-slab stores, or per-product GST slabs for supermarkets.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 rounded-xl border border-line bg-bg/60 p-1.5 sm:grid-cols-2">
+                      {(
+                        [
+                          {
+                            id: "global" as const,
+                            title: "Global Tax (Same rate for all items)",
+                            desc: "Define flat tax rows once. Product-level tax fields are hidden.",
+                          },
+                          {
+                            id: "per_product" as const,
+                            title: "Per-Product GST Slabs (Supermarket / Multi-Slab)",
+                            desc: "One default slab with optional per-item overrides (0%, 5%, 12%, 18%, 28%).",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = taxScope === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              setTaxScope(opt.id);
+                              if (opt.id === "global" && globalTaxRates.length === 0) {
+                                const defaultRowMode: "inclusive" | "exclusive" =
+                                  (tenantCfg.taxCalculationMethod ?? "Inclusive") === "Exclusive"
+                                    ? "exclusive"
+                                    : "inclusive";
+                                const baseSlab = Number(tenantCfg.defaultGstPercent || 5);
+                                const half = Number(
+                                  (((Number.isFinite(baseSlab) && baseSlab > 0 ? baseSlab : 5) / 2)).toFixed(2),
+                                );
+                                setGlobalTaxRates([
+                                  { id: `tax-init-cgst-${Date.now()}`, name: "CGST", ratePercent: String(half), mode: defaultRowMode },
+                                  { id: `tax-init-sgst-${Date.now() + 1}`, name: "SGST", ratePercent: String(half), mode: defaultRowMode },
+                                ]);
+                              }
+                              setSettingsDirty(true);
+                            }}
+                            className={`cursor-pointer rounded-lg px-3.5 py-2.5 text-left transition ${
+                              active
+                                ? "border border-accent/30 bg-surface text-ink shadow-2xs ring-1 ring-accent/20"
+                                : "border border-transparent text-ink-2 hover:bg-surface/60"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`text-[13px] font-semibold ${active ? "text-accent-strong" : "text-ink"}`}>
+                                {opt.title}
+                              </span>
+                              <span className={`h-2 w-2 rounded-full ${active ? "bg-accent" : "bg-line"}`} />
+                            </div>
+                            <p className="mt-0.5 text-[11.5px] text-muted">{opt.desc}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {taxScope === "global" ? (
+                      <div className="space-y-3 rounded-xl border border-line bg-bg/35 p-4">
+                        {/* Quick 1-click GST Presets */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[12px] font-semibold text-ink-2">Quick GST presets</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {GLOBAL_TAX_PRESETS.map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  const rowMode: "inclusive" | "exclusive" =
+                                    (tenantCfg.taxCalculationMethod ?? "Inclusive") === "Exclusive"
+                                      ? "exclusive"
+                                      : "inclusive";
+                                  setGlobalTaxRates(
+                                    preset.rows.map((r, i) => ({
+                                      id: `preset-${preset.totalPct}-${i}-${Date.now()}`,
+                                      name: r.name,
+                                      ratePercent: r.ratePercent,
+                                      mode: rowMode,
+                                    })),
+                                  );
+                                  setSettingsDirty(true);
+                                }}
+                                className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 text-[11.5px] font-semibold text-ink-2 transition hover:border-accent/40 hover:text-accent-strong"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Image 2-style dynamic global tax rate rows */}
+                        <div className="space-y-2.5">
+                          {globalTaxRates.map((row, idx) => (
+                            <div
+                              key={row.id}
+                              className="rounded-xl border border-line bg-surface p-3.5 shadow-2xs"
+                            >
+                              <div className="grid gap-3 sm:grid-cols-12 sm:items-end">
+                                <label className="block sm:col-span-5">
+                                  <span className="text-[11.5px] font-semibold text-ink-3">Tax name</span>
+                                  <input
+                                    value={row.name}
+                                    maxLength={40}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setGlobalTaxRates((prev) =>
+                                        prev.map((item, i) => (i === idx ? { ...item, name: val } : item)),
+                                      );
+                                      setSettingsDirty(true);
+                                    }}
+                                    placeholder="e.g. CGST, SGST, VAT"
+                                    className="mt-1 h-10 w-full rounded-lg border border-line bg-bg/40 px-3 text-[13.5px] font-medium text-ink outline-none transition focus:border-accent focus:bg-surface"
+                                  />
+                                </label>
+
+                                <label className="block sm:col-span-3">
+                                  <span className="text-[11.5px] font-semibold text-ink-3">Rate %</span>
+                                  <div className="relative mt-1">
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      max="100"
+                                      value={row.ratePercent}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        if (raw === "") {
+                                          setGlobalTaxRates((prev) =>
+                                            prev.map((item, i) => (i === idx ? { ...item, ratePercent: "" } : item)),
+                                          );
+                                          setSettingsDirty(true);
+                                          return;
+                                        }
+                                        const num = Number(raw);
+                                        if (!Number.isFinite(num)) return;
+                                        const clamped = num > 100 ? "100" : num < 0 ? "0" : raw;
+                                        setGlobalTaxRates((prev) =>
+                                          prev.map((item, i) => (i === idx ? { ...item, ratePercent: clamped } : item)),
+                                        );
+                                        setSettingsDirty(true);
+                                      }}
+                                      placeholder="2.5"
+                                      className="num h-10 w-full rounded-lg border border-line bg-bg/40 pl-3 pr-7 text-[13.5px] font-semibold text-ink outline-none transition focus:border-accent focus:bg-surface"
+                                    />
+                                    <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[12px] font-semibold text-muted">
+                                      %
+                                    </span>
+                                  </div>
+                                </label>
+
+                                <div className="sm:col-span-3">
+                                  <span className="block text-[11.5px] font-semibold text-ink-3">Calculation mode</span>
+                                  <div className="mt-1 grid grid-cols-2 rounded-lg border border-line bg-bg p-0.5">
+                                    {(
+                                      [
+                                        { id: "inclusive" as const, label: "Included" },
+                                        { id: "exclusive" as const, label: "Checkout" },
+                                      ] as const
+                                    ).map((mOpt) => {
+                                      const isSelected = row.mode === mOpt.id;
+                                      return (
+                                        <button
+                                          key={mOpt.id}
+                                          type="button"
+                                          onClick={() => {
+                                            setGlobalTaxRates((prev) =>
+                                              prev.map((item, i) => (i === idx ? { ...item, mode: mOpt.id } : item)),
+                                            );
+                                            setSettingsDirty(true);
+                                          }}
+                                          className={`h-8.5 cursor-pointer rounded-md text-[12px] font-semibold transition ${
+                                            isSelected
+                                              ? "bg-accent text-accent-ink shadow-2xs"
+                                              : "text-ink-2 hover:text-ink"
+                                          }`}
+                                        >
+                                          {mOpt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="flex justify-end sm:col-span-1">
+                                  <button
+                                    type="button"
+                                    title="Remove tax rate"
+                                    aria-label={`Remove ${row.name || "tax rate"}`}
+                                    onClick={() => {
+                                      setGlobalTaxRates((prev) => prev.filter((_, i) => i !== idx));
+                                      setSettingsDirty(true);
+                                    }}
+                                    className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-transparent text-ink-3 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 dark:hover:border-rose-900/60 dark:hover:bg-rose-950/40 dark:hover:text-rose-400"
+                                  >
+                                    <Trash2 size={15} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {globalTaxRates.length < 10 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const defaultRowMode: "inclusive" | "exclusive" =
+                                (tenantCfg.taxCalculationMethod ?? "Inclusive") === "Exclusive"
+                                  ? "exclusive"
+                                  : "inclusive";
+                              setGlobalTaxRates((prev) => [
+                                ...prev,
+                                {
+                                  id: `tax-row-${Date.now()}-${prev.length}`,
+                                  name: prev.length === 0 ? "CGST" : prev.length === 1 ? "SGST" : "",
+                                  ratePercent: "2.5",
+                                  mode: defaultRowMode,
+                                },
+                              ]);
+                              setSettingsDirty(true);
+                            }}
+                            className="flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-line bg-surface text-[12.5px] font-semibold text-ink-2 transition hover:border-accent/50 hover:text-accent-strong"
+                          >
+                            <Plus size={14} />
+                            Add another tax rate
+                          </button>
+                        ) : null}
+
+                        <div className="flex items-start gap-2.5 rounded-xl border border-line bg-surface-muted/45 px-3.5 py-2.5 text-[12px] text-ink-2">
+                          <Info size={14} className="mt-0.5 shrink-0 text-ink-3" />
+                          <p className="leading-relaxed">
+                            Applied automatically to every item in POS, Online Store &amp; Kiosk. Product-level tax
+                            fields are hidden. Inter-state orders automatically combine CGST + SGST into IGST.
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 rounded-xl border border-line bg-bg/35 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[13px] font-semibold text-ink">Default GST Slab</span>
+                          {(() => {
+                            const slabPct = Math.max(0, Number(tenantCfg.defaultGstPercent || 0) || 0);
+                            const half = Number((slabPct / 2).toFixed(2));
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                                <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  CGST {half}%
+                                </span>
+                                <span className="text-[11px] font-bold text-ink-3">+</span>
+                                <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/60 dark:text-blue-300">
+                                  SGST {half}%
+                                </span>
+                                <span className="text-[11px] text-muted">(IGST {slabPct}% inter-state)</span>
+                              </div>
+                            );
+                          })()}
+                        </div>
+
+                        <select
+                          aria-label="Default GST Slab"
+                          value={tenantCfg.defaultGstPercent ?? "5"}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, defaultGstPercent: e.target.value });
+                            setSettingsDirty(true);
+                          }}
+                          className="num h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none transition focus:border-accent"
+                        >
+                          <option value="0">0% — Exempt / Fresh Produce &amp; Unbranded Staples</option>
+                          <option value="5">5% — Packaged Grocery, Atta, Spices &amp; Essentials</option>
+                          <option value="12">12% — Butter, Ghee, Processed Foods &amp; Apparel</option>
+                          <option value="18">18% — FMCG, Personal Care, Soaps &amp; Electronics</option>
+                          <option value="28">28% — Luxury &amp; Aerated Beverages</option>
+                        </select>
+
+                        <p className="text-[12px] leading-relaxed text-muted">
+                          New products inherit this default automatically; override individual items only when their GST
+                          slab differs (e.g., 0% Milk, 5% Atta, 18% Soap).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* 5. Round Invoice Total to Nearest ₹1 */}
+              <div className="border-t border-line pt-5">
                 <SettingsToggleRow
-                  title="B2B e-Invoicing (IRN QR Code)"
-                  description="Generate and print GST Invoice Reference Number (IRN) QR codes on eligible B2B tax invoices."
-                  checked={Boolean(tenantCfg.enableEinvoice)}
-                  onChange={(checked) => {
-                    setTenantCfg({ ...tenantCfg, enableEinvoice: checked });
-                    setSettingsDirty(true);
-                  }}
-                />
-                <SettingsToggleRow
-                  title="GST Composition Scheme Dealer"
-                  description="Issue zero-GST Bills of Supply instead of Tax Invoices as a registered composition taxpayer."
-                  checked={Boolean(tenantCfg.isCompositionDealer)}
-                  onChange={(checked) => {
-                    setTenantCfg({ ...tenantCfg, isCompositionDealer: checked });
-                    setSettingsDirty(true);
-                  }}
-                />
-                <SettingsToggleRow
-                  title="Round Invoice Total to Nearest Rupee"
+                  title="Round Invoice Total to Nearest ₹1"
                   description="Automatically apply a round-off adjustment so final payable totals end in whole currency units."
                   checked={Boolean(tenantCfg.roundToRupee)}
                   onChange={(checked) => {
@@ -4312,28 +4817,160 @@ export function SettingsWorkspace({
                     setSettingsDirty(true);
                   }}
                 />
-                <SettingsToggleRow
-                  title="Reverse Charge Mechanism (RCM) Default"
-                  description="Mark applicable B2B tax invoices with the GST Reverse Charge declaration by default."
-                  checked={Boolean(tenantCfg.reverseChargeDefault)}
-                  onChange={(checked) => {
-                    setTenantCfg({ ...tenantCfg, reverseChargeDefault: checked });
-                    setSettingsDirty(true);
-                  }}
-                />
-                <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/40 px-4 py-3">
+              </div>
+
+              {/* 6. Collapsible Statutory & B2B Compliance Accordion (CLOSED by default) */}
+              <div className="rounded-xl border border-line bg-bg/35">
+                <button
+                  type="button"
+                  aria-expanded={statutoryOpen}
+                  onClick={() => setStatutoryOpen((open) => !open)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-4 py-3.5 text-left transition hover:bg-bg/70"
+                >
                   <div className="min-w-0">
-                    <p className="text-[12.5px] font-semibold text-ink">Statutory IDs on Receipts</p>
-                    <p className="text-[11.5px] text-ink-3">Toggle GSTIN, FSSAI &amp; DL blocks in Printer Setup.</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13.5px] font-semibold text-ink">
+                        Statutory &amp; B2B Compliance (Optional)
+                      </span>
+                      {(() => {
+                        const configuredCount = [
+                          Boolean(tenantCfg.pan?.trim()),
+                          Boolean(tenantCfg.fssai?.trim()),
+                          Boolean(tenantCfg.cin?.trim()),
+                          Boolean(tenantCfg.drugLicense?.trim()),
+                          Boolean(tenantCfg.isCompositionDealer),
+                          Boolean(tenantCfg.enableEinvoice),
+                          Boolean(tenantCfg.reverseChargeDefault),
+                        ].filter(Boolean).length;
+                        return configuredCount > 0 ? (
+                          <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-3 tabular-nums">
+                            {configuredCount} configured
+                          </span>
+                        ) : null;
+                      })()}
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-muted">
+                      PAN, FSSAI, CIN, Drug License, e-Way Bill threshold, Composition Scheme, B2B e-Invoicing &amp; RCM
+                    </p>
                   </div>
-                  <Link
-                    href="/printer-setup"
-                    className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-3 text-[12px] font-semibold text-accent-strong transition hover:opacity-90"
-                  >
-                    <Printer size={13} />
-                    Configure
-                  </Link>
-                </div>
+                  <ChevronDown
+                    size={16}
+                    className={`shrink-0 text-ink-3 transition-transform duration-200 ${
+                      statutoryOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {statutoryOpen ? (
+                  <div className="space-y-5 border-t border-line px-4 pb-4 pt-4">
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <label className="block text-[13px] font-semibold text-ink-2">
+                        PAN number
+                        <input
+                          value={tenantCfg.pan ?? ""}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, pan: e.target.value.toUpperCase() });
+                            setSettingsDirty(true);
+                          }}
+                          placeholder="AAAAA0000A"
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] uppercase text-ink outline-none focus:border-accent"
+                        />
+                      </label>
+                      <label className="block text-[13px] font-semibold text-ink-2">
+                        FSSAI food license no.
+                        <input
+                          value={tenantCfg.fssai ?? ""}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, fssai: e.target.value });
+                            setSettingsDirty(true);
+                          }}
+                          placeholder="14-digit FSSAI number"
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] text-ink outline-none focus:border-accent"
+                        />
+                      </label>
+                      <label className="block text-[13px] font-semibold text-ink-2">
+                        CIN / registration number
+                        <input
+                          value={tenantCfg.cin ?? ""}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, cin: e.target.value.toUpperCase() });
+                            setSettingsDirty(true);
+                          }}
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] uppercase text-ink outline-none focus:border-accent"
+                        />
+                      </label>
+                      <label className="block text-[13px] font-semibold text-ink-2">
+                        Drug license no. (Pharmacy)
+                        <input
+                          value={tenantCfg.drugLicense ?? ""}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, drugLicense: e.target.value });
+                            setSettingsDirty(true);
+                          }}
+                          placeholder="DL-20B / 21B"
+                          className="mt-1.5 h-10.5 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] text-ink outline-none focus:border-accent"
+                        />
+                      </label>
+                      <label className="block text-[13px] font-semibold text-ink-2">
+                        e-Way Bill mandatory threshold (₹)
+                        <input
+                          type="number"
+                          value={tenantCfg.ewayBillThresholdRupees ?? "50000"}
+                          onChange={(e) => {
+                            setTenantCfg({ ...tenantCfg, ewayBillThresholdRupees: e.target.value });
+                            setSettingsDirty(true);
+                          }}
+                          className="num mt-1.5 h-10.5 w-full rounded-xl border border-line bg-surface px-3.5 text-[13.5px] text-ink outline-none focus:border-accent"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-2.5 border-t border-line pt-4">
+                      <SettingsToggleRow
+                        title="GST Composition Scheme Dealer"
+                        description="Issue zero-GST Bills of Supply instead of Tax Invoices as a registered composition taxpayer."
+                        checked={Boolean(tenantCfg.isCompositionDealer)}
+                        onChange={(checked) => {
+                          setTenantCfg({ ...tenantCfg, isCompositionDealer: checked });
+                          setSettingsDirty(true);
+                        }}
+                      />
+                      <SettingsToggleRow
+                        title="B2B e-Invoicing (IRN QR Code)"
+                        description="Generate and print GST Invoice Reference Number (IRN) QR codes on eligible B2B tax invoices."
+                        checked={Boolean(tenantCfg.enableEinvoice)}
+                        onChange={(checked) => {
+                          setTenantCfg({ ...tenantCfg, enableEinvoice: checked });
+                          setSettingsDirty(true);
+                        }}
+                      />
+                      <SettingsToggleRow
+                        title="Reverse Charge Mechanism (RCM) Default"
+                        description="Mark applicable B2B tax invoices with the GST Reverse Charge declaration by default."
+                        checked={Boolean(tenantCfg.reverseChargeDefault)}
+                        onChange={(checked) => {
+                          setTenantCfg({ ...tenantCfg, reverseChargeDefault: checked });
+                          setSettingsDirty(true);
+                        }}
+                      />
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface px-4 py-3">
+                        <div className="min-w-0">
+                          <p className="text-[12.5px] font-semibold text-ink">Statutory IDs on Receipts</p>
+                          <p className="text-[11.5px] text-ink-3">
+                            Toggle GSTIN, FSSAI &amp; Drug License blocks in Printer Setup.
+                          </p>
+                        </div>
+                        <Link
+                          href="/printer-setup"
+                          className="inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-3 text-[12px] font-semibold text-accent-strong transition hover:opacity-90"
+                        >
+                          <Printer size={13} />
+                          Configure
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : null}

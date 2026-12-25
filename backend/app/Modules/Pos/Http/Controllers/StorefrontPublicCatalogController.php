@@ -11,6 +11,7 @@ use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
 use App\Modules\Orders\Support\OnlineReturnPolicyService;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
@@ -1013,6 +1014,10 @@ class StorefrontPublicCatalogController
         $showLiveMap = (bool) (TenantSettings::forTenant((string) $store->tenant_id)['show_tracking_live_map'] ?? true);
 
         $resolvedCanonicalSlug = $canonicalSlug ?: (string) $store->public_slug;
+        $taxCalculator = app(OrderTaxCalculator::class);
+        $taxCfg = $taxCalculator->storeTaxConfig($store);
+        $taxInclusive = $taxCalculator->isTaxInclusive($store);
+        $publicGlobalTaxRates = OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']);
 
         return ApiResponse::ok([
             'name' => is_string($displayName) && trim($displayName) !== '' ? $displayName : $store->name,
@@ -1059,8 +1064,11 @@ class StorefrontPublicCatalogController
             'gtm_id' => $analytics['gtm_id'],
             'online_store_module_enabled' => BusinessModules::isEnabledForTenant($store->tenant_id, 'online_store'),
             'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
-            'gst_pricing_mode' => $store->gst_pricing_mode === 'exclusive' ? 'exclusive' : 'inclusive',
-            'tax_inclusive' => $store->gst_pricing_mode !== 'exclusive',
+            'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
+            'tax_inclusive' => $taxInclusive,
+            'tax_enabled' => $taxCfg['tax_enabled'],
+            'tax_scope' => $taxCfg['tax_scope'],
+            'global_tax_rates' => $publicGlobalTaxRates,
             'show_tracking_live_map' => $showLiveMap,
             'has_active_coupons' => $hasActiveCoupons,
             'has_delivery_slots' => $hasDeliverySlots,

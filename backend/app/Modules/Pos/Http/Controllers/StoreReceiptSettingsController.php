@@ -126,6 +126,8 @@ class StoreReceiptSettingsController
             }
         }
 
+        $taxConfig = $this->buildTaxConfigPayload($model);
+
         return ApiResponse::ok([
             'receipt_footer' => (string) ($model->settings['receipt_footer'] ?? ''),
             'pos_settings' => $this->sanitizePosSettings(is_array($model->settings['pos'] ?? null) ? $model->settings['pos'] : null),
@@ -139,6 +141,15 @@ class StoreReceiptSettingsController
                 is_array($model->settings['fashion_store'] ?? null) ? $model->settings['fashion_store'] : [],
             ),
             'tenant_settings' => $this->hydrateTenantSettings($model),
+            'tax_enabled' => $taxConfig['tax_enabled'],
+            'tax_scope' => $taxConfig['tax_scope'],
+            'global_tax_rates' => $taxConfig['global_tax_rates'],
+            'tax_config' => $taxConfig,
+            'gstin' => $taxConfig['gstin'],
+            'state_code' => $taxConfig['state_code'],
+            'gst_pricing_mode' => $taxConfig['gst_pricing_mode'],
+            'default_gst_bps' => $taxConfig['default_gst_bps'],
+            'round_to_rupee' => $taxConfig['round_to_rupee'],
             'localization' => [
                 'currency_code' => $resolvedLoc['currency_code'],
                 'currency' => $resolvedLoc['currency'],
@@ -227,6 +238,26 @@ class StoreReceiptSettingsController
             'popular_items_settings' => ['nullable', 'array'],
             'fashion_store_settings' => ['nullable', 'array'],
             'tenant_settings' => ['nullable', 'array'],
+            'tax_enabled' => ['nullable', 'boolean'],
+            'tax_scope' => ['nullable', 'string', 'in:global,per_product'],
+            'global_tax_rates' => ['nullable', 'array', 'max:10'],
+            'global_tax_rates.*.name' => ['required', 'string', 'max:40'],
+            'global_tax_rates.*.rate_bps' => ['nullable', 'integer', 'min:0', 'max:10000'],
+            'global_tax_rates.*.rate_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'global_tax_rates.*.mode' => ['nullable', 'string', 'in:inclusive,exclusive,inherit'],
+            'tax_config' => ['nullable', 'array'],
+            'tax_config.tax_enabled' => ['nullable', 'boolean'],
+            'tax_config.tax_scope' => ['nullable', 'string', 'in:global,per_product'],
+            'tax_config.global_tax_rates' => ['nullable', 'array', 'max:10'],
+            'tax_config.global_tax_rates.*.name' => ['required', 'string', 'max:40'],
+            'tax_config.global_tax_rates.*.rate_bps' => ['nullable', 'integer', 'min:0', 'max:10000'],
+            'tax_config.global_tax_rates.*.rate_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'tax_config.global_tax_rates.*.mode' => ['nullable', 'string', 'in:inclusive,exclusive,inherit'],
+            'gst_pricing_mode' => ['nullable', 'string', 'in:inclusive,exclusive'],
+            'default_gst_bps' => ['nullable', 'integer', 'min:0', 'max:4000'],
+            'round_to_rupee' => ['nullable', 'boolean'],
+            'gstin' => ['nullable', 'string', 'max:20'],
+            'state_code' => ['nullable', 'string', 'max:40'],
             'localization' => ['nullable', 'array'],
             'localization.currency_code' => ['nullable', 'string', 'max:24'],
             'localization.default_language' => ['nullable', 'string', 'max:16'],
@@ -260,6 +291,15 @@ class StoreReceiptSettingsController
                     'store_display' => [false, ['settings.manage']],
                     'pos_settings' => [false, ['settings.manage']],
                     'tenant_settings' => [false, ['settings.manage']],
+                    'tax_enabled' => [false, ['settings.manage']],
+                    'tax_scope' => [false, ['settings.manage']],
+                    'global_tax_rates' => [false, ['settings.manage']],
+                    'tax_config' => [false, ['settings.manage']],
+                    'gst_pricing_mode' => [false, ['settings.manage']],
+                    'default_gst_bps' => [false, ['settings.manage']],
+                    'round_to_rupee' => [false, ['settings.manage']],
+                    'gstin' => [false, ['settings.manage']],
+                    'state_code' => [false, ['settings.manage']],
                     'localization' => [false, ['settings.manage']],
                     'order_prefix' => [false, ['settings.manage']],
                     'gateway_configs' => [false, ['settings.manage']],
@@ -822,6 +862,123 @@ class StoreReceiptSettingsController
         if (isset($data['gateway_configs']) && is_array($data['gateway_configs'])) {
             $settings['gateway_configs'] = array_merge(is_array($settings['gateway_configs'] ?? null) ? $settings['gateway_configs'] : [], $data['gateway_configs']);
         }
+
+        // v17 Track 1: Additive store tax configuration persisted cleanly inside `stores.settings['tax']`
+        // without clobbering any other `stores.settings` keys or breaking legacy columns.
+        $incomingTaxConfig = is_array($data['tax_config'] ?? null) ? $data['tax_config'] : [];
+        $incomingTenantTax = is_array($data['tenant_settings'] ?? null) ? $data['tenant_settings'] : [];
+        $hasTaxMutation = array_key_exists('tax_enabled', $data)
+            || array_key_exists('tax_scope', $data)
+            || array_key_exists('global_tax_rates', $data)
+            || array_key_exists('tax_enabled', $incomingTaxConfig)
+            || array_key_exists('tax_scope', $incomingTaxConfig)
+            || array_key_exists('global_tax_rates', $incomingTaxConfig)
+            || array_key_exists('taxEnabled', $incomingTenantTax)
+            || array_key_exists('taxScope', $incomingTenantTax)
+            || array_key_exists('globalTaxRates', $incomingTenantTax);
+
+        $explicitPricingModeProvided = array_key_exists('gst_pricing_mode', $data)
+            || array_key_exists('taxCalculationMethod', $incomingTenantTax);
+
+        if (array_key_exists('gstin', $data)) {
+            $cleanGstin = strtoupper(trim((string) ($data['gstin'] ?? '')));
+            $model->gstin = $cleanGstin !== '' ? $cleanGstin : null;
+            $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            $settings['tenant']['gstin'] = $model->gstin ?? '';
+            if (! array_key_exists('state_code', $data) && ! array_key_exists('stateCode', $incomingTenantTax) && $model->gstin !== null && empty($model->state_code) && Schema::hasColumn('stores', 'state_code')) {
+                $detectedState = app(OrderTaxCalculator::class)->normalizeStateCode('', $model->gstin);
+                if ($detectedState !== '') {
+                    $model->state_code = $detectedState;
+                    $settings['tenant']['stateCode'] = $detectedState;
+                }
+            }
+        }
+        if (array_key_exists('state_code', $data) && Schema::hasColumn('stores', 'state_code')) {
+            $sc = app(OrderTaxCalculator::class)->normalizeStateCode(
+                (string) ($data['state_code'] ?? ''),
+                (string) ($model->gstin ?? ''),
+            );
+            $model->state_code = $sc !== '' ? $sc : null;
+            $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            $settings['tenant']['stateCode'] = $model->state_code ?? '';
+        }
+        if (array_key_exists('gst_pricing_mode', $data)) {
+            $model->gst_pricing_mode = strtolower((string) $data['gst_pricing_mode']) === 'exclusive' ? 'exclusive' : 'inclusive';
+            $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            $settings['tenant']['taxCalculationMethod'] = $model->gst_pricing_mode;
+        }
+        if (array_key_exists('default_gst_bps', $data) && Schema::hasColumn('stores', 'default_gst_bps')) {
+            $model->default_gst_bps = max(0, min(4000, (int) $data['default_gst_bps']));
+            $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            $settings['tenant']['defaultGstPercent'] = round($model->default_gst_bps / 100, 2);
+        }
+        if (array_key_exists('round_to_rupee', $data)) {
+            $model->round_to_rupee = (bool) $data['round_to_rupee'];
+            $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+            $settings['tenant']['roundToRupee'] = $model->round_to_rupee;
+        }
+
+        if ($hasTaxMutation) {
+            $existingTax = is_array($settings['tax'] ?? null) ? $settings['tax'] : [];
+            $taxEnabled = array_key_exists('tax_enabled', $data) && $data['tax_enabled'] !== null
+                ? (bool) $data['tax_enabled']
+                : (array_key_exists('tax_enabled', $incomingTaxConfig) && $incomingTaxConfig['tax_enabled'] !== null
+                    ? (bool) $incomingTaxConfig['tax_enabled']
+                    : (array_key_exists('taxEnabled', $incomingTenantTax) && $incomingTenantTax['taxEnabled'] !== null
+                        ? (bool) $incomingTenantTax['taxEnabled']
+                        : (array_key_exists('tax_enabled', $existingTax) ? (bool) $existingTax['tax_enabled'] : true)));
+
+            $rawScope = array_key_exists('tax_scope', $data) && $data['tax_scope'] !== null
+                ? (string) $data['tax_scope']
+                : (array_key_exists('tax_scope', $incomingTaxConfig) && $incomingTaxConfig['tax_scope'] !== null
+                    ? (string) $incomingTaxConfig['tax_scope']
+                    : (array_key_exists('taxScope', $incomingTenantTax) && $incomingTenantTax['taxScope'] !== null
+                        ? (string) $incomingTenantTax['taxScope']
+                        : (string) ($existingTax['tax_scope'] ?? 'per_product')));
+            $taxScope = strtolower(trim($rawScope)) === 'global' ? 'global' : 'per_product';
+
+            $hasGlobalRatesInput = array_key_exists('global_tax_rates', $data)
+                || array_key_exists('global_tax_rates', $incomingTaxConfig)
+                || array_key_exists('globalTaxRates', $incomingTenantTax);
+            $rawGlobalRates = array_key_exists('global_tax_rates', $data)
+                ? $data['global_tax_rates']
+                : (array_key_exists('global_tax_rates', $incomingTaxConfig)
+                    ? $incomingTaxConfig['global_tax_rates']
+                    : (array_key_exists('globalTaxRates', $incomingTenantTax)
+                        ? $incomingTenantTax['globalTaxRates']
+                        : ($existingTax['global_tax_rates'] ?? [])));
+
+            $normalizedGlobalRates = $hasGlobalRatesInput
+                ? OrderTaxCalculator::normalizeGlobalTaxRates($rawGlobalRates)
+                : OrderTaxCalculator::normalizeGlobalTaxRates($existingTax['global_tax_rates'] ?? []);
+
+            $settings['tax'] = [
+                'tax_enabled' => $taxEnabled,
+                'tax_scope' => $taxScope,
+                'global_tax_rates' => $normalizedGlobalRates,
+            ];
+
+            // Keep `stores.gst_pricing_mode` cleanly aligned when global tax rows unanimously specify
+            // inclusive or exclusive mode and no explicit `gst_pricing_mode` / `taxCalculationMethod` was passed.
+            if (! $explicitPricingModeProvided && $taxScope === 'global' && $normalizedGlobalRates !== []) {
+                $explicitRowModes = [];
+                foreach ($normalizedGlobalRates as $row) {
+                    if ($row['mode'] === 'inclusive' || $row['mode'] === 'exclusive') {
+                        $explicitRowModes[$row['mode']] = true;
+                    }
+                }
+                if (count($explicitRowModes) === 1) {
+                    $unanimousMode = isset($explicitRowModes['exclusive']) ? 'exclusive' : 'inclusive';
+                    $model->gst_pricing_mode = $unanimousMode;
+                    $settings['tenant'] = is_array($settings['tenant'] ?? null) ? $settings['tenant'] : [];
+                    $settings['tenant']['taxCalculationMethod'] = $unanimousMode;
+                }
+            }
+        }
+        if (is_array($settings['tenant'] ?? null)) {
+            unset($settings['tenant']['taxEnabled'], $settings['tenant']['taxScope'], $settings['tenant']['globalTaxRates']);
+        }
+
         $model->settings = $settings;
         DB::transaction(function () use ($model, $slugSyncPlan): void {
             $model->save();
@@ -849,8 +1006,11 @@ class StoreReceiptSettingsController
             foreach ($slugSyncPlan['flush_slugs'] as $cacheSlug) {
                 Store::forgetPublicCache($model, (string) $cacheSlug);
             }
+        } else {
+            Store::forgetPublicCache($model);
         }
         $resolvedLoc = LocalizationHelper::resolveStoreLocalization($model);
+        $taxConfig = $this->buildTaxConfigPayload($model);
 
         return ApiResponse::ok([
             'receipt_footer' => (string) ($settings['receipt_footer'] ?? ''),
@@ -868,6 +1028,15 @@ class StoreReceiptSettingsController
                 is_array($settings['fashion_store'] ?? null) ? $settings['fashion_store'] : [],
             ),
             'tenant_settings' => $this->hydrateTenantSettings($model),
+            'tax_enabled' => $taxConfig['tax_enabled'],
+            'tax_scope' => $taxConfig['tax_scope'],
+            'global_tax_rates' => $taxConfig['global_tax_rates'],
+            'tax_config' => $taxConfig,
+            'gstin' => $taxConfig['gstin'],
+            'state_code' => $taxConfig['state_code'],
+            'gst_pricing_mode' => $taxConfig['gst_pricing_mode'],
+            'default_gst_bps' => $taxConfig['default_gst_bps'],
+            'round_to_rupee' => $taxConfig['round_to_rupee'],
             'localization' => [
                 'currency_code' => $resolvedLoc['currency_code'],
                 'currency' => $resolvedLoc['currency'],
@@ -1055,7 +1224,70 @@ class StoreReceiptSettingsController
             $hydrated['timezone'] = OrderNumberGenerator::sanitizeTimezone((string) $model->timezone) ?? 'Asia/Kolkata';
         }
 
+        $taxCfg = app(OrderTaxCalculator::class)->storeTaxConfig($model);
+        $hydrated['taxEnabled'] = $taxCfg['tax_enabled'];
+        $hydrated['taxScope'] = $taxCfg['tax_scope'];
+        $hydrated['globalTaxRates'] = OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']);
+
         return $hydrated !== [] ? $hydrated : null;
+    }
+
+    /**
+     * Build the canonical store tax configuration payload returned by `receiptSettings` & `updateReceiptSettings`.
+     *
+     * @return array{
+     *     tax_enabled: bool,
+     *     tax_scope: 'global'|'per_product',
+     *     global_tax_rates: list<array{name: string, rate_bps: int, rate_percent: float, mode: 'inclusive'|'exclusive'|'inherit'}>,
+     *     gstin: ?string,
+     *     state_code: ?string,
+     *     gst_pricing_mode: 'inclusive'|'exclusive',
+     *     default_gst_bps: int,
+     *     round_to_rupee: bool,
+     *     is_composition_dealer: bool,
+     *     reverse_charge_default: bool,
+     *     enable_einvoice: bool,
+     *     eway_bill_threshold_paise: int,
+     *     pan_number: ?string,
+     *     cin_number: ?string,
+     *     fssai_number: ?string,
+     *     drug_license_number: ?string
+     * }
+     */
+    private function buildTaxConfigPayload(Store $model): array
+    {
+        $calculator = app(OrderTaxCalculator::class);
+        $taxCfg = $calculator->storeTaxConfig($model);
+        $rawTenant = is_array($model->settings['tenant'] ?? null) ? $model->settings['tenant'] : [];
+        $gstin = $model->gstin !== null && trim((string) $model->gstin) !== ''
+            ? strtoupper(trim((string) $model->gstin))
+            : (! empty($rawTenant['gstin']) ? strtoupper(trim((string) $rawTenant['gstin'])) : null);
+        $stateCode = $calculator->normalizeStateCode(
+            (string) ($model->state_code ?: ($rawTenant['stateCode'] ?? '')),
+            (string) ($gstin ?? ''),
+        );
+        $taxInclusive = $calculator->isTaxInclusive($model);
+
+        return [
+            'tax_enabled' => $taxCfg['tax_enabled'],
+            'tax_scope' => $taxCfg['tax_scope'],
+            'global_tax_rates' => OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']),
+            'gstin' => $gstin,
+            'state_code' => $stateCode !== '' ? $stateCode : null,
+            'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
+            'default_gst_bps' => max(0, (int) ($model->default_gst_bps ?? 0)),
+            'round_to_rupee' => (bool) ($model->round_to_rupee ?? true),
+            'is_composition_dealer' => (bool) ($model->is_composition_dealer ?? ($rawTenant['isCompositionDealer'] ?? false)),
+            'reverse_charge_default' => (bool) ($model->reverse_charge_default ?? ($rawTenant['reverseChargeDefault'] ?? false)),
+            'enable_einvoice' => (bool) ($model->enable_einvoice ?? ($rawTenant['enableEinvoice'] ?? false)),
+            'eway_bill_threshold_paise' => $model->eway_bill_threshold_paise !== null
+                ? (int) $model->eway_bill_threshold_paise
+                : (int) round(((float) ($rawTenant['ewayBillThresholdRupees'] ?? 50000)) * 100),
+            'pan_number' => $model->pan_number ?: (! empty($rawTenant['pan']) ? strtoupper(trim((string) $rawTenant['pan'])) : null),
+            'cin_number' => $model->cin_number ?: (! empty($rawTenant['cin']) ? strtoupper(trim((string) $rawTenant['cin'])) : null),
+            'fssai_number' => $model->fssai_number ?: (! empty($rawTenant['fssai']) ? trim((string) $rawTenant['fssai']) : null),
+            'drug_license_number' => $model->drug_license_number ?: (! empty($rawTenant['drugLicense']) ? trim((string) $rawTenant['drugLicense']) : null),
+        ];
     }
 
     /**

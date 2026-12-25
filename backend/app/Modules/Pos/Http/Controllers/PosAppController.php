@@ -11,6 +11,7 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Notifications\SmsGateway;
+use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Modules\Pos\Models\TerminalDevice;
@@ -1397,6 +1398,11 @@ class PosAppController
         $channelsCfg['pos'] = $posChannel;
         $printerCfg['channels'] = $channelsCfg;
 
+        $taxCalculator = app(OrderTaxCalculator::class);
+        $taxCfg = $taxCalculator->storeTaxConfig($store);
+        $taxInclusive = $taxCalculator->isTaxInclusive($store);
+        $posGlobalTaxRates = OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']);
+
         return ApiResponse::ok([
             'store' => [
                 'id' => (string) $store->id,
@@ -1409,7 +1415,11 @@ class PosAppController
                 'phone' => $store->phone,
                 'public_slug' => $store->public_slug,
                 'location_role' => ($store->location_role ?? 'store') === 'dark_store' ? 'warehouse' : ($store->location_role ?: 'store'),
-                'gst_pricing_mode' => (string) ($store->gst_pricing_mode ?? 'inclusive'),
+                'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
+                'tax_enabled' => $taxCfg['tax_enabled'],
+                'tax_scope' => $taxCfg['tax_scope'],
+                'global_tax_rates' => $posGlobalTaxRates,
+                'default_gst_bps' => max(0, (int) ($store->default_gst_bps ?? 0)),
                 'round_to_rupee' => (bool) ($store->round_to_rupee ?? true),
                 'receipt' => is_array($storeSettings['receipt'] ?? null) ? $storeSettings['receipt'] : [],
                 'printer' => $printerCfg,

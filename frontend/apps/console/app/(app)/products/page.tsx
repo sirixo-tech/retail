@@ -225,6 +225,15 @@ export function ProductWorkspace({
   const [prodGst, setProdGst] = useState("0");
   const [prodCess, setProdCess] = useState("");
   const [storeDefaultGstPct, setStoreDefaultGstPct] = useState("0");
+  const [storeTaxPolicy, setStoreTaxPolicy] = useState<{
+    taxEnabled: boolean;
+    taxScope: "global" | "per_product";
+    globalTaxRates: Array<{ name: string; rate_bps: number; rate_percent?: number; mode?: string }>;
+  }>({
+    taxEnabled: true,
+    taxScope: "per_product",
+    globalTaxRates: [],
+  });
   const prodGstTouchedRef = useRef(false);
   const [prodDiscountType, setProdDiscountType] = useState("Fixed");
   const [prodDiscount, setProdDiscount] = useState("0");
@@ -728,6 +737,15 @@ export function ProductWorkspace({
     if (receiptRes && receiptRes.ok) {
       const rBody = (await receiptRes.json().catch(() => null)) as {
         data?: {
+          tax_enabled?: boolean;
+          tax_scope?: string;
+          global_tax_rates?: Array<{ name?: string; rate_bps?: number; rate_percent?: number; mode?: string }>;
+          tax_config?: {
+            tax_enabled?: boolean;
+            tax_scope?: string;
+            global_tax_rates?: Array<{ name?: string; rate_bps?: number; rate_percent?: number; mode?: string }>;
+            default_gst_bps?: number | null;
+          } | null;
           online_store_settings?: { returns?: { enabled?: boolean; returnWindowDays?: number } };
           store_tax?: { default_gst_bps?: number | null };
           store?: { default_gst_bps?: number | null };
@@ -735,6 +753,40 @@ export function ProductWorkspace({
           tenant_settings?: { defaultGstPercent?: string | number | null };
         };
       } | null;
+      const resolvedTaxEnabled =
+        typeof rBody?.data?.tax_enabled === "boolean"
+          ? rBody.data.tax_enabled
+          : typeof rBody?.data?.tax_config?.tax_enabled === "boolean"
+            ? rBody.data.tax_config.tax_enabled
+            : true;
+      const rawTaxScope = String(
+        rBody?.data?.tax_scope ?? rBody?.data?.tax_config?.tax_scope ?? "per_product",
+      ).toLowerCase();
+      const rawGlobalTaxRates = Array.isArray(rBody?.data?.global_tax_rates)
+        ? rBody.data.global_tax_rates
+        : Array.isArray(rBody?.data?.tax_config?.global_tax_rates)
+          ? rBody.data.tax_config.global_tax_rates
+          : [];
+      setStoreTaxPolicy({
+        taxEnabled: resolvedTaxEnabled,
+        taxScope: rawTaxScope === "global" ? "global" : "per_product",
+        globalTaxRates: rawGlobalTaxRates
+          .filter((row) => typeof row?.name === "string" && row.name.trim() !== "")
+          .map((row) => ({
+            name: String(row.name ?? "").trim(),
+            rate_bps:
+              typeof row.rate_bps === "number" && Number.isFinite(row.rate_bps)
+                ? Math.max(0, Math.round(row.rate_bps))
+                : Math.max(0, Math.round((Number(row.rate_percent ?? 0) || 0) * 100)),
+            rate_percent:
+              typeof row.rate_percent === "number" && Number.isFinite(row.rate_percent)
+                ? row.rate_percent
+                : typeof row.rate_bps === "number" && Number.isFinite(row.rate_bps)
+                  ? Number((row.rate_bps / 100).toFixed(2))
+                  : 0,
+            mode: typeof row.mode === "string" ? row.mode : "inherit",
+          })),
+      });
       const r = rBody?.data?.online_store_settings?.returns;
       const rawWindow = Number(r?.returnWindowDays ?? 7);
       setReturnsPolicy({
@@ -3756,7 +3808,38 @@ export function ProductWorkspace({
                       </label>
                     </div>
 
-                    {/* Unified GST Slab Picker (Q2 = Option A) with Live CGST + SGST Split Pills & Main HSN */}
+                    {/* Unified GST Slab Picker (Q2 = Option A) — hidden automatically when Global Tax or Tax-Free is active */}
+                    {!storeTaxPolicy.taxEnabled || storeTaxPolicy.taxScope === "global" ? (
+                      <div className="rounded-xl border border-line bg-surface-muted/45 px-3.5 py-2.5 text-[12px] leading-relaxed text-ink-2">
+                        {!storeTaxPolicy.taxEnabled ? (
+                          <>
+                            <span className="font-semibold text-ink">Tax is turned off for this store</span> (0% applied
+                            across POS, Online Store &amp; Kiosk) &mdash; managed in{" "}
+                            <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
+                              Store Settings &rarr; Taxes &amp; GST
+                            </Link>
+                            .
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-semibold text-ink">Global tax is active</span>
+                            {storeTaxPolicy.globalTaxRates.length > 0
+                              ? ` (${storeTaxPolicy.globalTaxRates
+                                  .map(
+                                    (r) =>
+                                      `${r.name} ${Number(((r.rate_bps ?? 0) / 100).toFixed(2))}%`,
+                                  )
+                                  .join(" + ")})`
+                              : ""}{" "}
+                            &mdash; managed in{" "}
+                            <Link href="/settings/taxes" className="font-semibold text-accent hover:underline">
+                              Store Settings &rarr; Taxes &amp; GST
+                            </Link>
+                            .
+                          </>
+                        )}
+                      </div>
+                    ) : (
                     <div className="rounded-xl border border-line bg-bg/45 p-3.5 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[12px] font-semibold text-ink">
@@ -3884,6 +3967,7 @@ export function ProductWorkspace({
                         .
                       </div>
                     </div>
+                    )}
 
                     {/* Collapsible Accordion: Advanced Pricing & Scheduling */}
                     <div className="rounded-xl border border-line bg-bg/55">

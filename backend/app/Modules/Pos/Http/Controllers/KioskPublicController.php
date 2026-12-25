@@ -662,7 +662,10 @@ class KioskPublicController
             })->values();
 
             $onlineSettings = is_array($store->settings['online_store'] ?? null) ? $store->settings['online_store'] : [];
-            $taxInclusive = app(OrderTaxCalculator::class)->isTaxInclusive($store);
+            $taxCalculator = app(OrderTaxCalculator::class);
+            $taxCfg = $taxCalculator->storeTaxConfig($store);
+            $taxInclusive = $taxCalculator->isTaxInclusive($store);
+            $kioskGlobalTaxRates = OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']);
 
             $gateways = DB::table('payment_gateways')
                 ->where('store_id', $store->id)
@@ -701,6 +704,9 @@ class KioskPublicController
                     'timezone' => $store->timezone ?: 'Asia/Kolkata',
                     'tax_inclusive' => $taxInclusive,
                     'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
+                    'tax_enabled' => $taxCfg['tax_enabled'],
+                    'tax_scope' => $taxCfg['tax_scope'],
+                    'global_tax_rates' => $kioskGlobalTaxRates,
                 ],
                 'terminal' => $activeTerminal ? [
                     'id' => $activeTerminal->id,
@@ -1503,6 +1509,9 @@ class KioskPublicController
                 'sgst_paise' => (int) $taxCalc['sgst_paise'],
                 'igst_paise' => (int) $taxCalc['igst_paise'],
                 'cess_paise' => (int) $taxCalc['cess_paise'],
+                'tax_enabled' => (bool) ($taxCalc['tax_enabled'] ?? true),
+                'tax_scope' => (string) ($taxCalc['tax_scope'] ?? 'per_product'),
+                'tax_breakdown' => $taxCalc['tax_breakdown'] ?? [],
                 'tax_inclusive' => (bool) $taxCalc['is_tax_inclusive'],
                 'carry_bag_paise' => $carryBagPaise,
                 'carry_bag_fee_paise' => $carryBagPaise,

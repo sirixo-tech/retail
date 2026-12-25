@@ -191,7 +191,16 @@ function isPosRuleActive(rule: PosRecommendationRule): boolean {
   return true;
 }
 
+type OfflineGlobalTaxRate = {
+  name: string;
+  rate_bps: number;
+  mode: "inclusive" | "exclusive" | "inherit";
+};
+
 type OfflineTaxConfig = {
+  taxEnabled: boolean;
+  taxScope: "global" | "per_product";
+  globalTaxRates: OfflineGlobalTaxRate[];
   gstPricingMode: "inclusive" | "exclusive";
   roundToRupee: boolean;
   isCompositionDealer: boolean;
@@ -209,12 +218,38 @@ const POS_TAX_CONFIG_KEY = "selfx.pos.tax_config.v1";
 const POS_ITEM_TAX_META_KEY = "selfx.pos.item_tax_meta.v1";
 
 const DEFAULT_OFFLINE_TAX_CONFIG: OfflineTaxConfig = {
+  taxEnabled: true,
+  taxScope: "per_product",
+  globalTaxRates: [],
   gstPricingMode: "inclusive",
   roundToRupee: false,
   isCompositionDealer: false,
   defaultGstBps: 0,
   storeStateCode: "",
 };
+
+function normalizeOfflineGlobalTaxRates(raw: unknown): OfflineGlobalTaxRate[] {
+  if (!Array.isArray(raw)) return [];
+  const out: OfflineGlobalTaxRate[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const name = String(rec.name ?? "").trim().slice(0, 40);
+    if (!name) continue;
+    const rateBps =
+      rec.rate_bps != null && Number.isFinite(Number(rec.rate_bps))
+        ? Math.min(10000, Math.max(0, Math.round(Number(rec.rate_bps))))
+        : rec.rate_percent != null && Number.isFinite(Number(rec.rate_percent))
+          ? Math.min(10000, Math.max(0, Math.round(Number(rec.rate_percent) * 100)))
+          : 0;
+    const rawMode = String(rec.mode ?? "inherit").toLowerCase();
+    const mode: "inclusive" | "exclusive" | "inherit" =
+      rawMode === "inclusive" || rawMode === "exclusive" ? rawMode : "inherit";
+    out.push({ name, rate_bps: rateBps, mode });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
 
 /**
  * Remove only individually server-acknowledged outbox entries from IndexedDB (`HIGH-06`),
@@ -260,6 +295,9 @@ function PosScreen() {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<OfflineTaxConfig>;
         return {
+          taxEnabled: parsed.taxEnabled !== false,
+          taxScope: parsed.taxScope === "global" ? "global" : "per_product",
+          globalTaxRates: normalizeOfflineGlobalTaxRates(parsed.globalTaxRates),
           gstPricingMode: parsed.gstPricingMode === "exclusive" ? "exclusive" : "inclusive",
           roundToRupee: Boolean(parsed.roundToRupee),
           isCompositionDealer: Boolean(parsed.isCompositionDealer),
@@ -783,6 +821,20 @@ function PosScreen() {
                 };
               };
             } | null;
+            tax_enabled?: boolean;
+            tax_scope?: string;
+            global_tax_rates?: Array<{ name?: string; rate_bps?: number; rate_percent?: number; mode?: string }>;
+            tax_config?: {
+              tax_enabled?: boolean;
+              tax_scope?: string;
+              global_tax_rates?: Array<{ name?: string; rate_bps?: number; rate_percent?: number; mode?: string }>;
+              gst_pricing_mode?: string;
+              round_to_rupee?: boolean;
+              is_composition_dealer?: boolean;
+              default_gst_bps?: number;
+              state_code?: string | null;
+              gstin?: string | null;
+            } | null;
             tenant_settings?: {
               requirePinForVoid?: boolean;
               requirePinForDiscount?: boolean;
@@ -796,6 +848,9 @@ function PosScreen() {
               defaultGstBps?: string | number;
               stateCode?: string;
               gstin?: string;
+              taxEnabled?: boolean;
+              taxScope?: string;
+              globalTaxRates?: Array<{ name?: string; rate_bps?: number; rate_percent?: number; mode?: string }>;
             } | null;
             popular_items_settings?: { show_in_pos?: boolean } | null;
             upi_vpa?: string;
@@ -804,23 +859,52 @@ function PosScreen() {
           };
         }).data;
         if (rData?.receipt_footer != null) setReceiptFooter(rData.receipt_footer);
-        if (rData?.tenant_settings) {
-          const ts = rData.tenant_settings;
-          const rawMethod = String(ts.taxCalculationMethod ?? ts.gstPricingMode ?? "").toLowerCase();
+        if (
+          rData?.tenant_settings ||
+          rData?.tax_config ||
+          rData?.tax_enabled !== undefined ||
+          rData?.tax_scope !== undefined
+        ) {
+          const ts = rData.tenant_settings ?? {};
+          const tc = rData.tax_config;
+          const rawMethod = String(
+            tc?.gst_pricing_mode ?? ts.taxCalculationMethod ?? ts.gstPricingMode ?? "",
+          ).toLowerCase();
           const gstPricingMode: "inclusive" | "exclusive" =
             rawMethod === "exclusive" ? "exclusive" : "inclusive";
           const defaultGstBps =
-            ts.defaultGstBps != null && Number.isFinite(Number(ts.defaultGstBps))
-              ? Math.max(0, Math.round(Number(ts.defaultGstBps)))
-              : Math.max(0, Math.round((Number(ts.defaultGstPercent ?? 0) || 0) * 100));
-          const gstinTrim = String(ts.gstin ?? "").trim().toUpperCase();
+            tc?.default_gst_bps != null && Number.isFinite(Number(tc.default_gst_bps))
+              ? Math.max(0, Math.round(Number(tc.default_gst_bps)))
+              : ts.defaultGstBps != null && Number.isFinite(Number(ts.defaultGstBps))
+                ? Math.max(0, Math.round(Number(ts.defaultGstBps)))
+                : Math.max(0, Math.round((Number(ts.defaultGstPercent ?? 0) || 0) * 100));
+          const gstinTrim = String(tc?.gstin ?? ts.gstin ?? "").trim().toUpperCase();
           const stateFromGstin = /^\d{2}/.test(gstinTrim) ? gstinTrim.slice(0, 2) : "";
+          const taxEnabled =
+            typeof rData.tax_enabled === "boolean"
+              ? rData.tax_enabled
+              : typeof tc?.tax_enabled === "boolean"
+                ? tc.tax_enabled
+                : typeof ts.taxEnabled === "boolean"
+                  ? ts.taxEnabled
+                  : true;
+          const rawTaxScope = String(
+            rData.tax_scope ?? tc?.tax_scope ?? ts.taxScope ?? "per_product",
+          ).toLowerCase();
+          const taxScope: "global" | "per_product" =
+            rawTaxScope === "global" ? "global" : "per_product";
+          const globalTaxRates = normalizeOfflineGlobalTaxRates(
+            rData.global_tax_rates ?? tc?.global_tax_rates ?? ts.globalTaxRates ?? [],
+          );
           const nextTaxCfg: OfflineTaxConfig = {
+            taxEnabled,
+            taxScope,
+            globalTaxRates,
             gstPricingMode,
-            roundToRupee: Boolean(ts.roundToRupee),
-            isCompositionDealer: Boolean(ts.isCompositionDealer),
+            roundToRupee: Boolean(tc?.round_to_rupee ?? ts.roundToRupee),
+            isCompositionDealer: Boolean(tc?.is_composition_dealer ?? ts.isCompositionDealer),
             defaultGstBps,
-            storeStateCode: String(ts.stateCode ?? "").trim() || stateFromGstin,
+            storeStateCode: String(tc?.state_code ?? ts.stateCode ?? "").trim() || stateFromGstin,
           };
           setOfflineTaxConfig(nextTaxCfg);
           try {
@@ -3645,13 +3729,132 @@ function PosScreen() {
     let lineRoundOffPaise = 0;
     let goodsTotalPaise = 0;
 
+    const useGlobalRates =
+      offlineTaxConfig.taxEnabled &&
+      !offlineTaxConfig.isCompositionDealer &&
+      offlineTaxConfig.taxScope === "global" &&
+      offlineTaxConfig.globalTaxRates.length > 0;
+    const storeInclusive = offlineTaxConfig.gstPricingMode !== "exclusive";
+    const globalIncRows = useGlobalRates
+      ? offlineTaxConfig.globalTaxRates.filter(
+          (r) => r.mode === "inclusive" || (r.mode === "inherit" && storeInclusive),
+        )
+      : [];
+    const globalExcRows = useGlobalRates
+      ? offlineTaxConfig.globalTaxRates.filter(
+          (r) => r.mode === "exclusive" || (r.mode === "inherit" && !storeInclusive),
+        )
+      : [];
+    const sumGlobalBuckets = (rows: OfflineGlobalTaxRate[]) => {
+      let cgstBps = 0;
+      let sgstBps = 0;
+      let igstBps = 0;
+      let cessBps = 0;
+      let customBps = 0;
+      for (const r of rows) {
+        const lower = r.name.toLowerCase();
+        if (lower.includes("cgst")) cgstBps += r.rate_bps;
+        else if (lower.includes("sgst") || lower.includes("utgst")) sgstBps += r.rate_bps;
+        else if (lower.includes("igst")) igstBps += r.rate_bps;
+        else if (lower.includes("cess")) cessBps += r.rate_bps;
+        else customBps += r.rate_bps;
+      }
+      return {
+        cgstBps,
+        sgstBps,
+        igstBps,
+        cessBps,
+        customBps,
+        gstBps: cgstBps + sgstBps + igstBps + customBps,
+      };
+    };
+    const effectiveOfflinePricingMode: "inclusive" | "exclusive" =
+      useGlobalRates && globalExcRows.length > 0 && globalIncRows.length === 0
+        ? "exclusive"
+        : useGlobalRates && globalIncRows.length > 0 && globalExcRows.length === 0
+          ? "inclusive"
+          : offlineTaxConfig.gstPricingMode;
+
     entries.forEach((item, idx) => {
       const lineNet = Math.max(0, grossLineAmounts[idx] - lineDiscounts[idx]);
-      if (offlineTaxConfig.isCompositionDealer) {
+      if (!offlineTaxConfig.taxEnabled || offlineTaxConfig.isCompositionDealer) {
         taxablePaise += lineNet;
         goodsTotalPaise += lineNet;
         return;
       }
+
+      if (useGlobalRates) {
+        let taxable = lineNet;
+        let lineCgst = 0;
+        let lineSgst = 0;
+        let lineIgst = 0;
+        let lineCess = 0;
+        let lineRo = 0;
+
+        if (globalIncRows.length > 0 && lineNet > 0) {
+          const b = sumGlobalBuckets(globalIncRows);
+          const totalIncBps = b.gstBps + b.cessBps;
+          if (totalIncBps > 0) {
+            taxable = Math.round((lineNet * 10000) / (10000 + totalIncBps));
+            const cess = Math.min(Math.max(0, lineNet - taxable), Math.round((taxable * b.cessBps) / 10000));
+            const rawGst = Math.max(0, lineNet - taxable - cess);
+            if (isInterState) {
+              lineIgst += rawGst;
+            } else if (b.igstBps === 0 && b.cgstBps === b.sgstBps) {
+              if (rawGst % 2 !== 0) {
+                const half = Math.round(rawGst / 2);
+                const symGst = half * 2;
+                taxable = Math.max(0, lineNet - symGst - cess);
+                lineCgst += half;
+                lineSgst += half;
+              } else {
+                lineCgst += Math.floor(rawGst / 2);
+                lineSgst += Math.floor(rawGst / 2);
+              }
+            } else {
+              const totalW = (b.cgstBps + b.sgstBps + b.igstBps + b.customBps) * 2;
+              const cPart = totalW > 0 ? Math.round((rawGst * (b.cgstBps * 2 + b.customBps)) / totalW) : 0;
+              const sPart = totalW > 0 ? Math.round((rawGst * (b.sgstBps * 2 + b.customBps)) / totalW) : 0;
+              const iPart = Math.max(0, rawGst - cPart - sPart);
+              lineCgst += cPart;
+              lineSgst += sPart;
+              lineIgst += iPart;
+            }
+            lineCess += cess;
+          }
+        }
+
+        if (globalExcRows.length > 0 && taxable > 0) {
+          const b = sumGlobalBuckets(globalExcRows);
+          const rawGst = b.gstBps > 0 ? Math.round((taxable * b.gstBps) / 10000) : 0;
+          const cess = b.cessBps > 0 ? Math.round((taxable * b.cessBps) / 10000) : 0;
+          if (isInterState) {
+            lineIgst += rawGst;
+          } else if (b.igstBps === 0 && b.cgstBps === b.sgstBps) {
+            const half = Math.round(rawGst / 2);
+            lineCgst += half;
+            lineSgst += half;
+            lineRo += rawGst - half * 2;
+          } else {
+            const customRaw = b.customBps > 0 ? Math.round((taxable * b.customBps) / 10000) : 0;
+            const customHalf = Math.floor(customRaw / 2);
+            lineCgst += (b.cgstBps > 0 ? Math.round((taxable * b.cgstBps) / 10000) : 0) + customHalf;
+            lineSgst += (b.sgstBps > 0 ? Math.round((taxable * b.sgstBps) / 10000) : 0) + (customRaw - customHalf);
+            lineIgst += b.igstBps > 0 ? Math.round((taxable * b.igstBps) / 10000) : 0;
+          }
+          lineCess += cess;
+        }
+
+        taxablePaise += taxable;
+        cgstPaise += lineCgst;
+        sgstPaise += lineSgst;
+        igstPaise += lineIgst;
+        cessPaise += lineCess;
+        lineRoundOffPaise += lineRo;
+        goodsTotalPaise += taxable + lineCgst + lineSgst + lineIgst + lineCess + lineRo;
+        return;
+      }
+
       const meta = itemTaxMeta[item.id];
       const gstBps = meta?.gst_bps != null ? meta.gst_bps : offlineTaxConfig.defaultGstBps;
       const cessBps = meta?.cess_bps ?? 0;
@@ -3719,7 +3922,7 @@ function PosScreen() {
     }
 
     return {
-      gst_pricing_mode: offlineTaxConfig.gstPricingMode,
+      gst_pricing_mode: effectiveOfflinePricingMode,
       taxable_paise: taxablePaise,
       cgst_paise: cgstPaise,
       sgst_paise: sgstPaise,
@@ -3747,7 +3950,7 @@ function PosScreen() {
   ]);
   const isExclusiveGst = liveQuote
     ? liveQuote.gst_pricing_mode === "exclusive"
-    : offlineTaxConfig.gstPricingMode === "exclusive";
+    : (offlineTaxEstimate?.gst_pricing_mode ?? offlineTaxConfig.gstPricingMode) === "exclusive";
   const quoteCgstPaise = Math.max(0, liveQuote?.cgst_paise ?? offlineTaxEstimate?.cgst_paise ?? 0);
   const quoteSgstPaise = Math.max(0, liveQuote?.sgst_paise ?? offlineTaxEstimate?.sgst_paise ?? 0);
   const quoteIgstPaise = Math.max(0, liveQuote?.igst_paise ?? offlineTaxEstimate?.igst_paise ?? 0);
