@@ -67,6 +67,7 @@ import {
   Package,
   PackageCheck,
   PackagePlus,
+  PanelLeft,
   PieChart,
   Plug,
   Plus,
@@ -109,6 +110,12 @@ import {
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  SIDEBAR_LAYOUT_UPDATED_EVENT,
+  applySidebarLayout,
+  normalizeClientSidebarLayout,
+  type SidebarLayoutConfig,
+} from "@/lib/sidebar-layout";
 import { useSmartPoll } from "../lib/use-smart-poll";
 import { TenantAiAssistantWidget } from "./ai-assistant-widget";
 
@@ -361,6 +368,7 @@ const groups: NavGroup[] = [
         children: [
           { href: "/settings/hours", label: "Store Hours", icon: Calendar },
           { href: "/settings", label: "General", icon: SlidersHorizontal },
+          { href: "/settings/navigation", label: "Navigation", icon: PanelLeft },
           { href: "/settings/localization", label: "Localization", icon: Languages },
           { href: "/settings/gateways", label: "Payments", icon: CreditCard },
           { href: "/settings/whitelabel", label: "Custom Domain", icon: Globe },
@@ -549,6 +557,7 @@ const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/notifications": ["*"],
   "/settings/account": ["*"],
   "/settings/hours": ["settings.hours", "settings.manage"],
+  "/settings/navigation": ["settings.manage"],
   "/settings/gateways": ["settings.gateways", "settings.manage"],
   "/settings/localization": ["settings.manage", "settings.store", "storefront.manage"],
   "/settings/whitelabel": ["settings.manage"],
@@ -684,6 +693,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   const [viewing, setViewing] = useState<string | null>(null);
   const [features, setFeatures] = useState<Record<string, boolean>>({});
   const [businessModules, setBusinessModules] = useState<Record<string, boolean>>({});
+  const [businessFeatures, setBusinessFeatures] = useState<Record<string, boolean>>({});
+  const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutConfig | null>(null);
   const [sharedCatalogEnabled, setSharedCatalogEnabled] = useState<boolean>(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryLoading, setSummaryLoading] = useState(false);
@@ -855,7 +866,12 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               pos_enabled?: boolean;
               online_store_enabled?: boolean;
             };
-            tenant?: { slug?: string; name?: string; kind?: string };
+            tenant?: {
+              slug?: string;
+              name?: string;
+              kind?: string;
+              sidebar_layout?: Partial<SidebarLayoutConfig> | null;
+            };
             store?: { id: string; name: string; code: string; slug?: string; location_role?: string | null };
             stores?: { id: string; name: string; code: string; is_default?: boolean; location_role?: string | null }[];
             impersonation?: { tenant_name?: string } | null;
@@ -864,6 +880,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             logo_width_px?: number | null;
             show_store_name_with_logo?: boolean | null;
             business_modules?: Record<string, boolean>;
+            business_features?: Record<string, boolean>;
+            enabled_features?: Record<string, boolean>;
+            sidebar_layout?: Partial<SidebarLayoutConfig> | null;
             shared_catalog_enabled?: boolean;
           };
         };
@@ -922,6 +941,16 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
         if (body.data?.business_modules && typeof body.data.business_modules === "object") {
           setBusinessModules(body.data.business_modules);
         }
+        const rawBusinessFeatures = body.data?.business_features ?? body.data?.enabled_features;
+        if (rawBusinessFeatures && typeof rawBusinessFeatures === "object") {
+          setBusinessFeatures(rawBusinessFeatures);
+        }
+        const rawSidebarLayout = body.data?.sidebar_layout ?? body.data?.tenant?.sidebar_layout ?? null;
+        if (rawSidebarLayout && typeof rawSidebarLayout === "object") {
+          setSidebarLayout(normalizeClientSidebarLayout(rawSidebarLayout));
+        } else {
+          setSidebarLayout(null);
+        }
         setSharedCatalogEnabled(Boolean(body.data?.shared_catalog_enabled));
         setUser({
           name: body.data?.name ?? "Staff",
@@ -970,6 +999,10 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               setFeatures(flags.data);
               if (flags.data.business_modules && typeof flags.data.business_modules === "object") {
                 setBusinessModules(flags.data.business_modules);
+              }
+              const rawFlagsFeatures = flags.data.business_features ?? flags.data.enabled_features;
+              if (rawFlagsFeatures && typeof rawFlagsFeatures === "object") {
+                setBusinessFeatures(rawFlagsFeatures);
               }
             }
           })
@@ -1051,6 +1084,19 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       window.removeEventListener("selfx-logo-changed", onLogoEvt);
       window.removeEventListener("storage", syncStoredLogo);
     };
+  }, []);
+
+  useEffect(() => {
+    const onSidebarLayoutUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<SidebarLayoutConfig> | null | undefined>).detail;
+      if (detail && typeof detail === "object") {
+        setSidebarLayout(normalizeClientSidebarLayout(detail));
+      } else {
+        setSidebarLayout(null);
+      }
+    };
+    window.addEventListener(SIDEBAR_LAYOUT_UPDATED_EVENT, onSidebarLayoutUpdated);
+    return () => window.removeEventListener(SIDEBAR_LAYOUT_UPDATED_EVENT, onSidebarLayoutUpdated);
   }, []);
 
   async function handleLogout() {
@@ -1567,7 +1613,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       user.permissions.includes("settings.billing") ||
       user.permissions.includes("integrations.manage");
 
-    return groups
+    const baseGroups: NavGroup[] = groups
       .map((group) => ({
         ...group,
         items: group.items
@@ -1617,12 +1663,16 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           .filter((item): item is NonNullable<typeof item> => item !== null),
       }))
       .filter((group) => group.items.length > 0);
+
+    return applySidebarLayout(baseGroups, sidebarLayout, businessFeatures);
   }, [
     isSupplier,
     isOrganization,
     orgDirectoryHref,
     features,
     businessModules,
+    businessFeatures,
+    sidebarLayout,
     sharedCatalogEnabled,
     user.permissions,
     user.isOwner,
@@ -1782,7 +1832,7 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       darkLogoUrl={darkLogoUrl || brandConfig.logo_dark_url || undefined}
       logoWidthPx={Math.max(120, logoWidthPx || 136)}
       showStoreNameWithLogo={showStoreNameWithLogo}
-      showGroupHeaders={true}
+      showGroupHeaders={isSupplier || isOrganization ? true : (sidebarLayout?.show_headings ?? true)}
       showSidebarClock={false}
       accent="violet"
       storageKeyPrefix="console"
