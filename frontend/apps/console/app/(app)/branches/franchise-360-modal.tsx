@@ -20,8 +20,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { DatePicker, promptAction } from "@selfx/ui";
+import { PinMap } from "../../../components/pin-map";
 import {
-  buildOsmEmbedUrl,
   formatInrFromPaise,
   getXsrfToken,
   type FranchiseMaintenanceRow,
@@ -286,7 +286,11 @@ export function Franchise360Modal({
 
   const fr = detail?.franchise;
   const st = detail?.store;
-  const osmUrl = buildOsmEmbedUrl(fr?.latitude, fr?.longitude);
+  const hasFrCoords =
+    typeof fr?.latitude === "number" &&
+    Number.isFinite(fr.latitude) &&
+    typeof fr?.longitude === "number" &&
+    Number.isFinite(fr.longitude);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-xs">
@@ -546,12 +550,12 @@ export function Franchise360Modal({
                 </div>
               </div>
 
-              {osmUrl ? (
+              {hasFrCoords && fr?.latitude != null && fr?.longitude != null ? (
                 <div className="overflow-hidden rounded-2xl border border-line bg-surface">
-                  <iframe
-                    title="Franchise Location Map"
-                    src={osmUrl}
-                    className="h-[380px] w-full border-0"
+                  <PinMap
+                    lat={fr.latitude}
+                    lng={fr.longitude}
+                    className="h-[380px] w-full"
                   />
                 </div>
               ) : (

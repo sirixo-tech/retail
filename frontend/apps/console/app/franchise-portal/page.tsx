@@ -28,8 +28,8 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { PinMap } from "../../components/pin-map";
 import {
-  buildOsmEmbedUrl,
   formatInrFromPaise,
   getXsrfToken,
   type FranchiseMaintenanceRow,
@@ -682,7 +682,11 @@ function FranchisePortalInner() {
 
   const fr = portal.franchise;
   const st = portal.store;
-  const osmUrl = buildOsmEmbedUrl(fr.latitude, fr.longitude);
+  const hasFrCoords =
+    typeof fr.latitude === "number" &&
+    Number.isFinite(fr.latitude) &&
+    typeof fr.longitude === "number" &&
+    Number.isFinite(fr.longitude);
   const tabLabels = {
     home: "Home",
     payments: "Invoices & Royalty Payments",
@@ -1015,7 +1019,15 @@ function FranchisePortalInner() {
               </a>
             )}
           </div>
-          {osmUrl ? <iframe src={osmUrl} className="w-full h-72 rounded-xl border border-slate-200" /> : <div className="rounded-xl bg-slate-50 p-8 text-center text-slate-400">Coordinates not set. Update Latitude/Longitude in Profile.</div>}
+          {hasFrCoords && fr.latitude != null && fr.longitude != null ? (
+            <div className="overflow-hidden rounded-xl border border-slate-200">
+              <PinMap lat={fr.latitude} lng={fr.longitude} className="w-full h-72" />
+            </div>
+          ) : (
+            <div className="rounded-xl bg-slate-50 p-8 text-center text-slate-400">
+              Coordinates not set. Update Latitude/Longitude in Profile.
+            </div>
+          )}
         </div>
       )}
 

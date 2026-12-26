@@ -724,54 +724,24 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         // Confirm each external Google API was invoked strictly ONCE due to caching!
         Http::assertSentCount(4);
 
-        // 5. REQUEST_DENIED fallback to Nominatim + nom: token decoding
+        // 5. Strict Super Admin Maps policy: REQUEST_DENIED or missing key returns provider='none' (no hardcoded OSM/Nominatim fallback)
         Cache::flush();
         PlatformConfig::put(['maps' => ['api_key' => 'bad-key']]);
         Http::swap(new Factory);
         Http::fake([
             'https://maps.googleapis.com/*' => Http::response(['status' => 'REQUEST_DENIED'], 200),
-            'https://nominatim.openstreetmap.org/search*' => Http::response([
-                [
-                    'display_name' => 'Koramangala 4th Block, Bengaluru, Karnataka, 560034, India',
-                    'name' => 'Koramangala 4th Block',
-                    'lat' => '12.9352',
-                    'lon' => '77.6245',
-                    'address' => [
-                        'suburb' => 'Koramangala',
-                        'city' => 'Bengaluru',
-                        'state' => 'Karnataka',
-                        'postcode' => '560034',
-                    ],
-                ],
-            ], 200),
-            'https://nominatim.openstreetmap.org/reverse*' => Http::response([
-                'display_name' => 'Koramangala 4th Block, Bengaluru, Karnataka, 560034, India',
-                'address' => [
-                    'suburb' => 'Koramangala',
-                    'city' => 'Bengaluru',
-                    'state' => 'Karnataka',
-                    'postcode' => '560034',
-                ],
-            ], 200),
         ]);
 
-        $nomAc = $this->getJson('/api/v1/public/maps/autocomplete?q=Koramangala')
+        $this->getJson('/api/v1/public/maps/autocomplete?q=Koramangala')
             ->assertOk()
-            ->assertJsonPath('data.provider', 'nominatim');
-        $nomPlaceId = (string) $nomAc->json('data.predictions.0.place_id');
-        $this->assertStringStartsWith('nom:', $nomPlaceId);
-
-        $this->getJson('/api/v1/public/maps/place-details?place_id='.urlencode($nomPlaceId))
-            ->assertOk()
-            ->assertJsonPath('data.city', 'Bengaluru')
-            ->assertJsonPath('data.pincode', '560034')
-            ->assertJsonPath('data.lat', 12.9352);
+            ->assertJsonPath('data.provider', 'none')
+            ->assertJsonPath('data.predictions', []);
 
         $this->getJson('/api/v1/public/maps/reverse-geocode?lat=12.9352&lng=77.6245')
             ->assertOk()
-            ->assertJsonPath('data.provider', 'nominatim')
-            ->assertJsonPath('data.area', 'Koramangala')
-            ->assertJsonPath('data.pincode', '560034');
+            ->assertJsonPath('data.provider', 'none')
+            ->assertJsonPath('data.formatted_address', null)
+            ->assertJsonPath('data.pincode', null);
     }
 
     public function test_driver_pwa_b1_b2_b4_b5_b6_b7_hardening_end_to_end(): void

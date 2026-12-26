@@ -89,13 +89,83 @@ export function StorefrontAuthGateModal({
   const [gPincode, setGPincode] = useState(initialGuest?.pincode || "");
   const [gLat, setGLat] = useState<number | null>(initialGuest?.latitude ?? null);
   const [gLng, setGLng] = useState<number | null>(initialGuest?.longitude ?? null);
+  const [locatingGuestGps, setLocatingGuestGps] = useState(false);
 
   useEffect(() => {
     if (open) {
       setError(null);
       setMode(!phoneSignInEnabled && guestCheckoutEnabled ? "guest" : initialMode);
+      if (initialGuest) {
+        if (initialGuest.name && !gName) setGName(initialGuest.name);
+        if (initialGuest.phone && !gPhone) setGPhone(initialGuest.phone);
+        if (initialGuest.email && !gEmail) setGEmail(initialGuest.email);
+        if (initialGuest.address && !gAddress) setGAddress(initialGuest.address);
+        if (initialGuest.landmark && !gLandmark) setGLandmark(initialGuest.landmark);
+        if (initialGuest.city && !gCity) setGCity(initialGuest.city);
+        if (initialGuest.pincode && !gPincode) setGPincode(initialGuest.pincode);
+        if (
+          typeof initialGuest.latitude === "number" &&
+          Number.isFinite(initialGuest.latitude) &&
+          typeof initialGuest.longitude === "number" &&
+          Number.isFinite(initialGuest.longitude) &&
+          (gLat === null || gLng === null)
+        ) {
+          setGLat(initialGuest.latitude);
+          setGLng(initialGuest.longitude);
+        }
+      }
     }
-  }, [open, initialMode, phoneSignInEnabled, guestCheckoutEnabled]);
+  }, [open, initialMode, phoneSignInEnabled, guestCheckoutEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleDetectGuestGps = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setError("Location services are unavailable in this browser.");
+      return;
+    }
+    setLocatingGuestGps(true);
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const nextLat = Number(pos.coords.latitude.toFixed(6));
+        const nextLng = Number(pos.coords.longitude.toFixed(6));
+        setGLat(nextLat);
+        setGLng(nextLng);
+        try {
+          const res = await fetch(
+            `/api/v1/public/maps/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
+            { headers: { Accept: "application/json" } },
+          );
+          if (res.ok) {
+            const json = (await res.json().catch(() => null)) as {
+              data?: {
+                provider?: string;
+                formatted_address?: string | null;
+                area?: string | null;
+                city?: string | null;
+                pincode?: string | null;
+              };
+            } | null;
+            const d = json?.data;
+            if (d && d.provider && d.provider !== "none") {
+              if (d.formatted_address) setGAddress((prev) => prev || d.formatted_address || "");
+              if (d.area) setGLandmark((prev) => prev || d.area || "");
+              if (d.city) setGCity((prev) => prev || d.city || "");
+              if (d.pincode) setGPincode((prev) => prev || String(d.pincode).replace(/\D/g, "").slice(0, 6));
+            }
+          }
+        } catch {
+          // GPS coordinates still captured even when reverse-geocode is unavailable
+        } finally {
+          setLocatingGuestGps(false);
+        }
+      },
+      () => {
+        setLocatingGuestGps(false);
+        setError("Could not detect current GPS location. Please allow location access or enter your address.");
+      },
+      { enableHighAccuracy: true, timeout: 10000 },
+    );
+  };
 
   if (!open) return null;
 
@@ -442,30 +512,50 @@ export function StorefrontAuthGateModal({
             </div>
           ) : (
             <form onSubmit={handleGuestSubmit} className="space-y-3.5">
-              {onPickGuestMap ? (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    onPickGuestMap((picked) => {
-                      if (picked.address) setGAddress(picked.address);
-                      if (picked.landmark) setGLandmark(picked.landmark);
-                      if (picked.pincode) setGPincode(picked.pincode);
-                      if (picked.city) setGCity(picked.city);
-                      if (picked.latitude !== undefined) setGLat(picked.latitude);
-                      if (picked.longitude !== undefined) setGLng(picked.longitude);
-                    })
-                  }
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 text-[12.5px] font-semibold transition hover:opacity-90 cursor-pointer"
+                  disabled={locatingGuestGps}
+                  onClick={handleDetectGuestGps}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-[12px] font-semibold transition hover:opacity-90 cursor-pointer disabled:opacity-60"
                   style={{
-                    borderColor: palette.primary,
-                    backgroundColor: palette.primarySoft,
-                    color: palette.primary,
+                    borderColor: gLat !== null && gLng !== null ? palette.success : palette.primary,
+                    backgroundColor: gLat !== null && gLng !== null ? `${palette.success}14` : palette.primarySoft,
+                    color: gLat !== null && gLng !== null ? palette.success : palette.primary,
                   }}
                 >
-                  <Navigation className="size-4" />
-                  Pin delivery location on map
+                  <MapPin className="size-4 shrink-0" />
+                  {locatingGuestGps
+                    ? "Detecting GPS..."
+                    : gLat !== null && gLng !== null
+                      ? "Current GPS Pinned"
+                      : "Use current GPS"}
                 </button>
-              ) : null}
+                {onPickGuestMap ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPickGuestMap((picked) => {
+                        if (picked.address) setGAddress(picked.address);
+                        if (picked.landmark) setGLandmark(picked.landmark);
+                        if (picked.pincode) setGPincode(picked.pincode);
+                        if (picked.city) setGCity(picked.city);
+                        if (picked.latitude !== undefined) setGLat(picked.latitude);
+                        if (picked.longitude !== undefined) setGLng(picked.longitude);
+                      })
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-[12px] font-semibold transition hover:opacity-90 cursor-pointer"
+                    style={{
+                      borderColor: palette.primary,
+                      backgroundColor: palette.primarySoft,
+                      color: palette.primary,
+                    }}
+                  >
+                    <Navigation className="size-4 shrink-0" />
+                    Pin on map
+                  </button>
+                ) : null}
+              </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

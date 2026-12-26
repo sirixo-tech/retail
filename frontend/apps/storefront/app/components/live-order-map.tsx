@@ -372,94 +372,19 @@ export function LiveOrderMap({
       )}
 
       {/* Map Canvas Viewport */}
-      <div className={`relative w-full ${heightClass} bg-slate-900 overflow-hidden`}>
-        {/* Real Google Map Container (when loaded) */}
+      <div className={`relative w-full ${heightClass} bg-slate-100 overflow-hidden`}>
+        {/* Real Google Map Container (requires Super Admin Google Maps API key) */}
         {googleMapLoaded && !mapError ? (
           <div ref={mapRef} className="h-full w-full" />
         ) : (
-          /* High-Fidelity Vector Radar Map Fallback */
-          <div className="relative h-full w-full bg-[#0a1120] p-4 flex flex-col justify-between select-none">
-            {/* Grid Pattern Background */}
-            <div
-              className="absolute inset-0 opacity-20 pointer-events-none"
-              style={{
-                backgroundImage:
-                  "linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)",
-                backgroundSize: "32px 32px",
-              }}
-            />
-
-            {/* Radar Pulse Wave Animation */}
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-72 h-72 rounded-full border border-emerald-500/20 animate-ping pointer-events-none" />
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 rounded-full border border-emerald-500/30 pointer-events-none" />
-
-            {/* SVG Interactive Route Path */}
-            <svg className="absolute inset-0 h-full w-full pointer-events-none" preserveAspectRatio="none" viewBox="0 0 100 100">
-              <defs>
-                <linearGradient id="routeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#10b981" />
-                  <stop offset="100%" stopColor="#6366f1" />
-                </linearGradient>
-              </defs>
-              {/* Route line */}
-              <path
-                d="M 22 75 Q 45 35 78 28"
-                fill="none"
-                stroke="url(#routeGrad)"
-                strokeWidth="2.5"
-                strokeDasharray="4 3"
-                className="animate-pulse"
-              />
-            </svg>
-
-            {/* Store Origin Pin (Bottom Left) */}
-            <div className="absolute bottom-6 left-6 z-10 flex items-center gap-2">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg ring-4 ring-emerald-500/30">
-                <Store size={18} />
-              </div>
-              <div className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white border border-slate-700 shadow-md">
-                <div className="text-emerald-400 text-[10px] uppercase font-bold tracking-wider">Dispatch Store</div>
-                <div className="truncate max-w-[130px]">{storeName}</div>
-              </div>
-            </div>
-
-            {/* Moving Delivery Rider (Along route — visible on BOTH out_for_delivery AND arrived) */}
-            {isRiderVisible && (
-              <div
-                className="absolute -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center transition-all duration-700"
-                style={{
-                  left: `${radarRiderPct}%`,
-                  top: `${Math.round(74 - ((radarRiderPct - 24) / 54) * 44)}%`,
-                }}
-              >
-                <div
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-white shadow-xl ring-4 ring-orange-500/40 animate-pulse"
-                  style={{ backgroundColor: brandPrimaryColor }}
-                >
-                  <Bike size={20} />
-                </div>
-                <span className="mt-1 rounded-full bg-white px-2 py-0.5 text-[9px] font-bold text-slate-800 shadow-sm border border-slate-200 whitespace-nowrap">
-                  {isArrived ? "Rider Arrived" : hasDriverGps ? "Live Rider GPS" : "Rider En Route"}
-                </span>
-              </div>
-            )}
-
-            {/* Customer Drop-off Pin (Top Right) */}
-            <div className="absolute top-6 right-6 z-10 flex items-center gap-2 flex-row-reverse">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#c84a0a] text-white shadow-lg ring-4 ring-orange-500/30">
-                <MapPin size={18} />
-              </div>
-              <div className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white border border-slate-700 shadow-md text-right">
-                <div className="text-orange-300 text-[10px] uppercase font-bold tracking-wider">Your Location</div>
-                <div className="truncate max-w-[140px]">{customerAddress || "GPS Pinned Drop-off"}</div>
-              </div>
-            </div>
-
-            {/* Live GPS Radar Floating Badge */}
-            <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 rounded-full bg-slate-900 px-2.5 py-1 text-[10px] font-semibold text-slate-200 border border-slate-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
-              <span>Live GPS Radar · ~{estMins} mins ETA</span>
-            </div>
+          <div className="flex h-full w-full flex-col items-center justify-center bg-slate-50 px-6 text-center text-slate-500">
+            <MapPin size={26} className="text-slate-300" />
+            <p className="mt-2 text-xs font-semibold text-slate-700">Live map unavailable</p>
+            <p className="mt-1 max-w-xs text-[11px] text-slate-500">
+              {googleMapsApiKey?.trim()
+                ? "Unable to load Google Maps right now."
+                : "Google Maps API key is not configured by the platform administrator."}
+            </p>
           </div>
         )}
       </div>

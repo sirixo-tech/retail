@@ -3385,7 +3385,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     setMessage(null);
 
     navigator.geolocation.getCurrentPosition(
-      (position) => {
+      async (position) => {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
         setLatitude(lat);
@@ -3395,13 +3395,53 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         const mapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
         setLiveLocationUrl(mapUrl);
         setLocationSuccess(true);
-        setDetectingLocation(false);
 
-        if (!address) {
+        let resolvedPin = pincode.trim();
+        let resolvedAddr = address.trim();
+        try {
+          const rev = await fetch(
+            `/api/v1/public/maps/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+            { headers: { Accept: "application/json" } },
+          );
+          if (rev.ok) {
+            const json = (await rev.json().catch(() => null)) as {
+              data?: {
+                provider?: string;
+                formatted_address?: string | null;
+                area?: string | null;
+                pincode?: string | null;
+              };
+            } | null;
+            const d = json?.data;
+            if (d && d.provider && d.provider !== "none") {
+              if (d.formatted_address && !resolvedAddr) {
+                resolvedAddr = d.formatted_address;
+                setAddress(d.formatted_address);
+              }
+              if (d.area && !landmark) {
+                setLandmark(d.area);
+              }
+              if (d.pincode) {
+                const digits = String(d.pincode).replace(/\D/g, "").slice(0, 6);
+                if (digits) {
+                  resolvedPin = digits;
+                  setPincode(digits);
+                  setActivePincode(digits);
+                }
+              }
+            }
+          }
+        } catch {
+          // Preserve raw GPS coords if reverse-geocode is unavailable
+        } finally {
+          setDetectingLocation(false);
+        }
+
+        if (!resolvedAddr) {
           setAddress(`Live GPS Pinned (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
         }
         if (slug && detectedCoords) {
-          void handleCheckPincode({ pincode: pincode.trim(), coords: detectedCoords });
+          void handleCheckPincode({ pincode: resolvedPin, coords: detectedCoords });
         }
       },
       (error) => {
@@ -5755,7 +5795,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         phoneSignInEnabled={onlineSettings?.basics?.phoneSignIn !== false}
         guestCheckoutEnabled={onlineSettings?.basics?.guestCheckout !== false}
         initialMode={authGateInitialMode}
-        initialGuest={guestDetails || { name, phone, email, address, landmark, pincode, latitude, longitude }}
+        initialGuest={
+          guestDetails || {
+            name,
+            phone,
+            email,
+            address,
+            landmark,
+            pincode: pincode || activePincode,
+            latitude: buyerCoords?.lat ?? latitude,
+            longitude: buyerCoords?.lng ?? longitude,
+          }
+        }
         onClose={() => setAuthGateOpen(false)}
         onAuthenticated={({ customer: authCust, addresses: authAddrs }) => {
           setStorefrontCustomer(authCust);

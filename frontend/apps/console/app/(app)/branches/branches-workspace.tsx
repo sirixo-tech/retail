@@ -42,7 +42,6 @@ import { OrganizationStoresManager } from "../organization-stores-manager";
 import { Franchise360Modal } from "./franchise-360-modal";
 import { FranchisePlansModal } from "./franchise-plans-modal";
 import {
-  buildOsmEmbedUrl,
   CITY_COORDINATE_PRESETS,
   DEFAULT_PROOF_SLOTS,
   formatInrFromPaise,
@@ -902,10 +901,11 @@ export function BranchesWorkspace({
     const resolvedStateName =
       INDIAN_GST_STATES.find((s) => s.code === stateCode)?.name ?? stateCode;
     const formattedAddress = [addressLine, city, resolvedStateName, pincode].filter(Boolean).join(", ");
-    const mapPreviewUrl = buildOsmEmbedUrl(
-      frLatitude ? Number(frLatitude) : null,
-      frLongitude ? Number(frLongitude) : null,
-    );
+    const hasFranchiseCoords =
+      frLatitude.trim() !== "" &&
+      frLongitude.trim() !== "" &&
+      Number.isFinite(Number(frLatitude)) &&
+      Number.isFinite(Number(frLongitude));
 
     return (
       <form onSubmit={handleSave} className="space-y-6 pb-10">
@@ -1646,9 +1646,13 @@ export function BranchesWorkspace({
                     </div>
                   </div>
 
-                  {mapPreviewUrl ? (
+                  {hasFranchiseCoords ? (
                     <div className="overflow-hidden rounded-xl border border-line">
-                      <iframe title="Branch Location Preview" src={mapPreviewUrl} className="h-56 w-full border-0" />
+                      <PinMap
+                        lat={Number(frLatitude)}
+                        lng={Number(frLongitude)}
+                        className="h-56 w-full"
+                      />
                     </div>
                   ) : null}
                 </div>

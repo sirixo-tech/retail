@@ -658,10 +658,40 @@ export function WarehouseFormStudio({
     }
     setLocatingGps(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setWhLat(Number(pos.coords.latitude.toFixed(6)));
-        setWhLng(Number(pos.coords.longitude.toFixed(6)));
-        setLocatingGps(false);
+      async (pos) => {
+        const nextLat = Number(pos.coords.latitude.toFixed(6));
+        const nextLng = Number(pos.coords.longitude.toFixed(6));
+        setWhLat(nextLat);
+        setWhLng(nextLng);
+        try {
+          const rev = await fetch(
+            `/api/v1/public/maps/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
+            { headers: { Accept: "application/json" } },
+          );
+          if (rev.ok) {
+            const json = (await rev.json().catch(() => null)) as {
+              data?: {
+                provider?: string;
+                formatted_address?: string | null;
+                city?: string | null;
+                pincode?: string | null;
+              };
+            } | null;
+            const d = json?.data;
+            if (d && d.provider === "google") {
+              if (d.formatted_address) setWhAddress((prev) => prev || d.formatted_address || "");
+              if (d.city) setWhCity((prev) => prev || d.city || "");
+              if (d.pincode) {
+                const digits = String(d.pincode).replace(/\D/g, "").slice(0, 6);
+                if (digits) setWhPincode((prev) => prev || digits);
+              }
+            }
+          }
+        } catch {
+          // Keep GPS coordinates even if reverse-geocode is unavailable
+        } finally {
+          setLocatingGps(false);
+        }
         notify.success("Updated GPS coordinates from your current location.");
       },
       () => {

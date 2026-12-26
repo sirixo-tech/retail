@@ -453,13 +453,23 @@ export default function UnifiedStorefrontCartPage() {
     return (gstin.trim() || customer?.gstin || "").trim();
   }, [gstin, customer?.gstin]);
 
+  const resolvedQuoteLat = customer ? activeAddress?.latitude ?? null : guestDetails?.latitude ?? null;
+  const resolvedQuoteLng = customer ? activeAddress?.longitude ?? null : guestDetails?.longitude ?? null;
+  const resolvedQuoteCoordSig =
+    typeof resolvedQuoteLat === "number" &&
+    Number.isFinite(resolvedQuoteLat) &&
+    typeof resolvedQuoteLng === "number" &&
+    Number.isFinite(resolvedQuoteLng)
+      ? `${resolvedQuoteLat.toFixed(5)},${resolvedQuoteLng.toFixed(5)}`
+      : "";
+
   const cartSig = useMemo(() => {
     const ls = Object.entries(cart)
       .filter(([, c]) => c > 0)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([id, c]) => `${id}:${c}`)
       .join("|");
-    return `${slug}::${ls}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}::${resolvedDeliveryState}::${resolvedDeliveryPincode}::${resolvedQuoteGstin}`;
+    return `${slug}::${ls}::${appliedCouponCode}::${appliedGiftCardCode}::${appliedGiftCardPin}::${useLoyaltyPoints ? 1 : 0}::${selectedSlotId || ""}::${slotDate}::${resolvedDeliveryState}::${resolvedDeliveryPincode}::${resolvedQuoteGstin}::${resolvedQuoteCoordSig}`;
   }, [
     slug,
     cart,
@@ -472,6 +482,7 @@ export default function UnifiedStorefrontCartPage() {
     resolvedDeliveryState,
     resolvedDeliveryPincode,
     resolvedQuoteGstin,
+    resolvedQuoteCoordSig,
   ]);
 
   // Live server /cart/quote (CRIT-19: passes buyer state, gstin & pincode so inter-state IGST matches checkout 1:1)

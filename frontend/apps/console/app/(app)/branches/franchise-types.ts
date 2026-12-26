@@ -169,16 +169,6 @@ export function formatInrFromPaise(paise: number): string {
   return `₹${value.toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
 
-export function buildOsmEmbedUrl(lat?: number | null, lng?: number | null): string | null {
-  if (lat == null || lng == null || Number.isNaN(lat) || Number.isNaN(lng)) return null;
-  const delta = 0.012;
-  const minLng = (lng - delta).toFixed(5);
-  const minLat = (lat - delta).toFixed(5);
-  const maxLng = (lng + delta).toFixed(5);
-  const maxLat = (lat + delta).toFixed(5);
-  return `https://www.openstreetmap.org/export/embed.html?bbox=${minLng}%2C${minLat}%2C${maxLng}%2C${maxLat}&layer=mapnik&marker=${lat.toFixed(5)}%2C${lng.toFixed(5)}`;
-}
-
 export function getXsrfToken(): string {
   if (typeof document === "undefined") return "";
   return decodeURIComponent(

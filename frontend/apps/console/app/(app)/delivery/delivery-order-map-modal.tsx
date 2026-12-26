@@ -222,59 +222,30 @@ export function DeliveryOrderMapModal({
         {/* Modal Content */}
         <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
           {/* Map Viewport */}
-          <div className="relative h-64 sm:h-72 w-full rounded-xl bg-[#090d16] overflow-hidden border border-line">
+          <div className="relative h-64 sm:h-72 w-full rounded-xl bg-surface-muted/60 overflow-hidden border border-line">
             {googleMapLoaded ? (
               <div ref={mapRef} className="h-full w-full" />
             ) : (
-              /* Vector Radar Map */
-              <div className="relative h-full w-full p-4 flex flex-col justify-between select-none">
-                <div
-                  className="absolute inset-0 opacity-20 pointer-events-none"
-                  style={{
-                    backgroundImage:
-                      "linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)",
-                    backgroundSize: "28px 28px",
-                  }}
-                />
-                <svg className="absolute inset-0 h-full w-full pointer-events-none" preserveAspectRatio="none" viewBox="0 0 100 100">
-                  <path d="M 25 75 Q 50 35 75 25" fill="none" stroke="#6366f1" strokeWidth="2.5" strokeDasharray="4 3" />
-                </svg>
-
-                {/* Store Pin */}
-                <div className="absolute bottom-4 left-4 z-10 flex items-center gap-2">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-white shadow-lg">
-                    <Store size={16} />
-                  </div>
-                  <div className="rounded-lg bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white">
-                    <div className="text-[10px] text-emerald-400 uppercase font-bold">Store Origin</div>
-                    <div>{order.store_name || "Store"}</div>
-                  </div>
-                </div>
-
-                {/* Customer Pin */}
-                <div className="absolute top-4 right-4 z-10 flex items-center gap-2 flex-row-reverse">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg">
-                    <MapPin size={16} />
-                  </div>
-                  <div className="rounded-lg bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white text-right">
-                    <div className="text-[10px] text-indigo-400 uppercase font-bold">Customer Drop-off</div>
-                    <div className="truncate max-w-[150px]">{order.address}</div>
-                  </div>
-                </div>
-
-                {/* Navigation Button Floating on Map */}
-                <div className="absolute top-4 left-4 z-20">
-                  <a
-                    href={navUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-md hover:bg-indigo-700 transition"
-                  >
-                    <Navigation size={13} />
-                    <span>Start Turn-by-Turn GPS</span>
-                    <ExternalLink size={11} />
-                  </a>
-                </div>
+              <div className="relative flex h-full w-full flex-col items-center justify-center px-6 text-center text-muted">
+                <MapPin size={26} className="text-muted/50" />
+                <p className="mt-2 text-xs font-semibold text-ink">
+                  {googleMapsApiKey?.trim() ? "Loading Google Maps..." : "Map unavailable"}
+                </p>
+                <p className="mt-1 max-w-xs text-[11px] text-muted">
+                  {googleMapsApiKey?.trim()
+                    ? "Initializing Google Maps view."
+                    : "Configure Google Maps API key in Super Admin to view live delivery maps."}
+                </p>
+                <a
+                  href={navUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 transition"
+                >
+                  <Navigation size={13} />
+                  <span>Start Turn-by-Turn GPS</span>
+                  <ExternalLink size={11} />
+                </a>
               </div>
             )}
           </div>

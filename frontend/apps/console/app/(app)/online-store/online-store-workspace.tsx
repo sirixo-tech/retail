@@ -2934,13 +2934,47 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       type="button"
                       onClick={() => {
                         if (navigator.geolocation) {
-                          navigator.geolocation.getCurrentPosition((pos) => {
+                          navigator.geolocation.getCurrentPosition(async (pos) => {
+                            const lat = Number(pos.coords.latitude.toFixed(6));
+                            const lng = Number(pos.coords.longitude.toFixed(6));
+                            let revData: {
+                              formatted_address?: string | null;
+                              city?: string | null;
+                              state?: string | null;
+                              pincode?: string | null;
+                            } | null = null;
+                            try {
+                              const rev = await fetch(
+                                `/api/v1/public/maps/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+                                { headers: { Accept: "application/json" } },
+                              );
+                              if (rev.ok) {
+                                const json = (await rev.json().catch(() => null)) as {
+                                  data?: {
+                                    provider?: string;
+                                    formatted_address?: string | null;
+                                    city?: string | null;
+                                    state?: string | null;
+                                    pincode?: string | null;
+                                  };
+                                } | null;
+                                if (json?.data?.provider === "google") {
+                                  revData = json.data;
+                                }
+                              }
+                            } catch {
+                              // Keep GPS coordinates even if reverse-geocode is unavailable
+                            }
                             setConfig((p) => ({
                               ...p,
                               contact: {
                                 ...p.contact,
-                                storeLatitude: pos.coords.latitude,
-                                storeLongitude: pos.coords.longitude,
+                                storeLatitude: lat,
+                                storeLongitude: lng,
+                                storeAddress: p.contact.storeAddress || revData?.formatted_address || p.contact.storeAddress,
+                                city: p.contact.city || revData?.city || p.contact.city,
+                                state: p.contact.state || revData?.state || p.contact.state,
+                                postalCode: p.contact.postalCode || revData?.pincode || p.contact.postalCode,
                               },
                             }));
                           });

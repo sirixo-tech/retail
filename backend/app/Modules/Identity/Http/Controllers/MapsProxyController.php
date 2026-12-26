@@ -9,7 +9,6 @@ use App\Modules\Fleet\Services\FleetGoogleMapsService;
 use App\Support\ApiResponse;
 use App\Support\PlatformConfig;
 use App\Support\SafeHttpClient;
-use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -18,8 +17,8 @@ use Illuminate\Support\Facades\Http;
 
 /**
  * Cached backend proxy for Google Places Autocomplete, Place Details, Reverse Geocoding,
- * and Directions using Super Admin's PlatformConfig::mapsServerKey() with automatic
- * OpenStreetMap Nominatim / Haversine fallbacks.
+ * and Directions using Super Admin's PlatformConfig::mapsServerKey().
+ * Strictly requires a Super Admin-configured Google Maps API key (no hardcoded OSM/Nominatim fallback).
  */
 final class MapsProxyController extends Controller
 {
@@ -28,17 +27,6 @@ final class MapsProxyController extends Controller
     private const PLACE_DETAILS_URL = 'https://maps.googleapis.com/maps/api/place/details/json';
 
     private const GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
-
-    private const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
-
-    private const NOMINATIM_REVERSE_URL = 'https://nominatim.openstreetmap.org/reverse';
-
-    private function nominatimUserAgent(): string
-    {
-        $short = preg_replace('/[^A-Za-z0-9_-]/', '', (string) config('brand.short_name', 'SelfX')) ?: 'SelfX';
-
-        return $short.'Retail/1.0 (+'.UrlResolver::canonicalPublicOrigin().')';
-    }
 
     public function autocomplete(Request $request): JsonResponse
     {
@@ -72,25 +60,15 @@ final class MapsProxyController extends Controller
 
         /** @var array{provider: string, predictions: list<array<string, mixed>>} $result */
         $result = Cache::remember($cacheKey, now()->addMinutes(10), function () use ($query, $lat, $lng, $country, $serverKey, $canCallExternal): array {
-            if (! $canCallExternal) {
+            if (! $canCallExternal || $serverKey === null) {
                 return ['provider' => 'none', 'predictions' => []];
             }
 
-            if ($serverKey !== null) {
-                $google = $this->googleAutocomplete($query, $lat, $lng, $country, $serverKey);
-                if ($google !== null) {
-                    return [
-                        'provider' => 'google',
-                        'predictions' => $google,
-                    ];
-                }
-            }
-
-            $nominatim = $this->nominatimAutocomplete($query, $lat, $lng, $country);
-            if ($nominatim !== null) {
+            $google = $this->googleAutocomplete($query, $lat, $lng, $country, $serverKey);
+            if ($google !== null) {
                 return [
-                    'provider' => 'nominatim',
-                    'predictions' => $nominatim,
+                    'provider' => 'google',
+                    'predictions' => $google,
                 ];
             }
 
@@ -107,24 +85,6 @@ final class MapsProxyController extends Controller
         ]);
 
         $placeId = trim((string) $data['place_id']);
-        if (str_starts_with($placeId, 'nom:')) {
-            $decoded = $this->decodeNominatimToken($placeId);
-            if ($decoded === null) {
-                return ApiResponse::error('validation.failed', 'Invalid place_id token.', 422);
-            }
-
-            return ApiResponse::ok([
-                'place_id' => $placeId,
-                'formatted_address' => (string) ($decoded['formatted_address'] ?? ''),
-                'lat' => isset($decoded['lat']) && is_numeric($decoded['lat']) ? (float) $decoded['lat'] : null,
-                'lng' => isset($decoded['lng']) && is_numeric($decoded['lng']) ? (float) $decoded['lng'] : null,
-                'city' => $decoded['city'] ?? null,
-                'state' => $decoded['state'] ?? null,
-                'pincode' => $decoded['pincode'] ?? null,
-                'provider' => 'nominatim',
-            ]);
-        }
-
         $serverKey = PlatformConfig::mapsServerKey();
         $canCallExternal = $this->canCallExternalHttp();
 
@@ -171,22 +131,15 @@ final class MapsProxyController extends Controller
 
         /** @var array<string, mixed> $result */
         $result = Cache::remember($cacheKey, now()->addMinutes(30), function () use ($lat, $lng, $serverKey, $canCallExternal): array {
-            if ($canCallExternal) {
-                if ($serverKey !== null) {
-                    $google = $this->googleReverseGeocode($lat, $lng, $serverKey);
-                    if ($google !== null) {
-                        return $google;
-                    }
-                }
-
-                $nominatim = $this->nominatimReverseGeocode($lat, $lng);
-                if ($nominatim !== null) {
-                    return $nominatim;
+            if ($canCallExternal && $serverKey !== null) {
+                $google = $this->googleReverseGeocode($lat, $lng, $serverKey);
+                if ($google !== null) {
+                    return $google;
                 }
             }
 
             return [
-                'formatted_address' => sprintf('%.5f, %.5f', $lat, $lng),
+                'formatted_address' => null,
                 'area' => null,
                 'city' => null,
                 'state' => null,
@@ -290,91 +243,6 @@ final class MapsProxyController extends Controller
     }
 
     /**
-     * @return list<array<string, mixed>>|null
-     */
-    private function nominatimAutocomplete(string $query, ?float $lat, ?float $lng, string $country): ?array
-    {
-        $params = [
-            'q' => $query,
-            'format' => 'jsonv2',
-            'addressdetails' => 1,
-            'limit' => 6,
-            'countrycodes' => $country,
-        ];
-        if ($lat !== null && $lng !== null) {
-            // Bias viewbox ~0.4 deg around user
-            $params['viewbox'] = sprintf('%.4f,%.4f,%.4f,%.4f', $lng - 0.4, $lat + 0.4, $lng + 0.4, $lat - 0.4);
-        }
-
-        try {
-            $response = SafeHttpClient::client(self::NOMINATIM_SEARCH_URL, 8, true)
-                ->withHeaders(['User-Agent' => $this->nominatimUserAgent()])
-                ->acceptJson()
-                ->get(self::NOMINATIM_SEARCH_URL, $params);
-            if (! $response->successful()) {
-                return null;
-            }
-            $rows = $response->json();
-            if (! is_array($rows)) {
-                return null;
-            }
-
-            $out = [];
-            foreach ($rows as $row) {
-                if (! is_array($row) || ! isset($row['lat'], $row['lon'])) {
-                    continue;
-                }
-                $addr = is_array($row['address'] ?? null) ? $row['address'] : [];
-                $formatted = trim((string) ($row['display_name'] ?? ''));
-                $city = $this->firstNonEmpty([
-                    $addr['city'] ?? null,
-                    $addr['town'] ?? null,
-                    $addr['village'] ?? null,
-                    $addr['state_district'] ?? null,
-                    $addr['county'] ?? null,
-                ]);
-                $state = $this->firstNonEmpty([$addr['state'] ?? null]);
-                $pincode = $this->firstNonEmpty([$addr['postcode'] ?? null]);
-                $mainText = $this->firstNonEmpty([
-                    $row['name'] ?? null,
-                    $addr['suburb'] ?? null,
-                    $addr['neighbourhood'] ?? null,
-                    $addr['road'] ?? null,
-                    $city,
-                    $formatted,
-                ]) ?? $formatted;
-                $secondaryParts = array_values(array_filter([$city, $state, $pincode], static fn ($v): bool => is_string($v) && $v !== '' && $v !== $mainText));
-                $rowLat = (float) $row['lat'];
-                $rowLng = (float) $row['lon'];
-
-                $token = $this->encodeNominatimToken([
-                    'formatted_address' => $formatted,
-                    'lat' => $rowLat,
-                    'lng' => $rowLng,
-                    'city' => $city,
-                    'state' => $state,
-                    'pincode' => $pincode,
-                ]);
-
-                $out[] = [
-                    'place_id' => $token,
-                    'description' => $formatted,
-                    'main_text' => $mainText,
-                    'secondary_text' => implode(', ', $secondaryParts),
-                    'lat' => $rowLat,
-                    'lng' => $rowLng,
-                    'city' => $city,
-                    'pincode' => $pincode,
-                ];
-            }
-
-            return $out;
-        } catch (\Throwable) {
-            return null;
-        }
-    }
-
-    /**
      * @return array<string, mixed>|null
      */
     private function googlePlaceDetails(string $placeId, string $apiKey): ?array
@@ -457,61 +325,6 @@ final class MapsProxyController extends Controller
     }
 
     /**
-     * @return array<string, mixed>|null
-     */
-    private function nominatimReverseGeocode(float $lat, float $lng): ?array
-    {
-        try {
-            $response = SafeHttpClient::client(self::NOMINATIM_REVERSE_URL, 8, true)
-                ->withHeaders(['User-Agent' => $this->nominatimUserAgent()])
-                ->acceptJson()
-                ->get(self::NOMINATIM_REVERSE_URL, [
-                    'lat' => sprintf('%.6f', $lat),
-                    'lon' => sprintf('%.6f', $lng),
-                    'format' => 'jsonv2',
-                    'addressdetails' => 1,
-                ]);
-            if (! $response->successful()) {
-                return null;
-            }
-            $body = $response->json();
-            if (! is_array($body) || ! empty($body['error'])) {
-                return null;
-            }
-
-            $addr = is_array($body['address'] ?? null) ? $body['address'] : [];
-            $area = $this->firstNonEmpty([
-                $addr['suburb'] ?? null,
-                $addr['neighbourhood'] ?? null,
-                $addr['city_district'] ?? null,
-                $addr['quarter'] ?? null,
-            ]);
-            $city = $this->firstNonEmpty([
-                $addr['city'] ?? null,
-                $addr['town'] ?? null,
-                $addr['village'] ?? null,
-                $addr['state_district'] ?? null,
-                $addr['county'] ?? null,
-            ]);
-            $state = $this->firstNonEmpty([$addr['state'] ?? null]);
-            $pincode = $this->firstNonEmpty([$addr['postcode'] ?? null]);
-
-            return [
-                'formatted_address' => trim((string) ($body['display_name'] ?? '')) ?: sprintf('%.5f, %.5f', $lat, $lng),
-                'area' => $area,
-                'city' => $city,
-                'state' => $state,
-                'pincode' => $pincode,
-                'lat' => $lat,
-                'lng' => $lng,
-                'provider' => 'nominatim',
-            ];
-        } catch (\Throwable) {
-            return null;
-        }
-    }
-
-    /**
      * @param  array<int, mixed>  $components
      * @return array{area: ?string, city: ?string, state: ?string, pincode: ?string}
      */
@@ -549,38 +362,6 @@ final class MapsProxyController extends Controller
             'state' => $this->firstNonEmpty([$byType['administrative_area_level_1'] ?? null]),
             'pincode' => $this->firstNonEmpty([$byType['postal_code'] ?? null]),
         ];
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     */
-    private function encodeNominatimToken(array $payload): string
-    {
-        $json = (string) json_encode($payload);
-
-        return 'nom:'.rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
-    }
-
-    /**
-     * @return array<string, mixed>|null
-     */
-    private function decodeNominatimToken(string $token): ?array
-    {
-        $raw = substr($token, 4);
-        if ($raw === '') {
-            return null;
-        }
-        $padded = strtr($raw, '-_', '+/').str_repeat('=', (4 - (strlen($raw) % 4)) % 4);
-        $decodedJson = base64_decode($padded, true);
-        if (! is_string($decodedJson) || $decodedJson === '') {
-            return null;
-        }
-        $parsed = json_decode($decodedJson, true);
-        if (! is_array($parsed) || ! isset($parsed['lat'], $parsed['lng']) || ! is_numeric($parsed['lat']) || ! is_numeric($parsed['lng'])) {
-            return null;
-        }
-
-        return $parsed;
     }
 
     /**

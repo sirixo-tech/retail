@@ -93,162 +93,6 @@ function ensureGoogleMapsLoaded(apiKey: string): Promise<void> {
   return googleMapsPromise;
 }
 
-function latLngToWorldTile(lat: number, lng: number, zoom: number) {
-  const n = Math.pow(2, zoom);
-  const clampedLat = Math.max(-85.05112878, Math.min(85.05112878, lat));
-  const latRad = (clampedLat * Math.PI) / 180;
-  const x = ((lng + 180) / 360) * n;
-  const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
-  return { x, y };
-}
-
-function worldTileToLatLng(x: number, y: number, zoom: number) {
-  const n = Math.pow(2, zoom);
-  const lng = (x / n) * 360 - 180;
-  const nLat = Math.PI - (2 * Math.PI * y) / n;
-  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(nLat) - Math.exp(-nLat)));
-  return {
-    lat: Math.max(-85, Math.min(85, lat)),
-    lng: Math.max(-180, Math.min(180, lng)),
-  };
-}
-
-function InteractiveOsmPinMap({
-  lat,
-  lng,
-  zoom,
-  onCommitCenter,
-  onZoomChange,
-}: {
-  lat: number;
-  lng: number;
-  zoom: number;
-  onCommitCenter: (newLat: number, newLng: number) => void;
-  onZoomChange: (nextZoom: number) => void;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [dragOffset, setDragOffset] = useState<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
-  const dragStartRef = useRef<{ clientX: number; clientY: number } | null>(null);
-  const [viewport, setViewport] = useState<{ w: number; h: number }>({ w: 420, h: 340 });
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const update = () => {
-      setViewport({ w: el.clientWidth || 420, h: el.clientHeight || 340 });
-    };
-    update();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
-    ro?.observe(el);
-    return () => ro?.disconnect();
-  }, []);
-
-  const centerTile = useMemo(() => latLngToWorldTile(lat, lng, zoom), [lat, lng, zoom]);
-  const nTiles = Math.pow(2, zoom);
-
-  const effX = centerTile.x - dragOffset.dx / 256;
-  const effY = centerTile.y - dragOffset.dy / 256;
-
-  const baseTileX = Math.floor(effX);
-  const baseTileY = Math.floor(effY);
-  const fracX = effX - baseTileX;
-  const fracY = effY - baseTileY;
-
-  const originLeft = viewport.w / 2 - fracX * 256;
-  const originTop = viewport.h / 2 - fracY * 256;
-
-  const tiles: Array<{ key: string; url: string; left: number; top: number }> = [];
-  for (let dx = -2; dx <= 2; dx++) {
-    for (let dy = -2; dy <= 2; dy++) {
-      const ty = baseTileY + dy;
-      if (ty < 0 || ty >= nTiles) continue;
-      const wrappedX = (((baseTileX + dx) % nTiles) + nTiles) % nTiles;
-      tiles.push({
-        key: `${zoom}-${wrappedX}-${ty}`,
-        url: `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${ty}.png`,
-        left: originLeft + dx * 256,
-        top: originTop + dy * 256,
-      });
-    }
-  }
-
-  const finishDrag = (dx: number, dy: number) => {
-    dragStartRef.current = null;
-    setDragOffset({ dx: 0, dy: 0 });
-    if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
-    const moved = worldTileToLatLng(centerTile.x - dx / 256, centerTile.y - dy / 256, zoom);
-    onCommitCenter(moved.lat, moved.lng);
-  };
-
-  return (
-    <div
-      ref={containerRef}
-      onPointerDown={(e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragStartRef.current = { clientX: e.clientX, clientY: e.clientY };
-      }}
-      onPointerMove={(e) => {
-        if (!dragStartRef.current) return;
-        setDragOffset({
-          dx: e.clientX - dragStartRef.current.clientX,
-          dy: e.clientY - dragStartRef.current.clientY,
-        });
-      }}
-      onPointerUp={(e) => {
-        if (!dragStartRef.current) return;
-        const dx = e.clientX - dragStartRef.current.clientX;
-        const dy = e.clientY - dragStartRef.current.clientY;
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        finishDrag(dx, dy);
-      }}
-      onPointerCancel={() => {
-        dragStartRef.current = null;
-        setDragOffset({ dx: 0, dy: 0 });
-      }}
-      className="relative h-full w-full cursor-grab active:cursor-grabbing select-none overflow-hidden bg-slate-100 touch-none"
-    >
-      {tiles.map((t) => (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          key={t.key}
-          src={t.url}
-          alt=""
-          draggable={false}
-          style={{
-            position: "absolute",
-            left: `${t.left}px`,
-            top: `${t.top}px`,
-            width: "256px",
-            height: "256px",
-            maxWidth: "none",
-          }}
-        />
-      ))}
-
-      {/* Zoom + / - Controls (Image 7 bottom-right) */}
-      <div className="absolute right-3 bottom-3 z-20 flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-md">
-        <button
-          type="button"
-          onClick={() => onZoomChange(Math.min(19, zoom + 1))}
-          aria-label="Zoom in"
-          className="flex size-9 cursor-pointer items-center justify-center text-slate-700 hover:bg-slate-50 border-b border-slate-200"
-        >
-          <Plus size={16} />
-        </button>
-        <button
-          type="button"
-          onClick={() => onZoomChange(Math.max(5, zoom - 1))}
-          aria-label="Zoom out"
-          className="flex size-9 cursor-pointer items-center justify-center text-slate-700 hover:bg-slate-50"
-        >
-          <Minus size={16} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
 export function DeliveryLocationModal({
   open,
   onClose,
@@ -930,53 +774,44 @@ export function DeliveryLocationModal({
                 <>
                   <div ref={gmapContainerRef} className="h-full w-full" />
                   {!gmapsReady && (
-                    <InteractiveOsmPinMap
-                      lat={pinLat}
-                      lng={pinLng}
-                      zoom={zoom}
-                      onCommitCenter={(lat, lng) => {
-                        setPinLat(lat);
-                        setPinLng(lng);
-                        void reverseGeocode(lat, lng);
-                      }}
-                      onZoomChange={setZoom}
-                    />
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-100 text-slate-500">
+                      <Loader2 size={22} className="animate-spin text-slate-400" />
+                      <p className="mt-2 text-[12.5px] font-medium">Loading Google Maps...</p>
+                    </div>
                   )}
                 </>
               ) : (
-                <InteractiveOsmPinMap
-                  lat={pinLat}
-                  lng={pinLng}
-                  zoom={zoom}
-                  onCommitCenter={(lat, lng) => {
-                    setPinLat(lat);
-                    setPinLng(lng);
-                    void reverseGeocode(lat, lng);
-                  }}
-                  onZoomChange={setZoom}
-                />
+                <div className="flex h-full w-full flex-col items-center justify-center bg-slate-50 px-6 text-center text-slate-500">
+                  <MapPin size={26} className="text-slate-300" />
+                  <p className="mt-2 text-[13px] font-semibold text-slate-700">Map preview unavailable</p>
+                  <p className="mt-1 max-w-xs text-[12px] text-slate-500">
+                    Use your current GPS location below or enter your address and 6-digit PIN code.
+                  </p>
+                </div>
               )}
 
-              {/* Centered Pin + Dark Tooltip (Image 7) */}
-              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center pb-8">
-                <div className="mb-2 rounded-xl bg-slate-900 px-3.5 py-2 text-center shadow-lg">
-                  <p className="text-[13.5px] font-semibold text-white leading-tight">
-                    Your order will be delivered here
-                  </p>
-                  <p className="text-[13.5px] text-slate-300 mt-0.5">
-                    Move the map to place the pin at your exact location
-                  </p>
-                </div>
-                <div className="relative flex flex-col items-center">
-                  <div
-                    style={{ backgroundColor: brandPrimaryColor }}
-                    className="flex size-9 items-center justify-center rounded-full text-white shadow-lg ring-4 ring-white"
-                  >
-                    <MapPin size={18} />
+              {/* Centered Pin + Dark Tooltip (only when Google Maps is active) */}
+              {googleMapsApiKey && gmapsReady ? (
+                <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center pb-8">
+                  <div className="mb-2 rounded-xl bg-slate-900 px-3.5 py-2 text-center shadow-lg">
+                    <p className="text-[13.5px] font-semibold text-white leading-tight">
+                      Your order will be delivered here
+                    </p>
+                    <p className="text-[13.5px] text-slate-300 mt-0.5">
+                      Move the map to place the pin at your exact location
+                    </p>
                   </div>
-                  <div className="h-2 w-2 rounded-full bg-slate-900/30 blur-[1px] mt-0.5" />
+                  <div className="relative flex flex-col items-center">
+                    <div
+                      style={{ backgroundColor: brandPrimaryColor }}
+                      className="flex size-9 items-center justify-center rounded-full text-white shadow-lg ring-4 ring-white"
+                    >
+                      <MapPin size={18} />
+                    </div>
+                    <div className="h-2 w-2 rounded-full bg-slate-900/30 blur-[1px] mt-0.5" />
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               {/* Floating Use my location pill (bottom-left of map) */}
               <button

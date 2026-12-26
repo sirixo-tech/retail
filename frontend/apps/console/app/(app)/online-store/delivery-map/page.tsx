@@ -1232,12 +1232,17 @@ export default function OnlineStoreDeliveryMapPage() {
           {mapsSdkReady ? (
             <div ref={mapContainerRef} className="h-full min-h-[540px] w-full" />
           ) : (
-            <iframe
-              title="Online Store Delivery Map"
-              className="h-full min-h-[540px] w-full border-0"
-              src={`https://maps.google.com/maps?q=${encodeURIComponent(embedQuery)}&z=15&output=embed`}
-              loading="lazy"
-            />
+            <div className="flex h-full min-h-[540px] w-full flex-col items-center justify-center bg-surface-muted/60 px-6 text-center text-muted">
+              <MapPin size={28} className="text-muted/50" />
+              <p className="mt-2.5 text-[14px] font-semibold text-ink">
+                {mapsApiKey ? "Loading Google Maps..." : "Delivery map unavailable"}
+              </p>
+              <p className="mt-1 max-w-sm text-[12px] text-muted">
+                {mapsApiKey
+                  ? "Initializing interactive delivery map."
+                  : "Configure a Google Maps API key in Super Admin to view live delivery maps."}
+              </p>
+            </div>
           )}
         </div>
 

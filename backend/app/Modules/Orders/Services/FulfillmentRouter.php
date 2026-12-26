@@ -2494,12 +2494,22 @@ class FulfillmentRouter
             return true;
         }
 
-        // Case 1: Customer provided explicit GPS lat/lng (never let a stale prefilled pincode override a GPS distance mismatch!).
+        // Case 1: Customer provided explicit GPS lat/lng (never let a stale prefilled pincode bridge cities!).
         if ($hasCustomerCoords) {
             if ($distanceKm !== null) {
                 if ($hasRadius) {
-                    // Explicit radius is evaluated strictly against GPS distance (Bug A6).
-                    return $distanceKm <= $radiusKm + 0.0001;
+                    // Explicit GPS delivery radius is primary truth; also allow explicitly whitelisted
+                    // serviceable pincode within a local safety cap (never bridging cities).
+                    if ($distanceKm <= $radiusKm + 0.0001) {
+                        return true;
+                    }
+                    if ($hasPincodes && $hasCustomerPin && in_array($cleanPin, $nodePins, true)) {
+                        $pinSafetyCapKm = max($radiusKm, self::DEFAULT_MULTI_LOCATION_RADIUS_KM);
+
+                        return $distanceKm <= $pinSafetyCapKm + 0.0001;
+                    }
+
+                    return false;
                 }
 
                 if ($hasPincodes) {

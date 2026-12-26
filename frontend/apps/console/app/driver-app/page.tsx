@@ -1053,16 +1053,21 @@ function DriverRouteMapCanvas({
         </a>
       </div>
 
-      {/* Real Google Maps SDK OR Real Address/Coords Google Maps Embed */}
+      {/* Real Google Maps SDK (requires Super Admin Google Maps API key) */}
       {canRenderSdkRoute ? (
         <div ref={mapContainerRef} className="h-full min-h-[420px] w-full" />
       ) : (
-        <iframe
-          title="Delivery Route Map"
-          className="h-full min-h-[420px] w-full border-0"
-          src={`https://maps.google.com/maps?q=${encodeURIComponent(embedQuery)}&z=15&output=embed`}
-          loading="lazy"
-        />
+        <div className="flex h-full min-h-[420px] w-full flex-col items-center justify-center bg-slate-50 px-6 text-center text-slate-500">
+          <MapPin size={26} className="text-slate-300" />
+          <p className="mt-2 text-[13.5px] font-semibold text-slate-700">
+            {googleMapsApiKey ? "Loading Google Maps..." : "Route map unavailable"}
+          </p>
+          <p className="mt-1 max-w-xs text-[12px] text-slate-500">
+            {googleMapsApiKey
+              ? "Waiting for route coordinates or Google Maps SDK."
+              : "Google Maps API key is not configured by Super Admin. Use the navigation button to open turn-by-turn directions."}
+          </p>
+        </div>
       )}
     </div>
   );

@@ -117,12 +117,18 @@ export function PinMap({
   }, [ready, safeLat, safeLng, editable, onChange]);
 
   const mapNode = !ready ? (
-    <iframe
-      title="Pinned location map"
-      className={`${className} border-0`}
-      src={`https://maps.google.com/maps?q=${safeLat},${safeLng}&z=15&output=embed`}
-      loading="lazy"
-    />
+    <div
+      className={`${className} flex flex-col items-center justify-center bg-surface-muted/60 px-4 text-center text-muted`}
+    >
+      <p className="text-[12.5px] font-semibold text-ink">
+        {key ? "Loading Google Maps..." : "Map unavailable"}
+      </p>
+      <p className="mt-0.5 text-[11px] text-muted">
+        {key
+          ? `${safeLat.toFixed(5)}, ${safeLng.toFixed(5)}`
+          : "Configure Google Maps API key in Super Admin to view interactive maps."}
+      </p>
+    </div>
   ) : (
     <div ref={box} className={className} />
   );
