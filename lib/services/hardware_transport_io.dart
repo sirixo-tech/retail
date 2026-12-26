@@ -329,10 +329,9 @@ Future<void> sendUsbEscPos(String deviceId, List<int> bytes) async {
 
   if (Platform.isWindows) {
     final printerName = deviceId.trim();
-    if (printerName.isEmpty) {
-      throw Exception('Select a Windows USB thermal printer first.');
-    }
     // Primary path: native C++ Win32 winspool.lib MethodChannel (zero PowerShell!).
+    // When printerName is empty, native C++ auto-resolves the Windows default
+    // (or first installed) physical printer for zero-config first-sale printing.
     try {
       await _hardwareChannel.invokeMethod('writeRawPrinter', {
         'printerName': printerName,
@@ -341,6 +340,9 @@ Future<void> sendUsbEscPos(String deviceId, List<int> bytes) async {
       return;
     } on MissingPluginException {
       // Fallback ONLY when running outside Flutter runner (e.g. pure Dart VM tests).
+      if (printerName.isEmpty) {
+        throw Exception('Select a Windows USB thermal printer first.');
+      }
       _Win32RawSpoolerFallback.instance.sendRaw(printerName, bytes);
       return;
     }

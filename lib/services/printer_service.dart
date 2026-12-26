@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
 import '../core/formatters.dart';
 import '../core/models.dart';
@@ -145,7 +146,8 @@ class PosPrinterService {
         config.usbDeviceName.trim().isNotEmpty) {
       return 'usb';
     }
-    if (config.host.trim().isNotEmpty) {
+    final trimmedHost = config.host.trim();
+    if (trimmedHost.isNotEmpty && trimmedHost != '192.168.1.100') {
       return 'lan_tcp';
     }
     if (config.bluetoothAddress.trim().isNotEmpty ||
@@ -1462,6 +1464,142 @@ class PosPrinterService {
     }
     await sendLanTcpEscPos(config.host.trim(), config.port, cashDrawerKick);
     return 'Cash drawer kicked via LAN ${config.host.trim()}:${config.port}';
+  }
+
+  static final Set<String> _autoPrintedOnlineOrderKeys = <String>{};
+  static final Set<String> _inFlightOnlineOrderKeys = <String>{};
+  static const int _maxTrackedOnlineOrderKeys = 500;
+
+  /// Optional test-only transport override for [autoPrintOnlineOrder] so unit
+  /// and widget tests can verify online-order auto-printing without invoking
+  /// platform printer drivers.
+  @visibleForTesting
+  static Future<void> Function(
+    String driver,
+    PosPrinterConfig config,
+    List<int> bytes,
+  )? onlineOrderAutoPrintTransportOverride;
+
+  /// Clears tracked auto-printed online order IDs and test transport overrides.
+  @visibleForTesting
+  static void resetAutoPrintedOnlineOrdersForTesting() {
+    _autoPrintedOnlineOrderKeys.clear();
+    _inFlightOnlineOrderKeys.clear();
+    onlineOrderAutoPrintTransportOverride = null;
+  }
+
+  static void _recordAutoPrintedOnlineOrderKey(String key) {
+    _autoPrintedOnlineOrderKeys.add(key);
+    while (_autoPrintedOnlineOrderKeys.length > _maxTrackedOnlineOrderKeys) {
+      _autoPrintedOnlineOrderKeys.remove(_autoPrintedOnlineOrderKeys.first);
+    }
+  }
+
+  /// Auto-prints Packing Slip + Online Order Invoice for a newly arrived online
+  /// order when `config.printingEnabled && config.autoPrintOnlineOrders` are ON.
+  ///
+  /// Deduplicates globally per `(storeId, order.id)` across Store Display polling,
+  /// POS Counter sync-pulse polling, and FCM push callbacks so an incoming order
+  /// is never double-printed. Swallows printer transport errors cleanly so
+  /// background order detection never throws uncaught exceptions.
+  ///
+  /// Returns `true` if the order was printed (or queued for offline reprint),
+  /// `false` if skipped (toggle off, counter bill, already printed, or failed).
+  static Future<bool> autoPrintOnlineOrder({
+    required PosPrinterConfig config,
+    required String storeName,
+    required PosUnifiedOrder order,
+    PosApiClient? api,
+    String storeId = '',
+    Map<String, dynamic>? printerSettings,
+    PosLocalStore? localStore,
+    Future<void> Function(String driver, PosPrinterConfig config, List<int> bytes)?
+        transportOverride,
+  }) async {
+    if (!config.printingEnabled || !config.autoPrintOnlineOrders) {
+      return false;
+    }
+    if (order.isCounter) return false;
+    final cleanOrderId = order.id.trim();
+    if (cleanOrderId.isEmpty) return false;
+
+    final scopedStore = storeId.trim().isNotEmpty
+        ? storeId.trim()
+        : (order.storeId?.trim() ?? '');
+    final dedupKey = scopedStore.isNotEmpty
+        ? '$scopedStore:$cleanOrderId'
+        : cleanOrderId;
+
+    if (_autoPrintedOnlineOrderKeys.contains(dedupKey) ||
+        _inFlightOnlineOrderKeys.contains(dedupKey)) {
+      return false;
+    }
+
+    _inFlightOnlineOrderKeys.add(dedupKey);
+    try {
+      final mergedSettings = <String, dynamic>{
+        ...config.receiptOverrides,
+        ...?printerSettings,
+      };
+      final overrideCut =
+          (mergedSettings['cut_mode'] ?? '').toString().trim();
+      final effectiveCutMode =
+          overrideCut.isNotEmpty ? overrideCut : 'partial';
+
+      final slipBytes = applyCutMode(
+        buildPackingSlipEscPos(
+          storeName: storeName,
+          order: order,
+          paperMm: config.paperMm,
+        ),
+        effectiveCutMode,
+      );
+      final invoiceBytes = applyCutMode(
+        buildOrderReceiptEscPos(
+          storeName: storeName,
+          order: order,
+          printerSettings: mergedSettings,
+          printQueueToken: config.printQueueToken,
+          paperMm: config.paperMm,
+        ),
+        effectiveCutMode,
+      );
+      final combinedBytes = <int>[...slipBytes, ...invoiceBytes];
+
+      final effectiveOverride =
+          transportOverride ?? onlineOrderAutoPrintTransportOverride;
+      final hasKnownPrinter = effectiveOverride != null ||
+          config.isConfigured ||
+          PosHardwareTelemetry.instance.usbPrinters.isNotEmpty;
+
+      await printRawBytes(
+        config: config,
+        escPosBytes: combinedBytes,
+        api: api,
+        storeId: scopedStore,
+        saleId: order.saleId,
+        copiesOverride: 1,
+        cutMode: effectiveCutMode,
+        purpose: 'store_copy',
+        kind: 'online_order',
+        localStore: localStore,
+        referenceId: order.number.isNotEmpty ? order.number : cleanOrderId,
+        enqueueOnFailure: hasKnownPrinter,
+        transportOverride: effectiveOverride,
+      );
+      _recordAutoPrintedOnlineOrderKey(dedupKey);
+      return true;
+    } on PrintQueuedOfflineException {
+      _recordAutoPrintedOnlineOrderKey(dedupKey);
+      return true;
+    } catch (_) {
+      // Mark attempted so periodic polling does not endlessly retry when no
+      // physical printer is attached yet; staff can still reprint manually.
+      _recordAutoPrintedOnlineOrderKey(dedupKey);
+      return false;
+    } finally {
+      _inFlightOnlineOrderKeys.remove(dedupKey);
+    }
   }
 
   /// Legacy no-op retained until Track P4-C removes Print Agent references from UI modals.

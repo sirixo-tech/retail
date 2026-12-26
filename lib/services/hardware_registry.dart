@@ -73,6 +73,12 @@ class PosHardwareTelemetry extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  void setUsbPrintersForTesting(List<DiscoveredHardwareDevice> devices) {
+    _usbPrinters = List<DiscoveredHardwareDevice>.unmodifiable(devices);
+    notifyListeners();
+  }
+
   /// Starts listening to native Windows (`WM_DEVICECHANGE`) and Android
   /// (USB/Bluetooth/Display `BroadcastReceiver`) hot-plug events.
   ///

@@ -330,6 +330,80 @@ flutter::EncodableList EnumeratePhysicalPrinters(std::string* out_error) {
   return result;
 }
 
+// Resolves a default physical printer name when the caller does not specify one:
+//  1. Windows default printer if non-virtual (verified via EnumPrintersW driver check).
+//  2. First online physical printer (skipping PDF/XPS/Fax/OneNote virtual printers).
+//  3. First installed physical printer even if driver reports offline quirks.
+//  4. Empty string only when zero physical printers exist in Windows.
+std::string ResolveDefaultPhysicalPrinterName() {
+  DWORD needed = 0;
+  DWORD returned = 0;
+  const DWORD flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+  ::EnumPrintersW(flags, nullptr, 2, nullptr, 0, &needed, &returned);
+  if (needed == 0) {
+    return std::string();
+  }
+
+  std::vector<BYTE> buffer(static_cast<size_t>(needed));
+  if (!::EnumPrintersW(flags, nullptr, 2, buffer.data(), needed, &needed,
+                       &returned)) {
+    return std::string();
+  }
+
+  const std::wstring default_raw = GetDefaultPrinterNameW();
+  const bool default_name_candidate =
+      !default_raw.empty() && !IsVirtualPrinter(default_raw, L"");
+  const std::wstring default_lower =
+      default_name_candidate ? ToLowerW(default_raw) : std::wstring();
+
+  std::string matched_default;
+  std::string first_online;
+  std::string first_any;
+
+  const auto* infos = reinterpret_cast<const PRINTER_INFO_2W*>(buffer.data());
+  for (DWORD i = 0; i < returned; ++i) {
+    const PRINTER_INFO_2W& info = infos[i];
+    const std::wstring name_w =
+        info.pPrinterName ? std::wstring(info.pPrinterName) : std::wstring();
+    const std::wstring driver_w =
+        info.pDriverName ? std::wstring(info.pDriverName) : std::wstring();
+
+    if (name_w.empty() || IsVirtualPrinter(name_w, driver_w)) {
+      continue;
+    }
+
+    const std::string name_utf8 = Utf8FromUtf16(name_w.c_str());
+    if (name_utf8.empty()) {
+      continue;
+    }
+
+    if (default_name_candidate && matched_default.empty() &&
+        ToLowerW(name_w) == default_lower) {
+      matched_default = name_utf8;
+    }
+
+    const bool work_offline =
+        (info.Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0;
+    const DWORD bad_status_mask =
+        PRINTER_STATUS_OFFLINE | PRINTER_STATUS_ERROR |
+        PRINTER_STATUS_NOT_AVAILABLE | PRINTER_STATUS_PAPER_OUT |
+        PRINTER_STATUS_DOOR_OPEN;
+    const bool status_bad = (info.Status & bad_status_mask) != 0;
+    const bool is_online = !work_offline && !status_bad;
+
+    if (is_online && first_online.empty()) {
+      first_online = name_utf8;
+    }
+    if (first_any.empty()) {
+      first_any = name_utf8;
+    }
+  }
+
+  if (!matched_default.empty()) return matched_default;
+  if (!first_online.empty()) return first_online;
+  return first_any;
+}
+
 bool WriteRawEscPosPrinter(const std::string& printer_name,
                            const std::vector<uint8_t>& bytes,
                            std::string* out_error) {
@@ -1751,11 +1825,19 @@ void PosHardwareChannel::HandleMethodCall(
     if (printer_name.empty()) {
       printer_name = GetStringArg(args, "deviceName");
     }
+    const auto first_non_ws = printer_name.find_first_not_of(" \t\r\n");
+    if (first_non_ws == std::string::npos) {
+      printer_name.clear();
+    } else {
+      const auto last_non_ws = printer_name.find_last_not_of(" \t\r\n");
+      printer_name =
+          printer_name.substr(first_non_ws, last_non_ws - first_non_ws + 1);
+    }
+
     std::vector<uint8_t> bytes;
-    if (printer_name.empty() || !GetBytesArg(args, "bytes", &bytes) ||
-        bytes.empty()) {
+    if (!GetBytesArg(args, "bytes", &bytes) || bytes.empty()) {
       result->Error("INVALID_ARGS",
-                    "printerName and non-empty ESC/POS bytes are required.");
+                    "Non-empty ESC/POS bytes are required.");
       return;
     }
 
@@ -1764,7 +1846,23 @@ void PosHardwareChannel::HandleMethodCall(
     std::weak_ptr<ChannelState> weak_state = state_;
     std::thread([shared_res, weak_state,
                  printer_name = std::move(printer_name),
-                 bytes = std::move(bytes)]() {
+                 bytes = std::move(bytes)]() mutable {
+      if (printer_name.empty()) {
+        printer_name = ResolveDefaultPhysicalPrinterName();
+        if (printer_name.empty()) {
+          DispatchToUiThread(weak_state, [shared_res, weak_state]() {
+            auto st = weak_state.lock();
+            if (!st || !st->alive.load()) return;
+            shared_res->Error(
+                "WIN32_NO_PHYSICAL_PRINTER",
+                "No physical thermal printer found in Windows Printers & "
+                "Scanners. Connect your USB thermal printer (install its "
+                "Windows driver) or open Receipt Printer to choose "
+                "LAN/Bluetooth.");
+          });
+          return;
+        }
+      }
       std::string err;
       const bool ok = WriteRawEscPosPrinter(printer_name, bytes, &err);
       DispatchToUiThread(

@@ -23,6 +23,7 @@ import 'services/app_update_service.dart';
 import 'services/hardware_transport.dart';
 import 'services/offline_sync_service.dart';
 import 'services/pos_push_service.dart';
+import 'services/printer_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -93,6 +94,7 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
     PosPushService.instance.attachCallbacks(
       printerConfigProvider: () => _printerCfg,
       onOpenStoreDisplay: _handlePushOpenStoreDisplay,
+      onNewOrderReceived: _handlePushNewOrderReceived,
     );
     unawaited(PosPushService.instance.initialize());
     _restoreState();
@@ -201,6 +203,42 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
         deviceName: session.terminalName ?? 'SelfX POS Terminal',
       ),
     );
+  }
+
+  void _handlePushNewOrderReceived(Map<String, dynamic> data) {
+    final active = _session;
+    if (active == null ||
+        !_printerCfg.printingEnabled ||
+        !_printerCfg.autoPrintOnlineOrders) {
+      return;
+    }
+    final orderId = (data['order_id'] ?? data['id'] ?? '').toString().trim();
+    if (orderId.isEmpty) return;
+    final targetStoreId = (data['store_id'] ?? active.storeId).toString().trim();
+    if (targetStoreId.isNotEmpty && targetStoreId != active.storeId) return;
+
+    final api = _ensureSharedApi(active);
+    final cfgSnapshot = _printerCfg;
+    unawaited(() async {
+      try {
+        final raw = await api.fetchOrderDetail(orderId);
+        if (raw.isEmpty) return;
+        final orderMap = raw['order'] is Map
+            ? Map<String, dynamic>.from(raw['order'] as Map)
+            : raw;
+        final order = PosUnifiedOrder.fromJson(orderMap);
+        if (order.id.isEmpty || order.isCounter) return;
+        await PosPrinterService.autoPrintOnlineOrder(
+          config: cfgSnapshot,
+          storeName: active.storeName,
+          order: order,
+          api: api,
+          storeId: active.storeId,
+        );
+      } catch (_) {
+        // Non-blocking: polling fallback and manual reprint remain available.
+      }
+    }());
   }
 
   void _handlePushOpenStoreDisplay(Map<String, dynamic> data) {

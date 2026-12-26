@@ -94,22 +94,25 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     super.dispose();
   }
 
-  PosPrinterConfig _buildConfig({bool manualOverride = true}) => widget.config.copyWith(
-        driver: _driver,
-        name: _resolvedDisplayName,
-        usbDeviceId: _usbDeviceId,
-        usbDeviceName: _usbDeviceName,
-        bluetoothAddress: _btAddress,
-        bluetoothName: _btName,
-        host: _hostCtrl.text.trim().isEmpty ? '192.168.1.100' : _hostCtrl.text.trim(),
-        port: int.tryParse(_portCtrl.text.trim()) ?? 9100,
-        paperMm: _paperMm,
-        manualDriverOverride: manualOverride,
-        printingEnabled: _printingEnabled,
-        autoPrint: _autoPrint,
-        autoPrintOnlineOrders: _autoPrintOnlineOrders,
-        scanToPrint: _scanToPrint,
-      );
+  PosPrinterConfig _buildConfig({bool manualOverride = true}) {
+    final trimmedHost = _hostCtrl.text.trim();
+    return widget.config.copyWith(
+      driver: _driver,
+      name: _resolvedDisplayName,
+      usbDeviceId: _usbDeviceId,
+      usbDeviceName: _usbDeviceName,
+      bluetoothAddress: _btAddress,
+      bluetoothName: _btName,
+      host: trimmedHost,
+      port: int.tryParse(_portCtrl.text.trim()) ?? 9100,
+      paperMm: _paperMm,
+      manualDriverOverride: manualOverride,
+      printingEnabled: _printingEnabled,
+      autoPrint: _autoPrint,
+      autoPrintOnlineOrders: _autoPrintOnlineOrders,
+      scanToPrint: _scanToPrint,
+    );
+  }
 
   String get _resolvedDisplayName {
     if (_driver == 'usb' && _usbDeviceName.isNotEmpty) return _usbDeviceName;
@@ -763,15 +766,44 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
       );
     }
 
+    final noExplicitUsbSelected = _driver == 'usb' &&
+        _usbDeviceId.trim().isEmpty &&
+        _usbDeviceName.trim().isEmpty;
+    DiscoveredHardwareDevice? autoFallbackDevice;
+    if (noExplicitUsbSelected) {
+      autoFallbackDevice = usbPrinters.firstWhere(
+        (d) => d.isDefault,
+        orElse: () => usbPrinters.firstWhere(
+          (d) => d.connected,
+          orElse: () => usbPrinters.first,
+        ),
+      );
+    }
+    final defaultTitle = currentPlatformName == 'windows'
+        ? 'Windows Default'
+        : 'System Default';
+
     return Column(
       children: usbPrinters.map((dev) {
         final selected = _driver == 'usb' &&
-            (_usbDeviceId == dev.id || _usbDeviceName == dev.name);
+            ((_usbDeviceId.trim().isNotEmpty && _usbDeviceId == dev.id) ||
+                (_usbDeviceName.trim().isNotEmpty && _usbDeviceName == dev.name));
+        final isAutoFallback =
+            autoFallbackDevice != null && identical(dev, autoFallbackDevice);
+        String? badgeLabel;
+        if (dev.isDefault && isAutoFallback) {
+          badgeLabel = '$defaultTitle · Auto-selected if none picked';
+        } else if (isAutoFallback) {
+          badgeLabel = 'Auto-selected if none picked';
+        } else if (dev.isDefault) {
+          badgeLabel = defaultTitle;
+        }
         return _printerDeviceRow(
           name: dev.name,
           detail: dev.detail,
           online: dev.connected,
           selected: selected,
+          badgeLabel: badgeLabel,
           onSelect: () {
             setState(() {
               _driver = 'usb';
@@ -1084,6 +1116,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     required String detail,
     required bool online,
     required bool selected,
+    String? badgeLabel,
     required VoidCallback onSelect,
     required VoidCallback onTestPrint,
   }) {
@@ -1151,6 +1184,26 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11.2, color: PosTheme.mutedInkOf(context)),
                 ),
+                if (badgeLabel != null) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: PosTheme.accentViolet.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      badgeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: PosTheme.accentViolet,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

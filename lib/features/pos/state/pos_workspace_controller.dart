@@ -149,6 +149,9 @@ class PosWorkspaceController extends ChangeNotifier {
   PosShift? _activeShift;
   int _activeOrdersCount = 0;
   int _prevActiveOrdersCount = -1;
+  final Set<String> _knownOnlineOrderIds = <String>{};
+  bool _onlineOrderBaselineSeeded = false;
+  final DateTime _startedAt = DateTime.now();
   int _unreadNotificationsCount = 0;
   String? _lastSyncIso;
   String _appVersion = '2.0.0';
@@ -834,7 +837,14 @@ class PosWorkspaceController extends ChangeNotifier {
         _lastShiftVer = pulse['shift_ver']?.toString();
         _lastSettingsVer = pulse['settings_ver']?.toString();
         _activeOrdersCount = activeOrders;
-        if (_prevActiveOrdersCount < 0) _prevActiveOrdersCount = activeOrders;
+        if (_prevActiveOrdersCount < 0) {
+          _prevActiveOrdersCount = activeOrders;
+          if (activeOrders == 0) {
+            _onlineOrderBaselineSeeded = true;
+          } else if (!_onlineOrderBaselineSeeded) {
+            unawaited(_seedKnownOnlineOrderIdsQuietly());
+          }
+        }
         _lastSyncIso = DateTime.now().toIso8601String();
         _notify();
         broadcastCfd();
@@ -952,6 +962,10 @@ class PosWorkspaceController extends ChangeNotifier {
         unawaited(
           PosSoundService.play(PosSoundEffect.newOrderChime, _printerConfig),
         );
+        if (_printerConfig.printingEnabled &&
+            _printerConfig.autoPrintOnlineOrders) {
+          unawaited(_autoPrintNewlyArrivedOnlineOrders());
+        }
       }
       _prevActiveOrdersCount = activeOrders;
 
@@ -987,6 +1001,64 @@ class PosWorkspaceController extends ChangeNotifier {
         _isOnline = false;
         _notify();
       }
+    }
+  }
+
+  Future<void> _seedKnownOnlineOrderIdsQuietly() async {
+    if (_disposed || _onlineOrderBaselineSeeded) return;
+    try {
+      final orders = await _api.fetchStoreDisplayOrders(_session.storeId);
+      if (_disposed) return;
+      for (final o in orders) {
+        if (!o.isCounter) _knownOnlineOrderIds.add(o.id);
+      }
+      _onlineOrderBaselineSeeded = true;
+    } catch (_) {
+      // Non-blocking: baseline will guard via createdAt cutoff if needed.
+    }
+  }
+
+  Future<void> _autoPrintNewlyArrivedOnlineOrders() async {
+    if (_disposed ||
+        !_printerConfig.printingEnabled ||
+        !_printerConfig.autoPrintOnlineOrders) {
+      return;
+    }
+    try {
+      final orders = await _api.fetchStoreDisplayOrders(_session.storeId);
+      if (_disposed) return;
+      final wasSeeded = _onlineOrderBaselineSeeded;
+      final cutoff = _startedAt.subtract(const Duration(seconds: 90));
+      final newIncoming = <PosUnifiedOrder>[];
+      for (final o in orders) {
+        if (o.isCounter) continue;
+        final isNewId = _knownOnlineOrderIds.add(o.id);
+        if (!isNewId) continue;
+        final st = o.status.toLowerCase().trim();
+        final isIncoming = st == 'placed' || st == 'accepted';
+        if (!isIncoming) continue;
+        if (!wasSeeded) {
+          final created = parseServerDateTime(o.createdAt);
+          if (created == null || created.isBefore(cutoff)) continue;
+        }
+        newIncoming.add(o);
+      }
+      _onlineOrderBaselineSeeded = true;
+
+      for (final order in newIncoming) {
+        if (_disposed) return;
+        await PosPrinterService.autoPrintOnlineOrder(
+          config: _printerConfig,
+          storeName: storeDisplayName,
+          order: order,
+          api: _api,
+          storeId: _session.storeId,
+          printerSettings: _store?.printerSettings,
+          localStore: local,
+        );
+      }
+    } catch (_) {
+      // Non-blocking: never disrupt sync pulse if order fetch fails.
     }
   }
 

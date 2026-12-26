@@ -400,6 +400,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
   List<CloudPrinterDto> _printers = [];
   List<PrintJobDto> _printJobs = [];
   Set<String> _knownOrderIds = {};
+  bool _hasSeededKnownOrders = false;
   final Map<String, Map<int, String>> _resolvedLineIds = {};
 
   // Loading & busy states
@@ -461,6 +462,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     if (widget.initialOrders != null) {
       _orders = List.of(widget.initialOrders!);
       _knownOrderIds = _orders.map((o) => o.id).toSet();
+      _hasSeededKnownOrders = true;
       _apiShowKioskPickup = _orders.any((o) => o.showKioskPickup);
       _loadingOrders = false;
     }
@@ -726,19 +728,31 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
       final onlineOrders = rawOrders.where((o) => !o.isCounter).toList();
       final anyKioskFlag = onlineOrders.any((o) => o.showKioskPickup);
 
-      // Chime on newly arrived incoming orders
+      // Chime & auto-print newly arrived incoming online orders (even from 0 baseline)
       final nextIds = onlineOrders.map((o) => o.id).toSet();
-      if (_knownOrderIds.isNotEmpty && _soundOn) {
-        final hasNewIncoming = onlineOrders.any(
-          (o) =>
-              !_knownOrderIds.contains(o.id) &&
-              StoreDisplayLogic.resolveStage(o) == StoreDisplayStage.incoming,
-        );
-        if (hasNewIncoming) {
-          PosSoundService.play(PosSoundEffect.newOrderChime, widget.printerConfig);
+      final newlyArrivedIncoming = _hasSeededKnownOrders
+          ? onlineOrders
+              .where(
+                (o) =>
+                    !_knownOrderIds.contains(o.id) &&
+                    StoreDisplayLogic.resolveStage(o) == StoreDisplayStage.incoming,
+              )
+              .toList()
+          : const <PosUnifiedOrder>[];
+      _knownOrderIds = nextIds;
+      _hasSeededKnownOrders = true;
+
+      if (newlyArrivedIncoming.isNotEmpty) {
+        if (_soundOn) {
+          unawaited(
+            PosSoundService.play(PosSoundEffect.newOrderChime, widget.printerConfig),
+          );
+        }
+        if (widget.printerConfig.printingEnabled &&
+            widget.printerConfig.autoPrintOnlineOrders) {
+          unawaited(_autoPrintIncomingOnlineOrders(newlyArrivedIncoming));
         }
       }
-      _knownOrderIds = nextIds;
 
       setState(() {
         _orders = onlineOrders;
@@ -804,6 +818,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
       _apiShowKioskPickup = false;
       _channelScope = StoreDisplayChannelScope.all;
       _knownOrderIds = {};
+      _hasSeededKnownOrders = false;
       _loadingOrders = true;
     });
     unawaited(
@@ -1062,6 +1077,27 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
       }
     } catch (e) {
       _snack('Cloud print failed: $e', isError: true);
+    }
+  }
+
+  Future<void> _autoPrintIncomingOnlineOrders(
+    List<PosUnifiedOrder> orders,
+  ) async {
+    for (final order in orders) {
+      if (!mounted) return;
+      final scopedOrder = _departmentFilter != 'all'
+          ? order.copyWith(
+              lines: StoreDisplayLogic.scopedLines(order, _departmentFilter),
+            )
+          : order;
+      await PosPrinterService.autoPrintOnlineOrder(
+        config: widget.printerConfig,
+        storeName: _activeStoreName,
+        order: scopedOrder,
+        api: widget.api,
+        storeId: _activeStoreId,
+        printerSettings: widget.printerConfig.receiptOverrides,
+      );
     }
   }
 

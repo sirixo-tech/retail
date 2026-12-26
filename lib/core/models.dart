@@ -2427,7 +2427,7 @@ class PosPrinterConfig {
     this.usbDeviceName = '',
     this.bluetoothAddress = '',
     this.bluetoothName = '',
-    this.host = '192.168.1.100',
+    this.host = '',
     this.port = 9100,
     this.paperMm = 80,
     this.copies = 1,
@@ -2437,8 +2437,8 @@ class PosPrinterConfig {
     this.printQueueToken = true,
     this.receiptOverrides = const {},
     this.printingEnabled = true,
-    this.autoPrint = false,
-    this.autoPrintOnlineOrders = false,
+    this.autoPrint = true,
+    this.autoPrintOnlineOrders = true,
     this.scanToPrint = true,
     this.autoPrintZReport = true,
     this.openDrawerOnCash = true,
@@ -2531,6 +2531,9 @@ class PosPrinterConfig {
         : const <String, dynamic>{};
     final posChannel = channels['pos'] is Map
         ? Map<String, dynamic>.from(channels['pos'] as Map)
+        : const <String, dynamic>{};
+    final onlineChannel = channels['online'] is Map
+        ? Map<String, dynamic>.from(channels['online'] as Map)
         : const <String, dynamic>{};
 
     // 1. Always sync receipt header/footer overrides from Store Console (/printer-setup)
@@ -2650,6 +2653,7 @@ class PosPrinterConfig {
     var nextPaperMm = paperMm;
     var nextCopies = copies;
     var nextAutoPrint = autoPrint;
+    var nextAutoPrintOnline = autoPrintOnlineOrders;
     var nextOpenDrawer = openDrawerOnCash;
     var nextAutoZ = autoPrintZReport;
 
@@ -2667,6 +2671,10 @@ class PosPrinterConfig {
     }
     if (posChannel.containsKey('auto_print')) {
       nextAutoPrint = _toBool(posChannel['auto_print'], fallback: nextAutoPrint);
+    }
+    if (onlineChannel.containsKey('auto_print')) {
+      nextAutoPrintOnline =
+          _toBool(onlineChannel['auto_print'], fallback: nextAutoPrintOnline);
     }
     if (posChannel.containsKey('open_drawer')) {
       nextOpenDrawer = _toBool(posChannel['open_drawer'], fallback: nextOpenDrawer);
@@ -2778,6 +2786,7 @@ class PosPrinterConfig {
       printQueueToken: nextPrintQueueToken,
       receiptOverrides: syncedOverrides,
       autoPrint: nextAutoPrint,
+      autoPrintOnlineOrders: nextAutoPrintOnline,
       autoPrintZReport: nextAutoZ,
       openDrawerOnCash: nextOpenDrawer,
     );
@@ -2858,48 +2867,58 @@ class PosPrinterConfig {
         soundOnError: soundOnError ?? this.soundOnError,
       );
 
-  factory PosPrinterConfig.fromJson(Map<String, dynamic> j) => PosPrinterConfig(
-        driver: (j['driver'] ?? 'usb').toString(),
-        name: (j['name'] ?? 'Counter Thermal Printer').toString(),
-        usbDeviceId: (j['usb_device_id'] ?? '').toString(),
-        usbDeviceName: (j['usb_device_name'] ?? '').toString(),
-        bluetoothAddress: (j['bluetooth_address'] ?? '').toString(),
-        bluetoothName: (j['bluetooth_name'] ?? '').toString(),
-        host: (j['host'] ?? '192.168.1.100').toString(),
-        port: _toInt(j['port'], fallback: 9100),
-        paperMm: normalizePosPaperWidthMm(
-          j['paper_width_mm'] ?? j['paper_width'] ?? j['paper_mm'],
-          fallback: 80,
-        ),
-        copies: _toInt(j['copies'], fallback: 1).clamp(1, 3),
-        cloudPrinterId: j['cloud_printer_id']?.toString(),
-        boundReceiptPrinterId: j['bound_receipt_printer_id']?.toString(),
-        manualDriverOverride: j['manual_driver_override'] == true,
-        printQueueToken: j['print_queue_token'] != false,
-        receiptOverrides: j['receipt_overrides'] is Map
-            ? Map<String, dynamic>.from(j['receipt_overrides'] as Map)
-            : const {},
-        printingEnabled: j['printing_enabled'] != false,
-        autoPrint: j['auto_print'] == true,
-        autoPrintOnlineOrders: j['auto_print_online_orders'] == true,
-        scanToPrint: j['scan_to_print'] != false,
-        autoPrintZReport: j['auto_print_z_report'] != false,
-        openDrawerOnCash: j['open_drawer_on_cash'] != false,
-        scannerHidEnabled: j['scanner_hid_enabled'] != false,
-        scannerBeep: j['scanner_beep'] != false,
-        scaleEnabled: j['scale_enabled'] != false,
-        scalePrefix: (j['scale_prefix'] ?? '02,20,21,22').toString(),
-        scaleBaudRate: _toInt(j['scale_baud_rate'], fallback: 9600),
-        scaleParity: (j['scale_parity'] ?? 'none').toString(),
-        scaleDataBits: _toInt(j['scale_data_bits'], fallback: 8),
-        scaleUnit: (j['scale_unit'] ?? 'auto').toString(),
-        soundEnabled: j['sound_enabled'] != false,
-        soundVolume: _toDouble(j['sound_volume'], fallback: 0.75).clamp(0.05, 1.0),
-        soundOnCartAdd: j['sound_on_cart_add'] != false,
-        soundOnPaymentSuccess: j['sound_on_payment_success'] != false,
-        soundOnNewOrder: j['sound_on_new_order'] != false,
-        soundOnError: j['sound_on_error'] != false,
-      );
+  factory PosPrinterConfig.fromJson(Map<String, dynamic> j) {
+    final driver = (j['driver'] ?? 'usb').toString();
+    final normalizedDriver = driver.trim().toLowerCase();
+    final rawHost = (j['host'] ?? '').toString().trim();
+    final resolvedHost =
+        (normalizedDriver != 'lan_tcp' && rawHost == '192.168.1.100')
+            ? ''
+            : rawHost;
+
+    return PosPrinterConfig(
+      driver: driver,
+      name: (j['name'] ?? 'Counter Thermal Printer').toString(),
+      usbDeviceId: (j['usb_device_id'] ?? '').toString(),
+      usbDeviceName: (j['usb_device_name'] ?? '').toString(),
+      bluetoothAddress: (j['bluetooth_address'] ?? '').toString(),
+      bluetoothName: (j['bluetooth_name'] ?? '').toString(),
+      host: resolvedHost,
+      port: _toInt(j['port'], fallback: 9100),
+      paperMm: normalizePosPaperWidthMm(
+        j['paper_width_mm'] ?? j['paper_width'] ?? j['paper_mm'],
+        fallback: 80,
+      ),
+      copies: _toInt(j['copies'], fallback: 1).clamp(1, 3),
+      cloudPrinterId: j['cloud_printer_id']?.toString(),
+      boundReceiptPrinterId: j['bound_receipt_printer_id']?.toString(),
+      manualDriverOverride: j['manual_driver_override'] == true,
+      printQueueToken: j['print_queue_token'] != false,
+      receiptOverrides: j['receipt_overrides'] is Map
+          ? Map<String, dynamic>.from(j['receipt_overrides'] as Map)
+          : const {},
+      printingEnabled: j['printing_enabled'] != false,
+      autoPrint: j['auto_print'] != false,
+      autoPrintOnlineOrders: j['auto_print_online_orders'] != false,
+      scanToPrint: j['scan_to_print'] != false,
+      autoPrintZReport: j['auto_print_z_report'] != false,
+      openDrawerOnCash: j['open_drawer_on_cash'] != false,
+      scannerHidEnabled: j['scanner_hid_enabled'] != false,
+      scannerBeep: j['scanner_beep'] != false,
+      scaleEnabled: j['scale_enabled'] != false,
+      scalePrefix: (j['scale_prefix'] ?? '02,20,21,22').toString(),
+      scaleBaudRate: _toInt(j['scale_baud_rate'], fallback: 9600),
+      scaleParity: (j['scale_parity'] ?? 'none').toString(),
+      scaleDataBits: _toInt(j['scale_data_bits'], fallback: 8),
+      scaleUnit: (j['scale_unit'] ?? 'auto').toString(),
+      soundEnabled: j['sound_enabled'] != false,
+      soundVolume: _toDouble(j['sound_volume'], fallback: 0.75).clamp(0.05, 1.0),
+      soundOnCartAdd: j['sound_on_cart_add'] != false,
+      soundOnPaymentSuccess: j['sound_on_payment_success'] != false,
+      soundOnNewOrder: j['sound_on_new_order'] != false,
+      soundOnError: j['sound_on_error'] != false,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'driver': driver,
