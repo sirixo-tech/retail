@@ -5,6 +5,7 @@ namespace App\Modules\Notifications;
 use App\Modules\Billing\Http\Controllers\BillingController;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Support\PlatformConfig;
+use App\Support\Tenancy\TenantContext;
 use App\Support\UrlResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -752,16 +753,18 @@ HTML;
         }
 
         try {
-            DB::table('notification_logs')->insert([
-                'id' => (string) Str::uuid7(),
-                'tenant_id' => $tenantId,
-                'channel' => 'email',
-                'template' => $template,
-                'status' => $status,
-                'reference_id' => $referenceId,
-                'detail' => mb_substr($detail, 0, 240),
-                'created_at' => now(),
-            ]);
+            app(TenantContext::class)->withoutTenantScope(static function () use ($tenantId, $template, $status, $referenceId, $detail): void {
+                DB::table('notification_logs')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'channel' => 'email',
+                    'template' => $template,
+                    'status' => $status,
+                    'reference_id' => $referenceId,
+                    'detail' => mb_substr($detail, 0, 240),
+                    'created_at' => now(),
+                ]);
+            });
         } catch (\Throwable $e) {
             Log::warning('Failed to write notification_log', ['error' => $e->getMessage()]);
         }

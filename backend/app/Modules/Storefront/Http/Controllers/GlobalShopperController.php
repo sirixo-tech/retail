@@ -46,6 +46,10 @@ class GlobalShopperController extends Controller
 
     public function requestOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'phone' => ['required', 'string', 'max:24'],
         ]);
@@ -125,6 +129,10 @@ class GlobalShopperController extends Controller
 
     public function verifyOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'phone' => ['nullable', 'string', 'max:24'],
             'otp' => ['nullable', 'string', 'max:20'],
@@ -245,6 +253,10 @@ class GlobalShopperController extends Controller
 
     public function register(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['email_password']) {
+            return ApiResponse::error('auth.method_disabled', 'Email & password sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:120'],
             'email' => ['required', 'email', 'max:191'],
@@ -253,6 +265,10 @@ class GlobalShopperController extends Controller
             'otp' => ['nullable', 'string', 'max:12'],
             'phone_otp' => ['nullable', 'string', 'max:12'],
         ]);
+
+        if ((trim((string) ($data['phone_otp'] ?? $data['otp'] ?? '')) !== '') && ! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP verification is turned off by the platform.', 403);
+        }
 
         $email = strtolower(trim($data['email']));
         $phoneE164 = null;
@@ -325,6 +341,10 @@ class GlobalShopperController extends Controller
 
     public function login(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['email_password']) {
+            return ApiResponse::error('auth.method_disabled', 'Email & password sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'email' => ['required', 'email', 'max:191'],
             'password' => ['required', 'string', 'max:128'],
@@ -504,10 +524,13 @@ class GlobalShopperController extends Controller
 
         [$appleEnabled, $appleAudiences] = self::resolveAppleAuthConfig();
         $smsGatewayActive = app(SmsGateway::class)->active() !== null;
+        $authMethods = PlatformConfig::authMethods();
 
         return ApiResponse::ok([
-            'sms_otp_enabled' => $smsGatewayActive || app()->environment(['local', 'testing']),
-            'email_login_enabled' => true,
+            'sms_otp_enabled' => $authMethods['phone_otp'] && ($smsGatewayActive || app()->environment(['local', 'testing'])),
+            'phone_otp' => $authMethods['phone_otp'],
+            'email_login_enabled' => $authMethods['email_password'],
+            'email_password' => $authMethods['email_password'],
             'google_login_enabled' => $googleEnabled,
             'apple_login_enabled' => $appleEnabled,
             'apple_client_id' => $appleEnabled ? ($appleAudiences[0] ?? null) : null,

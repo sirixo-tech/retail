@@ -108,6 +108,7 @@ interface StorefrontCartViewProps {
   appliedCouponCode: string;
   onApplyCoupon: (code: string) => void;
   onRemoveCoupon: () => void;
+  giftCardsEnabled?: boolean;
   appliedGiftCardCode?: string;
   appliedGiftCardPin?: string;
   onApplyGiftCard?: (code: string, pin?: string) => void;
@@ -183,6 +184,7 @@ export function StorefrontCartView({
   appliedCouponCode,
   onApplyCoupon,
   onRemoveCoupon,
+  giftCardsEnabled = true,
   appliedGiftCardCode = "",
   appliedGiftCardPin = "",
   onApplyGiftCard,
@@ -352,6 +354,18 @@ export function StorefrontCartView({
   );
 
   useEffect(() => {
+    if (!giftCardsEnabled) {
+      setGiftCardExpanded(false);
+      setGiftCardCodeInput("");
+      setGiftCardPinInput("");
+      setGiftCardLookupInfo(null);
+      setGiftCardLookupError(null);
+      setGiftCardRequiresPin(false);
+      if (appliedGiftCardCode && onRemoveGiftCard) {
+        onRemoveGiftCard();
+      }
+      return;
+    }
     if (!appliedGiftCardCode) {
       setGiftCardLookupInfo(null);
       setGiftCardLookupError(null);
@@ -360,10 +374,11 @@ export function StorefrontCartView({
       setGiftCardCodeInput(appliedGiftCardCode);
       setGiftCardExpanded(true);
     }
-  }, [appliedGiftCardCode]);
+  }, [giftCardsEnabled, appliedGiftCardCode, onRemoveGiftCard]);
 
   const handleLookupAndApplyGiftCard = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!giftCardsEnabled) return;
     const cleanCode = giftCardCodeInput.trim().toUpperCase();
     const cleanPin = giftCardPinInput.trim();
     if (!cleanCode) {
@@ -416,12 +431,13 @@ export function StorefrontCartView({
   const lineDiscounts = (quote?.line_discounts && typeof quote.line_discounts === "object"
     ? quote.line_discounts
     : {}) as Record<string, number>;
-  const giftCardDiscountPaise = quote?.gift_card_discount_paise ?? 0;
-  const appliedGiftCard = quote?.applied_gift_card ?? null;
-  const payableTotalPaise =
-    typeof quote?.payable_total_paise === "number"
+  const giftCardDiscountPaise = giftCardsEnabled ? (quote?.gift_card_discount_paise ?? 0) : 0;
+  const appliedGiftCard = giftCardsEnabled ? (quote?.applied_gift_card ?? null) : null;
+  const payableTotalPaise = giftCardsEnabled
+    ? typeof quote?.payable_total_paise === "number"
       ? quote.payable_total_paise
-      : Math.max(0, grandTotalPaise - giftCardDiscountPaise);
+      : Math.max(0, grandTotalPaise - giftCardDiscountPaise)
+    : grandTotalPaise;
   const totalSavingsPaise = quote?.total_savings_paise ?? 0;
   const freeQtyByItemId = new Map<string, { qty: number; promoName: string }>();
   for (const fi of freeItems) {
@@ -1226,7 +1242,7 @@ export function StorefrontCartView({
       ) : null}
 
       {/* Have a Gift Card? Collapsible Redemption Card (Pack 3) */}
-      {onApplyGiftCard ? (
+      {giftCardsEnabled && onApplyGiftCard ? (
         <div
           className="overflow-hidden rounded-2xl border p-3 sm:p-3.5 shadow-2xs"
           style={{

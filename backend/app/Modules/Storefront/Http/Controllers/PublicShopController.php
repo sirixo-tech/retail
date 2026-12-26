@@ -19,6 +19,8 @@ use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
 use App\Support\BrandConfig;
+use App\Support\BusinessFeatures;
+use App\Support\PlatformConfig;
 use App\Support\ProductMedia;
 use App\Support\Tenancy\OrganizationScope;
 use App\Support\Tenancy\TenantContext;
@@ -200,6 +202,7 @@ class PublicShopController
                 $hasCoords ? $userLat : null,
                 $hasCoords ? $userLng : null,
             );
+            $giftCardsFeatureByTenant = BusinessFeatures::isEnabledForTenants($tenantIds, 'online_store.gift_cards');
 
             $enriched = [];
             foreach ($stores as $store) {
@@ -346,6 +349,10 @@ class PublicShopController
                     ? (int) $onlineStore['delivery']['freeAbovePaise']
                     : (isset($onlineStore['shipping']['free_above_paise']) ? (int) $onlineStore['shipping']['free_above_paise'] : null);
 
+                $giftVoucherSettingEnabled = ($tenantSettings['profile']['gift_voucher_enabled']
+                    ?? ($tenantSettings['gift_voucher_enabled'] ?? true)) !== false;
+                $giftCardsEnabled = ($giftCardsFeatureByTenant[(string) $store->tenant_id] ?? true) && $giftVoucherSettingEnabled;
+
                 $enriched[] = [
                     '_total_count' => $totalCount,
                     '_is_warehouse' => $isWarehouseNode,
@@ -379,6 +386,7 @@ class PublicShopController
                     'delivery_fee_paise' => max(0, $deliveryFeePaise),
                     'free_delivery_above_paise' => $freeDeliveryAbove,
                     'show_live_map' => $showLiveMap,
+                    'gift_cards_enabled' => $giftCardsEnabled,
                     'items_count' => $itemsCount,
                     'active_gateways' => $mergedGateways,
                 ];
@@ -1017,11 +1025,16 @@ class PublicShopController
                         'public_slug' => $customPath !== '' ? $customPath : $store->public_slug,
                         'city' => $store->city,
                         'address_line' => $store->address_line,
+                        'gift_cards_enabled' => BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards')
+                            && TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
                     ];
                 });
 
             return ApiResponse::ok($stores);
         }
+
+        $giftCardsEnabled = BusinessFeatures::isEnabledForTenant((string) $tenant->id, 'online_store.gift_cards')
+            && TenantSettings::flag((string) $tenant->id, 'gift_voucher_enabled');
 
         $rows = Store::query()
             ->where('tenant_id', $tenant->id)
@@ -1031,7 +1044,16 @@ class PublicShopController
                     ->orWhereNotIn('location_role', ['warehouse', 'dark_store']);
             })
             ->orderBy('name')
-            ->get(['id', 'name', 'public_slug', 'city', 'address_line']);
+            ->get(['id', 'name', 'public_slug', 'city', 'address_line'])
+            ->map(static fn (Store $store): array => [
+                'id' => $store->id,
+                'name' => $store->name,
+                'public_slug' => $store->public_slug,
+                'city' => $store->city,
+                'address_line' => $store->address_line,
+                'gift_cards_enabled' => $giftCardsEnabled,
+            ])
+            ->values();
 
         return ApiResponse::ok($rows);
     }
@@ -1073,6 +1095,10 @@ class PublicShopController
 
     public function requestOtp(Request $request, string $slug): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -1184,6 +1210,10 @@ class PublicShopController
 
     public function verifyOtp(Request $request, string $slug): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         ['store' => $store] = $this->resolveStoreWithAlias($slug);
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -1543,6 +1573,10 @@ class PublicShopController
                 $hubTenantSettingsByTid[(string) $mt->id] = is_array($mt->settings) ? $mt->settings : [];
             }
             $hubPoolAvailByStoreId = app(FulfillmentRouter::class)->evaluatePoolAvailabilityBatch($visibleStores, $hubTenantSettingsByTid);
+            $hubGiftCardsFeatureByTenant = BusinessFeatures::isEnabledForTenants(
+                $visibleStores->pluck('tenant_id')->map(static fn ($id): string => (string) $id)->unique()->values()->all(),
+                'online_store.gift_cards',
+            );
 
             $memberStoreEntries = $visibleStores->map(function (Store $store) use (
                 $tenantById,
@@ -1551,6 +1585,7 @@ class PublicShopController
                 $locByName,
                 $itemsCountByStore,
                 $hubPoolAvailByStoreId,
+                $hubGiftCardsFeatureByTenant,
                 $brandService,
                 &$rootLocationCounts,
                 &$openNowCount
@@ -1671,6 +1706,8 @@ class PublicShopController
                     'hours_label' => $avail['hours_label'] ?? null,
                     'closed_message' => $avail['closed_message'] ?? null,
                     'allow_scheduled_orders_when_closed' => (bool) ($avail['allow_scheduled_orders_when_closed'] ?? false),
+                    'gift_cards_enabled' => ($hubGiftCardsFeatureByTenant[(string) $store->tenant_id] ?? true)
+                        && (($tenantSettings['profile']['gift_voucher_enabled'] ?? ($tenantSettings['gift_voucher_enabled'] ?? true)) !== false),
                     'active_gateways' => $activeGateways,
                 ];
             });

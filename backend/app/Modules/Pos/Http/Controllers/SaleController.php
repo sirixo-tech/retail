@@ -1765,6 +1765,9 @@ class SaleController
                 if ($e->getMessage() === 'delivery.location_required') {
                     return ApiResponse::error('delivery.location_required', 'Please provide your delivery pincode or location so we can route your order to the nearest serviceable branch.', 422);
                 }
+                if ($e->getMessage() === 'feature.disabled:gift_cards') {
+                    return ApiResponse::error('feature.disabled', 'Gift cards are not enabled for this store.', 403);
+                }
                 if ($e->getMessage() === 'gift_card.disabled') {
                     return ApiResponse::error('gift_voucher.disabled', 'Gift cards are currently disabled for this store.', 422);
                 }

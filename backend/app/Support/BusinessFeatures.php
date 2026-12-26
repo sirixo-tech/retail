@@ -105,11 +105,15 @@ class BusinessFeatures
      */
     public static function tenantOverrides(string $tenantId): array
     {
-        if ($tenantId === '' || ! Schema::hasTable(self::OVERRIDES_TABLE)) {
+        if ($tenantId === '') {
             return [];
         }
 
         return Cache::remember(self::OVERRIDE_CACHE_PREFIX.$tenantId, 300, static function () use ($tenantId): array {
+            if (! Schema::hasTable(self::OVERRIDES_TABLE)) {
+                return [];
+            }
+
             return app(TenantContext::class)->withoutTenantScope(static function () use ($tenantId): array {
                 $rows = DB::table(self::OVERRIDES_TABLE)
                     ->where('tenant_id', $tenantId)
@@ -127,6 +131,92 @@ class BusinessFeatures
                 return $overrides;
             });
         });
+    }
+
+    /**
+     * Batch-resolve a single feature flag for many tenants with zero N+1 queries.
+     *
+     * @param  list<string>  $tenantIds
+     * @return array<string, bool>
+     */
+    public static function isEnabledForTenants(array $tenantIds, string $featureKey): array
+    {
+        $uniqueIds = array_values(array_unique(array_filter(
+            $tenantIds,
+            static fn ($id): bool => is_string($id) && $id !== ''
+        )));
+        if ($uniqueIds === []) {
+            return [];
+        }
+
+        $parentModule = self::moduleFor($featureKey);
+        if ($parentModule !== null) {
+            BusinessModules::warmTenantOverrides($uniqueIds);
+        }
+
+        $missing = [];
+        foreach ($uniqueIds as $tid) {
+            if (! Cache::has(self::OVERRIDE_CACHE_PREFIX.$tid)) {
+                $missing[] = $tid;
+            }
+        }
+
+        if ($missing !== []) {
+            $grouped = [];
+            foreach ($missing as $tid) {
+                $grouped[$tid] = [];
+            }
+
+            try {
+                $validKeys = array_flip(self::keys());
+                $rows = app(TenantContext::class)->withoutTenantScope(static function () use ($missing) {
+                    return DB::table(self::OVERRIDES_TABLE)
+                        ->whereIn('tenant_id', $missing)
+                        ->get(['tenant_id', 'feature_key', 'enabled']);
+                });
+                foreach ($rows as $row) {
+                    $tid = (string) $row->tenant_id;
+                    $k = (string) $row->feature_key;
+                    if (isset($validKeys[$k])) {
+                        $grouped[$tid][$k] = (bool) $row->enabled;
+                    }
+                }
+            } catch (\Throwable) {
+                // Table not yet migrated; cache empty overrides
+            }
+
+            foreach ($grouped as $tid => $overrides) {
+                Cache::put(self::OVERRIDE_CACHE_PREFIX.$tid, $overrides, 300);
+            }
+        }
+
+        $globalStates = self::globalStates();
+        $globalFeatureDefault = $globalStates[$featureKey] ?? true;
+        $globalModules = $parentModule !== null ? BusinessModules::globalStates() : [];
+        $globalParentDefault = $parentModule !== null ? ($globalModules[$parentModule] ?? true) : true;
+        $parentIsCore = $parentModule !== null && BusinessModules::isCore($parentModule);
+
+        $result = [];
+        foreach ($uniqueIds as $tid) {
+            if ($parentModule !== null && ! $parentIsCore) {
+                $modOverrides = BusinessModules::tenantOverrides($tid);
+                $parentEnabled = array_key_exists($parentModule, $modOverrides)
+                    ? (bool) $modOverrides[$parentModule]
+                    : $globalParentDefault;
+                if (! $parentEnabled) {
+                    $result[$tid] = false;
+
+                    continue;
+                }
+            }
+
+            $featOverrides = self::tenantOverrides($tid);
+            $result[$tid] = array_key_exists($featureKey, $featOverrides)
+                ? (bool) $featOverrides[$featureKey]
+                : $globalFeatureDefault;
+        }
+
+        return $result;
     }
 
     /**
@@ -162,11 +252,6 @@ class BusinessFeatures
 
     public static function isEnabledForTenant(?string $tenantId, string $featureKey): bool
     {
-        $parentModule = self::moduleFor($featureKey);
-        if ($parentModule !== null && ! BusinessModules::isEnabledForTenant($tenantId, $parentModule)) {
-            return false;
-        }
-
         $effective = self::effectiveForTenant($tenantId);
 
         return $effective[$featureKey] ?? true;

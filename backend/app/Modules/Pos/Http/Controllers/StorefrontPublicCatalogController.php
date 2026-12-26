@@ -18,6 +18,7 @@ use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
 use App\Support\ApiResponse;
+use App\Support\BusinessFeatures;
 use App\Support\BusinessModules;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
@@ -892,7 +893,7 @@ class StorefrontPublicCatalogController
             }
         }
 
-        $smsOtpEnabled = app(SmsGateway::class)->active() !== null;
+        $smsOtpEnabled = PlatformConfig::authMethods()['phone_otp'] && app(SmsGateway::class)->active() !== null;
 
         $rawConfigs = is_array($store->settings['gateway_configs'] ?? null) ? $store->settings['gateway_configs'] : [];
         $sanitizedConfigs = [];
@@ -1019,6 +1020,9 @@ class StorefrontPublicCatalogController
         $taxInclusive = $taxCalculator->isTaxInclusive($store);
         $publicGlobalTaxRates = OrderTaxCalculator::formatGlobalTaxRatesForApi($taxCfg['global_tax_rates']);
 
+        $giftCardsEnabled = BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards')
+            && TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled');
+
         return ApiResponse::ok([
             'name' => is_string($displayName) && trim($displayName) !== '' ? $displayName : $store->name,
             'slug' => $resolvedCanonicalSlug,
@@ -1063,7 +1067,8 @@ class StorefrontPublicCatalogController
             'meta_pixel_id' => $analytics['meta_pixel_id'],
             'gtm_id' => $analytics['gtm_id'],
             'online_store_module_enabled' => BusinessModules::isEnabledForTenant($store->tenant_id, 'online_store'),
-            'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
+            'gift_cards_enabled' => $giftCardsEnabled,
+            'gift_voucher_enabled' => $giftCardsEnabled,
             'gst_pricing_mode' => $taxInclusive ? 'inclusive' : 'exclusive',
             'tax_inclusive' => $taxInclusive,
             'tax_enabled' => $taxCfg['tax_enabled'],

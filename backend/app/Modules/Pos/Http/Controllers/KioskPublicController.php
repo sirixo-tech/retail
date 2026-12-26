@@ -410,6 +410,9 @@ class KioskPublicController
             if ($e->getMessage() === 'payment.amount_mismatch') {
                 return ApiResponse::error('payment.amount_mismatch', 'Verified paid amount is less than the kiosk order total.', 422);
             }
+            if ($e->getMessage() === 'feature.disabled:gift_cards') {
+                return ApiResponse::error('feature.disabled', 'Gift cards are not enabled for this store.', 403);
+            }
 
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }

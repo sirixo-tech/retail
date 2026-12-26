@@ -128,6 +128,7 @@ export default function UnifiedStorefrontCartPage() {
   const [currencySymbol, setCurrencySymbol] = useState<string>("₹");
   const [guestCheckoutEnabled, setGuestCheckoutEnabled] = useState<boolean>(true);
   const [phoneSignInEnabled, setPhoneSignInEnabled] = useState<boolean>(true);
+  const [storeGiftCardsEnabled, setStoreGiftCardsEnabled] = useState<boolean>(true);
   const [cancellationPolicyText, setCancellationPolicyText] = useState<string | null>(null);
   const [googleMapsApiKey, setGoogleMapsApiKey] = useState<string | null>(null);
 
@@ -344,6 +345,7 @@ export default function UnifiedStorefrontCartPage() {
         setCurrencySymbol(resolvedCurrency.symbol || resolvedCurrency.code || "₹");
         setGuestCheckoutEnabled(os?.basics?.guestCheckout !== false);
         setPhoneSignInEnabled(os?.basics?.phoneSignIn !== false);
+        setStoreGiftCardsEnabled(d.gift_cards_enabled !== false);
         const canonicalPolicyNotice =
           (typeof os?.returns?.policyNotice === "string" && os.returns.policyNotice.trim()) ||
           (typeof os?.returns?.policy_notice === "string" && os.returns.policy_notice.trim()) ||
@@ -496,8 +498,9 @@ export default function UnifiedStorefrontCartPage() {
         body: JSON.stringify({
           lines: entries.map(([id, qty]) => ({ store_item_id: id, qty })),
           coupon_code: appliedCouponCode || null,
-          gift_card_code: appliedGiftCardCode || null,
-          gift_card_pin: appliedGiftCardPin || null,
+          gift_card_code: storeGiftCardsEnabled && appliedGiftCardCode ? appliedGiftCardCode : null,
+          gift_card_pin:
+            storeGiftCardsEnabled && appliedGiftCardCode && appliedGiftCardPin ? appliedGiftCardPin : null,
           loyalty_points: useLoyaltyPoints && customer ? customer.loyalty_points : 0,
           delivery_slot_date: selectedSlotId ? slotDate : null,
           delivery_slot_label: selectedSlotId ? selectedSlotLabel : null,
@@ -614,6 +617,7 @@ export default function UnifiedStorefrontCartPage() {
       coupon_discount_paise: 0,
       applied_coupon: null,
       coupon_error: null,
+      gift_cards_enabled: storeGiftCardsEnabled,
       loyalty_discount_paise: 0,
       loyalty_applied_points: 0,
       loyalty_available_points: customer?.loyalty_points ?? 0,
@@ -632,7 +636,19 @@ export default function UnifiedStorefrontCartPage() {
         estimated_delivery_label: "Fast Delivery",
       },
     };
-  }, [quote, quoteSig, cartSig, cart, items, customer?.loyalty_points, deliveryPromise]);
+  }, [quote, quoteSig, cartSig, cart, items, customer?.loyalty_points, deliveryPromise, storeGiftCardsEnabled]);
+
+  const giftCardsEnabled =
+    storeGiftCardsEnabled !== false &&
+    quote?.gift_cards_enabled !== false &&
+    effectiveQuote?.gift_cards_enabled !== false;
+
+  useEffect(() => {
+    if (!giftCardsEnabled && (appliedGiftCardCode || appliedGiftCardPin)) {
+      setAppliedGiftCardCode("");
+      setAppliedGiftCardPin("");
+    }
+  }, [giftCardsEnabled, appliedGiftCardCode, appliedGiftCardPin]);
 
   // Prepaid payment return & polling
   useEffect(() => {
@@ -981,8 +997,9 @@ export default function UnifiedStorefrontCartPage() {
           delivery_slot_date: selectedSlotId ? slotDate : undefined,
           special_instructions: specialInstructions.trim() || undefined,
           coupon_code: appliedCouponCode || undefined,
-          gift_card_code: appliedGiftCardCode || undefined,
-          gift_card_pin: appliedGiftCardPin || undefined,
+          gift_card_code: giftCardsEnabled && appliedGiftCardCode ? appliedGiftCardCode : undefined,
+          gift_card_pin:
+            giftCardsEnabled && appliedGiftCardCode && appliedGiftCardPin ? appliedGiftCardPin : undefined,
           loyalty_points:
             isSignedIn && useLoyaltyPoints && quote?.loyalty_applied_points ? quote.loyalty_applied_points : undefined,
           return_url: returnUrl,
@@ -1306,16 +1323,24 @@ export default function UnifiedStorefrontCartPage() {
           storeName={storeName}
           itemCount={effectiveQuote?.item_count ?? Object.values(cart).reduce((a, b) => a + b, 0)}
           totalPaise={
-            typeof effectiveQuote?.payable_total_paise === "number"
-              ? effectiveQuote.payable_total_paise
-              : Math.max(
-                  0,
-                  (effectiveQuote?.grand_total_paise ?? 0) -
-                    (effectiveQuote?.gift_card_discount_paise ?? 0),
-                )
+            !giftCardsEnabled
+              ? (effectiveQuote?.grand_total_paise ?? 0)
+              : typeof effectiveQuote?.payable_total_paise === "number"
+                ? effectiveQuote.payable_total_paise
+                : Math.max(
+                    0,
+                    (effectiveQuote?.grand_total_paise ?? 0) -
+                      (effectiveQuote?.gift_card_discount_paise ?? 0),
+                  )
           }
-          giftCardCode={effectiveQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null)}
-          giftCardDiscountPaise={effectiveQuote?.gift_card_discount_paise ?? 0}
+          giftCardCode={
+            giftCardsEnabled
+              ? (effectiveQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null))
+              : null
+          }
+          giftCardDiscountPaise={
+            giftCardsEnabled ? (effectiveQuote?.gift_card_discount_paise ?? 0) : 0
+          }
           currencySymbol={currencySymbol}
           deliveryEtaLabel={
             deliveryPromise?.estimated_delivery_label ||
@@ -1368,9 +1393,11 @@ export default function UnifiedStorefrontCartPage() {
           appliedCouponCode={appliedCouponCode}
           onApplyCoupon={(code) => setAppliedCouponCode(code.trim().toUpperCase())}
           onRemoveCoupon={() => setAppliedCouponCode("")}
+          giftCardsEnabled={giftCardsEnabled}
           appliedGiftCardCode={appliedGiftCardCode}
           appliedGiftCardPin={appliedGiftCardPin}
           onApplyGiftCard={(code, pin) => {
+            if (!giftCardsEnabled) return;
             setAppliedGiftCardCode(code.trim().toUpperCase());
             setAppliedGiftCardPin((pin || "").trim());
           }}

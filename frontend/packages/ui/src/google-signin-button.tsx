@@ -69,22 +69,36 @@ export function GoogleSignInButton({
     let active = true;
     fetch("/api/v1/public/auth/google-config", {
       credentials: "include",
+      cache: "no-store",
       headers: { Accept: "application/json" },
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => {
         if (!active) return;
         const cfg = (body?.data ?? body) as GoogleConfig | null;
-        if (!cfg) return;
+        if (!cfg) {
+          setClientId(null);
+          setOneTapActive(false);
+          return;
+        }
         const isStaffScope = scope === "staff" || scope === "platform";
-        const enabled = isStaffScope ? cfg.enabled_for_staff : cfg.enabled_for_customers;
-        const cid = isStaffScope ? cfg.staff_web_client_id || cfg.web_client_id : cfg.web_client_id;
+        const enabled = isStaffScope ? cfg.enabled_for_staff === true : cfg.enabled_for_customers === true;
+        const cid = String(
+          (isStaffScope ? cfg.staff_web_client_id || cfg.web_client_id : cfg.web_client_id) || "",
+        ).trim();
         if (enabled && cid) {
           setClientId(cid);
-          setOneTapActive(scope === "customer" && Boolean(cfg.one_tap_enabled) && enableOneTap);
+          setOneTapActive(scope === "customer" && cfg.one_tap_enabled === true && enableOneTap);
+        } else {
+          setClientId(null);
+          setOneTapActive(false);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setClientId(null);
+        setOneTapActive(false);
+      });
     return () => {
       active = false;
     };
@@ -187,6 +201,7 @@ export function GoogleOneTapPrompt({
 
     fetch("/api/v1/public/auth/google-config", {
       credentials: "include",
+      cache: "no-store",
       headers: { Accept: "application/json" },
     })
       .then((r) => (r.ok ? r.json() : null))

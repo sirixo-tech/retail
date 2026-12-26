@@ -8,6 +8,7 @@ use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\BusinessFeatures;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
@@ -249,6 +250,9 @@ class GiftCardController
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
         app(TenantContext::class)->setTenantId((string) $store->tenant_id);
+        if (! BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards')) {
+            return ApiResponse::error('feature.disabled', 'Gift cards are not enabled for this store.', 403);
+        }
         if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
             return ApiResponse::error('gift_voucher.disabled', 'Gift cards are currently disabled for this store.', 422);
         }

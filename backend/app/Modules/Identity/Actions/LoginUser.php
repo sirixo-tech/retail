@@ -179,10 +179,12 @@ class LoginUser
             return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
         }
 
-        // FLOW-02: Enforce email verification from DB `users.email_verified_at` (not Cache-only)
+        // FLOW-02: Enforce email verification from DB `users.email_verified_at` (not stale Cache-only)
         if (PlatformConfig::signup()['require_email_verification'] && $user->kind === 'staff') {
-            $needsVerify = (bool) Cache::get('signup_needs_verify:'.$user->id)
-                || (Schema::hasColumn('users', 'email_verified_at') && $user->email_verified_at === null);
+            $hasEmailVerifiedCol = Schema::hasColumn('users', 'email_verified_at');
+            $needsVerify = $hasEmailVerifiedCol
+                ? $user->email_verified_at === null
+                : (bool) Cache::get('signup_needs_verify:'.$user->id);
             if ($needsVerify) {
                 return ApiResponse::error('auth.email_unverified', 'Confirm your email before signing in. Open the verification message we sent.', 403);
             }
@@ -364,7 +366,7 @@ class LoginUser
                 }
 
                 $selectedTenantStatus = DB::table('tenants')->where('id', $selectedTenantId)->value('status');
-                if ($selectedTenantStatus === 'pending_approval') {
+                if ($selectedTenantStatus === 'pending_approval' || Cache::get("signup_needs_approval:{$selectedTenantId}")) {
                     return ApiResponse::error('auth.pending_approval', 'This store is waiting for platform approval.', 403);
                 }
 

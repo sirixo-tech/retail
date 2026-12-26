@@ -111,11 +111,15 @@ class BusinessModules
      */
     public static function tenantOverrides(string $tenantId): array
     {
-        if ($tenantId === '' || ! Schema::hasTable('tenant_module_overrides')) {
+        if ($tenantId === '') {
             return [];
         }
 
         return Cache::remember("selfx_business_modules_overrides_v2:{$tenantId}", 300, function () use ($tenantId): array {
+            if (! Schema::hasTable('tenant_module_overrides')) {
+                return [];
+            }
+
             return app(TenantContext::class)->withoutTenantScope(function () use ($tenantId): array {
                 $rows = DB::table('tenant_module_overrides')
                     ->where('tenant_id', $tenantId)
@@ -132,6 +136,51 @@ class BusinessModules
                 return $overrides;
             });
         });
+    }
+
+    /**
+     * Batch-warm per-tenant module overrides into cache in a single SQL query (zero N+1).
+     *
+     * @param  list<string>  $tenantIds
+     */
+    public static function warmTenantOverrides(array $tenantIds): void
+    {
+        $missing = [];
+        foreach (array_unique(array_filter($tenantIds, static fn ($id): bool => is_string($id) && $id !== '')) as $tid) {
+            if (! Cache::has("selfx_business_modules_overrides_v2:{$tid}")) {
+                $missing[] = $tid;
+            }
+        }
+        if ($missing === []) {
+            return;
+        }
+
+        $grouped = [];
+        foreach ($missing as $tid) {
+            $grouped[$tid] = [];
+        }
+
+        try {
+            $validKeys = array_flip(self::keys());
+            $rows = app(TenantContext::class)->withoutTenantScope(static function () use ($missing) {
+                return DB::table('tenant_module_overrides')
+                    ->whereIn('tenant_id', $missing)
+                    ->get(['tenant_id', 'module_key', 'enabled']);
+            });
+            foreach ($rows as $row) {
+                $tid = (string) $row->tenant_id;
+                $k = (string) $row->module_key;
+                if (isset($validKeys[$k]) && ! self::isCore($k)) {
+                    $grouped[$tid][$k] = (bool) $row->enabled;
+                }
+            }
+        } catch (\Throwable) {
+            // Table not yet migrated; cache empty overrides
+        }
+
+        foreach ($grouped as $tid => $overrides) {
+            Cache::put("selfx_business_modules_overrides_v2:{$tid}", $overrides, 300);
+        }
     }
 
     /**

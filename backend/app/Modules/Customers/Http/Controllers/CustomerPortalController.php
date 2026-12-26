@@ -12,6 +12,7 @@ use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Support\Http\Controllers\SupportTicketController;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
+use App\Support\PlatformConfig;
 use App\Support\PortalTokenRevocation;
 use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
@@ -36,6 +37,10 @@ class CustomerPortalController
 
     public function requestOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'phone' => ['required', 'string', 'max:24'],
             'tenant_id' => ['nullable', 'uuid'],
@@ -149,6 +154,10 @@ class CustomerPortalController
 
     public function verifyOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'phone' => ['required', 'string', 'max:24'],
             'otp' => ['required', 'string', 'max:10'],
@@ -203,6 +212,10 @@ class CustomerPortalController
 
     public function loginWithPassword(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['email_password']) {
+            return ApiResponse::error('auth.method_disabled', 'Email & password sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'email' => ['required', 'email', 'max:180'],
             'password' => ['required', 'string', 'max:160'],

@@ -17,6 +17,7 @@ use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
+use App\Support\BusinessFeatures;
 use App\Support\TenantSettings;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -727,14 +728,18 @@ class StorefrontCartQuoteAction
         $totalSavingsPaise = $mrpSavingsPaise + $totalDiscountPaise + ($freeDeliveryAbovePaise > 0 && $subtotalPaise >= $freeDeliveryAbovePaise ? max(0, $standardFeePaise) : 0);
 
         // Gift Card preview (read-only lookup)
+        $giftCardsFeatureEnabled = BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards');
+        $giftCardsEnabled = $giftCardsFeatureEnabled && TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled');
         $giftCardDiscountPaise = 0;
         $appliedGiftCard = null;
         $giftCardError = null;
         $cleanGc = strtoupper(trim((string) ($giftCardCode ?? '')));
-        if ($cleanGc !== '' && $grandTotalPaise > 0) {
-            if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
+        if ($cleanGc !== '') {
+            if (! $giftCardsFeatureEnabled) {
+                $giftCardError = 'Gift cards are not enabled for this store.';
+            } elseif (! $giftCardsEnabled) {
                 $giftCardError = 'Gift cards are currently disabled for this store.';
-            } else {
+            } elseif ($grandTotalPaise > 0) {
                 $gcLookup = app(GiftCardService::class)->lookup((string) $store->tenant_id, $cleanGc, $giftCardPin);
                 if (! empty($gcLookup['valid']) && isset($gcLookup['card'])) {
                     $gcCard = $gcLookup['card'];
@@ -799,6 +804,7 @@ class StorefrontCartQuoteAction
             'coupon_discount_paise' => $couponDiscountPaise,
             'applied_coupon' => $appliedCoupon,
             'coupon_error' => $couponError,
+            'gift_cards_enabled' => $giftCardsEnabled,
             'gift_card_discount_paise' => $giftCardDiscountPaise,
             'applied_gift_card' => $appliedGiftCard,
             'gift_card_error' => $giftCardError,

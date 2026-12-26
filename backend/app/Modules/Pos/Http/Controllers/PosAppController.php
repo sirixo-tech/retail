@@ -10,6 +10,7 @@ use App\Modules\Identity\Support\Totp;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
+use App\Modules\Notifications\PlatformMailer;
 use App\Modules\Notifications\SmsGateway;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Models\Plan;
@@ -31,12 +32,14 @@ use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use App\Support\Tenancy\TenantScope;
 use App\Support\TenantSettings;
+use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -65,6 +68,10 @@ class PosAppController
      */
     public function tokenLogin(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['email_password']) {
+            return ApiResponse::error('auth.method_disabled', 'Email sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'identifier' => ['required_without:email', 'nullable', 'string', 'max:180'],
             'email' => ['required_without:identifier', 'nullable', 'string', 'max:180'],
@@ -150,6 +157,10 @@ class PosAppController
             'seed_demo' => ['nullable', 'boolean'],
             'device_name' => ['nullable', 'string', 'max:120'],
         ]);
+
+        if (! empty($data['otp']) && ! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile sign-in is turned off by the platform.', 403);
+        }
 
         return $this->tenantContext->withoutTenantScope(function () use ($data) {
             $normalizedPhone = null;
@@ -287,24 +298,47 @@ class PosAppController
                 $seededDemoCount = (int) ($seedSummary['seeded_demo_count'] ?? 0);
             }
 
-            $generalCfg = PlatformConfig::all()['general'] ?? [];
-            $requireApproval = (bool) ($generalCfg['require_admin_approval'] ?? false);
-            $requireEmailVerify = (bool) ($generalCfg['require_email_verification'] ?? false);
+            $signup = PlatformConfig::signup();
+            $requireApproval = $signup['require_admin_approval'];
+            $requireEmailVerify = $signup['require_email_verification'];
+            $verificationSent = false;
 
-            // SEC-07: Enforce require_admin_approval and require_email_verification on POS tenant self-registration
+            // Enforce Super Admin signup approval, email verification & admin alert identically to AuthController
             if ($requireApproval) {
                 DB::table('tenants')->where('id', $tenant->id)->update([
-                    'status' => 'suspended',
+                    'status' => 'pending_approval',
                     'updated_at' => now(),
                 ]);
-                Cache::put("signup_needs_approval:{$tenant->id}", true, now()->addDays(30));
             }
+
+            $consoleBaseUrl = UrlResolver::consoleUrl('', (string) $tenant->id);
+            $adminBaseUrl = UrlResolver::adminUrl();
+
             if ($requireEmailVerify) {
-                DB::table('users')->where('id', $ownerUser->id)->update([
-                    'email_verified_at' => null,
-                    'updated_at' => now(),
-                ]);
+                if (Schema::hasColumn('users', 'email_verified_at')) {
+                    DB::table('users')->where('id', $ownerUser->id)->update([
+                        'email_verified_at' => null,
+                        'updated_at' => now(),
+                    ]);
+                }
+                $verifyToken = Str::random(48);
+                Cache::put('store_email_verify:'.$verifyToken, (string) $ownerUser->id, now()->addDays(3));
                 Cache::put("signup_needs_verify:{$ownerUser->id}", true, now()->addDays(14));
+                try {
+                    $mailer = app(PlatformMailer::class);
+                    if ($mailer->applyConfig()) {
+                        $link = $consoleBaseUrl.'/login?verify='.$verifyToken;
+                        Mail::raw(
+                            "Confirm {$data['email']} before signing in to {$businessName}.\n\n{$link}\n\nThis link expires in 3 days.",
+                            function ($message) use ($data, $businessName): void {
+                                $message->to($data['email'])->subject("Confirm your email for {$businessName}");
+                            },
+                        );
+                        $verificationSent = true;
+                    }
+                } catch (\Throwable) {
+                    $verificationSent = false;
+                }
             } elseif (Schema::hasColumn('users', 'email_verified_at')) {
                 DB::table('users')->where('id', $ownerUser->id)->update([
                     'email_verified_at' => now(),
@@ -312,15 +346,81 @@ class PosAppController
                 ]);
             }
 
+            try {
+                $mailer = app(PlatformMailer::class);
+                $consoleUrl = $consoleBaseUrl.'/login';
+                $adminTenantUrl = $adminBaseUrl.'/tenants';
+
+                if (! empty($data['email'])) {
+                    $mailer->sendTemplate(
+                        'tenant_welcome',
+                        (string) $data['email'],
+                        [
+                            'owner_name' => trim((string) $data['owner_name']),
+                            'owner_email' => (string) $data['email'],
+                            'tenant_name' => $businessName,
+                            'console_url' => $consoleUrl,
+                            'platform_name' => 'SelfX Retail Cloud',
+                            'action_label' => 'Open Retail Console',
+                            'action_url' => $consoleUrl,
+                        ],
+                        (string) $tenant->id,
+                        (string) $tenant->id,
+                    );
+                }
+
+                if ($signup['email_admin_on_signup']) {
+                    $companyEmail = $mailer->getCompanyNotificationEmail();
+                    if ($companyEmail) {
+                        $mailer->sendTemplate(
+                            'company_merchant_registered',
+                            $companyEmail,
+                            [
+                                'tenant_name' => $businessName,
+                                'owner_name' => trim((string) $data['owner_name']),
+                                'owner_email' => (string) $data['email'],
+                                'owner_phone' => $normalizedPhone ?? 'N/A',
+                                'plan_name' => ucfirst($planCode),
+                                'registered_at' => now()->format('d M Y, h:i A'),
+                                'admin_tenant_url' => $adminTenantUrl,
+                                'action_label' => 'View in Super Admin',
+                                'action_url' => $adminTenantUrl,
+                            ],
+                            (string) $tenant->id,
+                            (string) $tenant->id,
+                        );
+                    }
+                }
+            } catch (\Throwable) {
+                // Non-blocking notification dispatch
+            }
+
             if ($requireApproval || $requireEmailVerify) {
+                if ($requireEmailVerify && $requireApproval) {
+                    $message = $verificationSent
+                        ? 'Store created. Confirm your email, then wait for platform approval before you can sign in.'
+                        : 'Store created. Email confirmation is required, but the verification message could not be sent. Ask the platform admin to check mail settings.';
+                } elseif ($requireEmailVerify) {
+                    $message = $verificationSent
+                        ? 'Store created. Confirm the email we sent before you can sign in.'
+                        : 'Store created, but the verification email could not be sent. Ask the platform admin to check mail settings.';
+                } else {
+                    $message = 'Store created. A platform admin must approve it before you can sign in.';
+                }
+
                 return ApiResponse::ok([
                     'pending_approval' => $requireApproval,
+                    'approval_required' => $requireApproval,
                     'requires_email_verification' => $requireEmailVerify,
+                    'verification_required' => $requireEmailVerify,
+                    'verification_sent' => $verificationSent,
                     'seeded_demo_count' => $seededDemoCount,
+                    'message' => $message,
                     'tenant' => [
                         'id' => (string) $tenant->id,
                         'name' => (string) $tenant->name,
                         'slug' => (string) $tenant->slug,
+                        'status' => $requireApproval ? 'pending_approval' : (string) $tenant->status,
                     ],
                     'user' => [
                         'id' => (string) $ownerUser->id,
@@ -360,6 +460,9 @@ class PosAppController
             'phone' => ['required', 'string', 'max:20'],
             'purpose' => ['required', 'in:staff,register'],
         ]);
+        if ($data['purpose'] === 'register' && (PlatformConfig::all()['general']['allow_self_registration'] ?? true) === false) {
+            return ApiResponse::error('auth.method_disabled', 'New store registration is turned off.', 403);
+        }
 
         $phone = PhoneNumber::digits((string) $data['phone']);
         if (strlen($phone) !== 10) {
@@ -1367,8 +1470,11 @@ class PosAppController
             'is_default' => (bool) ($g->is_default ?? false),
         ])->values()->all();
 
+        $giftCardsEnabled = BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards')
+            && TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled');
         $tenderFlags = [
-            'gift_voucher_enabled' => TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled'),
+            'gift_voucher_enabled' => $giftCardsEnabled,
+            'gift_cards_enabled' => $giftCardsEnabled,
             'has_dynamic_qr' => count(array_intersect(array_map('strtolower', $gateways), ['phonepe', 'paytm', 'razorpay', 'stripe'])) > 0,
             'has_manual_upi' => in_array('upi_qr', array_map('strtolower', $gateways), true),
         ];
@@ -1864,12 +1970,15 @@ class PosAppController
             return ApiResponse::error('auth.forbidden', 'This account cannot sign in to SelfX POS.', 403);
         }
 
-        // SEC-07: Enforce email verification when enabled or flagged on signup
-        $generalCfg = PlatformConfig::all()['general'] ?? [];
-        $needsEmailVerify = Cache::get("signup_needs_verify:{$user->id}")
-            || ((bool) ($generalCfg['require_email_verification'] ?? false) && Schema::hasColumn('users', 'email_verified_at') && $user->email_verified_at === null);
+        // SEC-07: Enforce email verification when enabled under Super Admin signup settings
+        $signupCfg = PlatformConfig::signup();
+        $hasEmailVerifiedCol = Schema::hasColumn('users', 'email_verified_at');
+        $needsEmailVerify = $signupCfg['require_email_verification']
+            && ($hasEmailVerifiedCol
+                ? $user->email_verified_at === null
+                : (bool) Cache::get("signup_needs_verify:{$user->id}"));
         if (! $skipTwoFactor && $needsEmailVerify) {
-            return ApiResponse::error('auth.email_unverified', 'Verify your email address before signing in.', 403);
+            return ApiResponse::error('auth.email_unverified', 'Confirm your email before signing in. Open the verification message we sent.', 403);
         }
 
         // SEC-07: Enforce 2FA (TOTP) when enabled on the user account
@@ -1898,8 +2007,14 @@ class PosAppController
 
         $primaryProfile = $profiles->first();
         $tenant = DB::table('tenants')->where('id', $primaryProfile->tenant_id)->first();
-        if (! $tenant || in_array((string) $tenant->status, ['suspended', 'archived', 'pending_approval'], true) || Cache::get("signup_needs_approval:{$primaryProfile->tenant_id}")) {
-            return ApiResponse::error('tenant.suspended', 'This store workspace is currently suspended or pending approval.', 403);
+        if (! $tenant) {
+            return ApiResponse::error('tenant.suspended', 'This store workspace is currently unavailable.', 403);
+        }
+        if ((string) $tenant->status === 'pending_approval' || Cache::get("signup_needs_approval:{$primaryProfile->tenant_id}")) {
+            return ApiResponse::error('auth.pending_approval', 'This store is waiting for platform approval.', 403);
+        }
+        if (in_array((string) $tenant->status, ['suspended', 'archived'], true)) {
+            return ApiResponse::error('tenant.suspended', 'This store workspace is currently suspended.', 403);
         }
 
         if ($tenant->kind === 'organization') {

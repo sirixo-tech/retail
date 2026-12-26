@@ -66,6 +66,7 @@ export interface PublicStoreSummary {
   pincode?: string | null;
   lat?: number | null;
   lng?: number | null;
+  gift_cards_enabled?: boolean;
 }
 
 export interface OnlineStoreSettingsPayload {

@@ -74266,6 +74266,39 @@
                 ]
             }
         },
+        "/api/v1/public/auth-methods": {
+            "get": {
+                "operationId": "get_public_auth_methods",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Methods (Auth)",
+                "description": "Retrieves `/api/v1/public/auth-methods` under Public & Storefront (`AuthController@methods`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/public/auth/google-config": {
             "get": {
                 "operationId": "get_public_auth_google_config",
@@ -74301,7 +74334,7 @@
         },
         "/api/v1/public/auth/methods": {
             "get": {
-                "operationId": "get_public_auth_methods",
+                "operationId": "get_public_auth_methods_2",
                 "tags": [
                     "Public & Storefront"
                 ],
@@ -115894,7 +115927,7 @@
             }
         }
     },
-    "x-total-endpoints": 957,
-    "x-total-paths": 957,
-    "x-total-operations": 1188
+    "x-total-endpoints": 958,
+    "x-total-paths": 958,
+    "x-total-operations": 1189
 }

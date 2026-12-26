@@ -30,6 +30,7 @@ use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\AuditLog;
+use App\Support\BusinessFeatures;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Support\Carbon;
@@ -980,6 +981,9 @@ class PlaceOrder
             $isFullyPaidByGiftCard = false;
             $giftCardCodeIn = is_array($addressData) ? trim((string) ($addressData['gift_card_code'] ?? '')) : '';
             $giftCardPinIn = is_array($addressData) ? (isset($addressData['gift_card_pin']) ? trim((string) $addressData['gift_card_pin']) : null) : null;
+            if ($giftCardCodeIn !== '' && ! BusinessFeatures::isEnabledForTenant((string) $store->tenant_id, 'online_store.gift_cards')) {
+                throw new RuntimeException('feature.disabled:gift_cards');
+            }
             if ($giftCardCodeIn !== '' && $finalTotal > 0 && Schema::hasTable('gift_cards')) {
                 if (! TenantSettings::flag((string) $store->tenant_id, 'gift_voucher_enabled')) {
                     throw new RuntimeException('gift_card.disabled');

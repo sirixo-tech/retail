@@ -240,6 +240,7 @@ class TenantController
             return ApiResponse::error('conflict.not_provisioned', 'Finish provisioning before reactivating.', 409);
         }
         $tenant->update(['status' => 'active']);
+        Cache::forget("signup_needs_approval:{$tenant->id}");
         AuditLog::write($tenant->id, $request->user()?->id, 'platform.tenant_reactivated', $tenant->slug);
 
         return ApiResponse::ok($this->detailedResource($tenant->fresh()->load('subscription.plan')));

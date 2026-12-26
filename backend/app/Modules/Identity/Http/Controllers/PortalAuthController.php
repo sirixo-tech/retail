@@ -13,6 +13,7 @@ use App\Modules\Tenancy\Http\Controllers\FranchiseController;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BusinessModules;
+use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -72,6 +73,10 @@ final class PortalAuthController extends Controller
      */
     public function requestOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'portal' => ['required', 'in:customer,franchise,driver,supplier'],
             'identifier' => ['required', 'string', 'max:190'],
@@ -232,6 +237,10 @@ final class PortalAuthController extends Controller
      */
     public function verifyOtp(Request $request): JsonResponse
     {
+        if (! PlatformConfig::authMethods()['phone_otp']) {
+            return ApiResponse::error('auth.method_disabled', 'Mobile OTP sign-in is turned off by the platform.', 403);
+        }
+
         $data = $request->validate([
             'portal' => ['required', 'in:customer,franchise,driver,supplier'],
             'identifier' => ['required', 'string', 'max:190'],

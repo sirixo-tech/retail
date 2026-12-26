@@ -174,6 +174,7 @@ export interface CartQuote {
     discount_paise: number;
   } | null;
   coupon_error: string | null;
+  gift_cards_enabled?: boolean;
   gift_card_discount_paise?: number;
   applied_gift_card?: AppliedGiftCardInfo | null;
   gift_card_error?: string | null;

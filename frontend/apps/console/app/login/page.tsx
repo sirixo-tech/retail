@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   Globe,
+  Info,
   Lock,
   Mail,
   MapPin,
@@ -219,7 +220,16 @@ export default function LoginPage() {
 
   // Tab Mode & Registration State
   const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [regSuccess, setRegSuccessState] = useState<string | null>(null);
+  const [regHeldSummary, setRegHeldSummary] = useState<{
+    message: string;
+    verificationRequired: boolean;
+    approvalRequired: boolean;
+    email?: string;
+  } | null>(null);
+  const [registrationDisabledNotice, setRegistrationDisabledNotice] = useState<string | null>(null);
   const setRegSuccess = (msg: string | null) => {
+    setRegSuccessState(msg);
     if (msg) notify.success(msg);
   };
   const [businessName, setBusinessName] = useState("");
@@ -230,7 +240,13 @@ export default function LoginPage() {
   const [regPassword, setRegPassword] = useState("");
   const [storeType, setStoreType] = useState("Supermarket & Grocery");
   const [regSubmitting, setRegSubmitting] = useState(false);
-  const [methods, setMethods] = useState({ email_password: true, phone_otp: true, allow_registration: true });
+  const [methods, setMethods] = useState({
+    email_password: true,
+    phone_otp: true,
+    allow_registration: true,
+    require_email_verification: false,
+    require_admin_approval: false,
+  });
   const [landingEnabled, setLandingEnabled] = useState(true);
   const [signMethod, setSignMethod] = useState<"email" | "phone">("email");
   const [loginPhone, setLoginPhone] = useState("");
@@ -298,28 +314,70 @@ export default function LoginPage() {
     }
 
     const requestedMode = params.get("mode");
+    const requestedRegister = requestedMode === "register";
     const requestedStore = params.get("store")?.trim();
-    if (requestedMode === "register") {
-      setMode("register");
-    }
     if (requestedStore) {
       handleBusinessNameChange(requestedStore);
     }
 
-    fetch("/api/v1/public/auth/methods", { headers: { Accept: "application/json" } })
+    fetch("/api/v1/public/auth/methods", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    })
       .then((r) => (r.ok ? r.json() : null))
-      .then((body: { data?: { email_password?: boolean; phone_otp?: boolean; allow_registration?: boolean } } | null) => {
-        if (!body?.data) return;
-        const emailOn = body.data.email_password !== false;
-        const phoneOn = body.data.phone_otp !== false;
-        const allowRegistration = body.data.allow_registration !== false;
-        setMethods({ email_password: emailOn, phone_otp: phoneOn, allow_registration: allowRegistration });
-        if (!emailOn && phoneOn) setSignMethod("phone");
-        if (!allowRegistration) setMode("signin");
-      })
-      .catch(() => {});
+      .then(
+        (
+          body: {
+            data?: {
+              email_password?: boolean;
+              phone_otp?: boolean;
+              allow_registration?: boolean;
+              require_email_verification?: boolean;
+              require_admin_approval?: boolean;
+            };
+          } | null,
+        ) => {
+          if (!body?.data) {
+            if (requestedRegister) setMode("register");
+            return;
+          }
+          const emailOn = body.data.email_password !== false;
+          const phoneOn = body.data.phone_otp !== false;
+          const allowRegistration = body.data.allow_registration !== false;
+          const requireEmailVerification = body.data.require_email_verification === true;
+          const requireAdminApproval = body.data.require_admin_approval === true;
+          setMethods({
+            email_password: emailOn,
+            phone_otp: phoneOn,
+            allow_registration: allowRegistration,
+            require_email_verification: requireEmailVerification,
+            require_admin_approval: requireAdminApproval,
+          });
+          if (!emailOn && phoneOn) {
+            setSignMethod("phone");
+          } else if (emailOn && !phoneOn) {
+            setSignMethod("email");
+          }
+          if (!allowRegistration) {
+            setMode("signin");
+            if (requestedRegister) {
+              setRegistrationDisabledNotice(
+                "Self-registration is currently turned off by your platform administrator. Sign in with an existing account or contact support for access.",
+              );
+            }
+          } else {
+            setRegistrationDisabledNotice(null);
+            if (requestedRegister) {
+              setMode("register");
+            }
+          }
+        },
+      )
+      .catch(() => {
+        if (requestedRegister) setMode("register");
+      });
 
-    fetch("/api/v1/public/landing-cms", { headers: { Accept: "application/json" } })
+    fetch("/api/v1/public/landing-cms", { cache: "no-store", headers: { Accept: "application/json" } })
       .then((r) => (r.ok ? r.json() : null))
       .then((body: { data?: { landing_cms?: { enabled?: boolean } } } | null) => {
         if (body?.data?.landing_cms) {
@@ -328,6 +386,17 @@ export default function LoginPage() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!methods.allow_registration && mode === "register") {
+      setMode("signin");
+    }
+    if (!methods.email_password && methods.phone_otp && signMethod !== "phone") {
+      setSignMethod("phone");
+    } else if (methods.email_password && !methods.phone_otp && signMethod !== "email") {
+      setSignMethod("email");
+    }
+  }, [methods.allow_registration, methods.email_password, methods.phone_otp, mode, signMethod]);
 
   function handleBusinessNameChange(name: string) {
     setBusinessName(name);
@@ -341,6 +410,7 @@ export default function LoginPage() {
   }
 
   async function sendRegCode() {
+    if (!methods.phone_otp) return;
     const rawDigits = phone.replace(/\D/g, "");
     if (rawDigits.length < 10) {
       setError("Please enter a valid 10-digit mobile number.");
@@ -433,8 +503,16 @@ export default function LoginPage() {
 
   async function onRegister(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!methods.allow_registration) {
+      setMode("signin");
+      setRegistrationDisabledNotice(
+        "Self-registration is currently turned off by your platform administrator. Sign in with an existing account or contact support for access.",
+      );
+      return;
+    }
     setError(null);
     setRegSuccess(null);
+    setRegHeldSummary(null);
     setRegSubmitting(true);
 
     try {
@@ -460,8 +538,8 @@ export default function LoginPage() {
           owner_name: ownerName,
           email: regEmail,
           phone: phone || undefined,
-          otp: regOtp || undefined,
-          firebase_id_token: regFirebaseToken || undefined,
+          otp: methods.phone_otp ? (regOtp || undefined) : undefined,
+          firebase_id_token: methods.phone_otp ? (regFirebaseToken || undefined) : undefined,
           password: regPassword,
           store_type: storeType,
         }),
@@ -473,9 +551,20 @@ export default function LoginPage() {
         return;
       }
 
-      const held = Boolean(body?.data?.verification_required || body?.data?.approval_required);
-      setRegSuccess(body?.data?.message ?? "Store workspace created successfully.");
-      if (!held) {
+      const verificationRequired = Boolean(body?.data?.verification_required);
+      const approvalRequired = Boolean(body?.data?.approval_required);
+      const held = verificationRequired || approvalRequired;
+      const successMessage = body?.data?.message ?? "Store workspace created successfully.";
+      setRegSuccess(successMessage);
+      if (held) {
+        setRegHeldSummary({
+          message: successMessage,
+          verificationRequired,
+          approvalRequired,
+          email: regEmail.trim() || undefined,
+        });
+        setRegPassword("");
+      } else {
         setTimeout(() => {
           window.location.href = "/";
         }, 900);
@@ -974,7 +1063,7 @@ export default function LoginPage() {
       setResetToken("");
       setResetError(null);
       setMode("signin");
-      setSignMethod("email");
+      setSignMethod(methods.email_password ? "email" : "phone");
       setAuthView("login");
       if (typeof window !== "undefined") {
         window.history.replaceState({}, "", "/login");
@@ -1660,44 +1749,61 @@ export default function LoginPage() {
                   exit={{ opacity: 0, x: 16 }}
                   transition={{ duration: 0.18, ease: "easeOut" }}
                 >
-                  {/* Top Tabs: Sign In / Create Account */}
-              <div className={styles.segmented} role="tablist" aria-label="Authentication mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "signin"}
-                  onClick={() => {
-                    setMode("signin");
-                    setError(null);
-                    setRegSuccess(null);
-                  }}
-                  className={`${styles.segmentedBtn} ${mode === "signin" ? styles.segmentedBtnActive : ""}`}
-                >
-                  Sign In
-                </button>
-                {methods.allow_registration ? (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === "register"}
-                    onClick={() => {
-                      setMode("register");
-                      setError(null);
-                      setRegSuccess(null);
-                    }}
-                    className={`${styles.segmentedBtn} ${mode === "register" ? styles.segmentedBtnActive : ""}`}
-                  >
-                    Create Account
-                  </button>
-                ) : null}
-              </div>
+                  {/* Top Tabs: Sign In / Create Account (only shown when self-registration is enabled) */}
+                  {methods.allow_registration ? (
+                    <div className={styles.segmented} role="tablist" aria-label="Authentication mode">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "signin"}
+                        onClick={() => {
+                          setMode("signin");
+                          setError(null);
+                          setRegSuccess(null);
+                          setRegHeldSummary(null);
+                        }}
+                        className={`${styles.segmentedBtn} ${mode === "signin" ? styles.segmentedBtnActive : ""}`}
+                      >
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "register"}
+                        onClick={() => {
+                          setMode("register");
+                          setError(null);
+                          setRegSuccess(null);
+                          setRegHeldSummary(null);
+                          setRegistrationDisabledNotice(null);
+                        }}
+                        className={`${styles.segmentedBtn} ${mode === "register" ? styles.segmentedBtnActive : ""}`}
+                      >
+                        Create Account
+                      </button>
+                    </div>
+                  ) : null}
 
-              {mode === "signin" ? (
+              {mode === "signin" || !methods.allow_registration ? (
                 <div>
                   <h1 className={styles.cardHeading}>Sign in to store</h1>
                   <p className={styles.cardHelper}>
                     Enter your staff credentials. Your registered store &amp; branch will load automatically.
                   </p>
+
+                  {registrationDisabledNotice ? (
+                    <div role="status" className={styles.infoBanner}>
+                      <Info size={15} className="mt-0.5 shrink-0" />
+                      <span>{registrationDisabledNotice}</span>
+                    </div>
+                  ) : null}
+
+                  {regSuccess ? (
+                    <div role="status" aria-live="polite" className={styles.successBanner}>
+                      <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+                      <span>{regSuccess}</span>
+                    </div>
+                  ) : null}
 
                   {/* Email / Mobile Toggle */}
                   {methods.email_password && methods.phone_otp ? (
@@ -1810,20 +1916,8 @@ export default function LoginPage() {
                           </>
                         )}
                       </button>
-
-                      {methods.allow_registration ? (
-                        <div className={styles.bottomLinkWrap}>
-                          <button
-                            type="button"
-                            onClick={() => setMode("register")}
-                            className={styles.bottomLink}
-                          >
-                            Don&apos;t have a workspace? Create your store account →
-                          </button>
-                        </div>
-                      ) : null}
                     </form>
-                  ) : (
+                  ) : methods.email_password ? (
                     <form onSubmit={onSubmit} className="mt-4 space-y-3">
                       <div className={styles.fieldGroup}>
                         <label className={styles.label} htmlFor="email">
@@ -1966,36 +2060,78 @@ export default function LoginPage() {
                           )}
                         </button>
                       </div>
-
-                      <GoogleSignInButton
-                        scope="staff"
-                        onSuccess={(payload) => {
-                          if (payload?.two_factor) {
-                            setTwoFactor(true);
-                            return;
-                          }
-                          const userKind = payload?.kind || payload?.profile?.kind;
-                          if (userKind === "platform") {
-                            window.location.href = resolveSuperAdminHomeUrl();
-                            return;
-                          }
-                          window.location.replace("/");
-                        }}
-                      />
-
-                      {methods.allow_registration ? (
-                        <div className={styles.bottomLinkWrap}>
-                          <button
-                            type="button"
-                            onClick={() => setMode("register")}
-                            className={styles.bottomLink}
-                          >
-                            Don&apos;t have a workspace? Create your store account →
-                          </button>
-                        </div>
-                      ) : null}
                     </form>
+                  ) : (
+                    <div role="status" className={styles.infoBanner}>
+                      <Info size={15} className="mt-0.5 shrink-0" />
+                      <span>
+                        Email password and mobile OTP sign-in are currently disabled by your platform administrator.
+                      </span>
+                    </div>
                   )}
+
+                  <GoogleSignInButton
+                    scope="staff"
+                    className="mt-3"
+                    onSuccess={(payload) => {
+                      if (payload?.two_factor) {
+                        setTwoFactor(true);
+                        return;
+                      }
+                      const userKind = payload?.kind || payload?.profile?.kind;
+                      if (userKind === "platform") {
+                        window.location.href = resolveSuperAdminHomeUrl();
+                        return;
+                      }
+                      const perms: string[] = payload?.permissions ?? payload?.profile?.permissions ?? [];
+                      const isMainOwner =
+                        perms.includes("*") ||
+                        String(payload?.role ?? payload?.profile?.role ?? "").toLowerCase() === "owner";
+                      if (!isMainOwner && Boolean(payload?.is_supplier ?? payload?.profile?.is_supplier)) {
+                        window.location.href = "/suppliers/dashboard";
+                        return;
+                      }
+                      const isFranchiseeUser =
+                        !isMainOwner && Boolean(payload?.is_franchisee ?? payload?.profile?.is_franchisee);
+                      const franchiseConsoleAllowed =
+                        (payload?.franchise_access_policy?.store_console_enabled ??
+                          payload?.profile?.franchise_access_policy?.store_console_enabled) !== false;
+                      if (isFranchiseeUser && !franchiseConsoleAllowed) {
+                        window.location.href = "/franchise-portal";
+                        return;
+                      }
+                      const returnedBranches =
+                        payload?.branches ??
+                        payload?.stores ??
+                        payload?.profile?.branches ??
+                        payload?.profile?.stores ??
+                        [];
+                      if (returnedBranches.length > 0) {
+                        setBranches(returnedBranches);
+                        setUserName(payload?.name ?? payload?.profile?.name ?? "Retailer");
+                        setActiveStoreIdDisplay(payload?.store_id ?? returnedBranches[0]?.store_id ?? null);
+                        return;
+                      }
+                      window.location.replace("/");
+                    }}
+                  />
+
+                  {methods.allow_registration ? (
+                    <div className={styles.bottomLinkWrap}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode("register");
+                          setRegSuccess(null);
+                          setRegHeldSummary(null);
+                          setRegistrationDisabledNotice(null);
+                        }}
+                        className={styles.bottomLink}
+                      >
+                        Don&apos;t have a workspace? Create your store account →
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : (
                 /* Create Account / Registration Flow (existing fields & handlers preserved) */
@@ -2005,7 +2141,60 @@ export default function LoginPage() {
                     Launch your retail merchant workspace, registers, and inventory in seconds.
                   </p>
 
-                  <form onSubmit={onRegister} className="mt-5 space-y-3.5">
+                  {regHeldSummary ? (
+                    <div className="mt-4 space-y-4">
+                      <div role="status" aria-live="polite" className={styles.successBanner} style={{ marginTop: 0 }}>
+                        <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+                        <div className="space-y-1">
+                          <p className="font-bold">
+                            {regHeldSummary.verificationRequired && regHeldSummary.approvalRequired
+                              ? "Email verification & admin approval required"
+                              : regHeldSummary.verificationRequired
+                                ? "Check your inbox to verify your email"
+                                : "Workspace submitted for admin approval"}
+                          </p>
+                          <p className="font-medium">{regHeldSummary.message}</p>
+                          {regHeldSummary.email ? (
+                            <p className="text-[11px] opacity-85">Account email: {regHeldSummary.email}</p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (regHeldSummary.email) setEmailValue(regHeldSummary.email);
+                          setMode("signin");
+                        }}
+                        className={styles.primaryBtn}
+                      >
+                        <span>Back to Sign In</span>
+                        <ArrowRight size={17} />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {methods.require_email_verification || methods.require_admin_approval ? (
+                        <div role="status" className={styles.infoBanner}>
+                          <Info size={15} className="mt-0.5 shrink-0" />
+                          <span>
+                            {methods.require_email_verification && methods.require_admin_approval
+                              ? "New store accounts require email confirmation and Super Admin approval before first sign-in."
+                              : methods.require_email_verification
+                                ? "You will need to confirm your work email address before your first sign-in."
+                                : "New store accounts require Super Admin approval before your first sign-in."}
+                          </span>
+                        </div>
+                      ) : null}
+
+                      {regSuccess ? (
+                        <div role="status" aria-live="polite" className={styles.successBanner}>
+                          <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
+                          <span>{regSuccess}</span>
+                        </div>
+                      ) : null}
+
+                      <form onSubmit={onRegister} className="mt-5 space-y-3.5">
                     <div className={styles.fieldGroup}>
                       <label className={styles.label} htmlFor="reg-business">
                         Business / Store Name *
@@ -2226,6 +2415,8 @@ export default function LoginPage() {
                       </button>
                     </div>
                   </form>
+                    </>
+                  )}
                 </div>
               )}
                 </motion.div>

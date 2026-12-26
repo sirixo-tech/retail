@@ -11,6 +11,7 @@ use App\Modules\Notifications\SmsGateway;
 use App\Modules\Plans\Models\Plan;
 use App\Modules\Plans\Models\PlanPrice;
 use App\Modules\Tenancy\Actions\CreateTenant;
+use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
@@ -19,6 +20,7 @@ use App\Support\BrandConfig;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
+use App\Support\Tenancy\TenantScope;
 use App\Support\TenantSettings;
 use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
@@ -60,6 +62,12 @@ class AuthController
             'billing_cycle' => ['nullable', 'string', 'in:monthly,annual,yearly,quarterly'],
             'cycle' => ['nullable', 'string', 'in:monthly,annual,yearly,quarterly'],
         ]);
+
+        if (! empty($data['firebase_id_token']) || ! empty($data['otp'])) {
+            if (! PlatformConfig::authMethods()['phone_otp']) {
+                return ApiResponse::error('auth.method_disabled', 'Mobile sign-in is turned off by the platform.', 403);
+            }
+        }
 
         if (! empty($data['firebase_id_token'])) {
             $firebase = app(SmsGateway::class)->publicFirebase();
@@ -120,97 +128,162 @@ class AuthController
             return ApiResponse::error('validation.failed', 'That store subdomain is reserved. Please choose another.', 422);
         }
 
-        // Deduplicate slug if exists or reserved
-        $baseSlug = $slug;
-        $counter = 1;
-        while (
-            Tenant::query()->where('slug', $slug)->exists()
-            || BrandConfig::isReservedSubdomain($slug)
-        ) {
-            $slug = $baseSlug.'-'.(++$counter);
-        }
+        $signup = PlatformConfig::signup();
+        $tenantContext = app(TenantContext::class);
 
-        // FLOW-02 / R2-H10: Honor requested plan_code and billing_cycle without downgrading 'annual' to 'monthly'
-        $requestedCycle = strtolower(trim((string) ($data['billing_cycle'] ?? $data['cycle'] ?? 'monthly')));
-        $cycleCandidates = in_array($requestedCycle, ['annual', 'yearly'], true)
-            ? ['annual', 'yearly']
-            : [$requestedCycle];
-        $requestedPlanCode = ! empty($data['plan_code']) ? strtolower(trim((string) $data['plan_code'])) : null;
+        $provisioned = $tenantContext->withoutTenantScope(function () use ($data, $businessName, $slug, $signup): array {
+            // Deduplicate slug if exists or reserved
+            $baseSlug = $slug;
+            $counter = 1;
+            while (
+                Tenant::query()->where('slug', $slug)->exists()
+                || DB::table('reserved_slugs')->where('slug', $slug)->exists()
+                || BrandConfig::isReservedSubdomain($slug)
+            ) {
+                $slug = $baseSlug.'-'.(++$counter);
+            }
 
-        $selectedPlan = null;
-        if ($requestedPlanCode !== null) {
-            $selectedPlan = Plan::query()
-                ->where('code', $requestedPlanCode)
-                ->where('is_public', true)
-                ->first();
-        }
-        if (! $selectedPlan) {
-            $selectedPlan = Plan::query()
-                ->where('code', 'starter')
-                ->orWhere('is_public', true)
-                ->first();
-        }
-        $planCode = $selectedPlan ? (string) $selectedPlan->code : 'starter';
-        $cycle = 'monthly';
-        if ($selectedPlan) {
-            $matchedPrice = PlanPrice::query()
-                ->where('plan_id', $selectedPlan->id)
-                ->whereIn('cycle', $cycleCandidates)
-                ->where('active', true)
-                ->orderByRaw("CASE WHEN cycle = 'annual' THEN 0 ELSE 1 END")
-                ->first();
-            if ($matchedPrice) {
-                $cycle = (string) $matchedPrice->cycle;
-            } elseif (! PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('cycle', 'monthly')->where('active', true)->exists()) {
-                $fallbackPrice = PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('active', true)->first();
-                if ($fallbackPrice) {
-                    $cycle = (string) $fallbackPrice->cycle;
+            // FLOW-02 / R2-H10: Honor requested plan_code and billing_cycle without downgrading 'annual' to 'monthly',
+            // and never select a plan without an active PlanPrice (matching PosAppController).
+            $requestedCycle = strtolower(trim((string) ($data['billing_cycle'] ?? $data['cycle'] ?? 'monthly')));
+            $cycleCandidates = in_array($requestedCycle, ['annual', 'yearly'], true)
+                ? ['annual', 'yearly']
+                : [$requestedCycle];
+            $requestedPlanCode = ! empty($data['plan_code']) ? strtolower(trim((string) $data['plan_code'])) : null;
+
+            $selectedPlan = null;
+            if ($requestedPlanCode !== null) {
+                $selectedPlan = Plan::query()
+                    ->where('code', $requestedPlanCode)
+                    ->where('is_public', true)
+                    ->whereHas('prices', fn ($q) => $q->where('active', true))
+                    ->first();
+            }
+            if (! $selectedPlan) {
+                $selectedPlan = Plan::query()
+                    ->where('code', 'starter')
+                    ->whereHas('prices', fn ($q) => $q->whereIn('cycle', $cycleCandidates)->where('active', true))
+                    ->first()
+                    ?? Plan::query()
+                        ->where('code', 'starter')
+                        ->whereHas('prices', fn ($q) => $q->where('active', true))
+                        ->first()
+                    ?? Plan::query()
+                        ->where('is_public', true)
+                        ->whereHas('prices', fn ($q) => $q->whereIn('cycle', $cycleCandidates)->where('active', true))
+                        ->first()
+                    ?? Plan::query()
+                        ->where('is_public', true)
+                        ->whereHas('prices', fn ($q) => $q->where('active', true))
+                        ->first()
+                    ?? Plan::query()
+                        ->whereHas('prices', fn ($q) => $q->where('active', true))
+                        ->first();
+            }
+            $planCode = $selectedPlan ? (string) $selectedPlan->code : 'starter';
+            $cycle = 'monthly';
+            if ($selectedPlan) {
+                $matchedPrice = PlanPrice::query()
+                    ->where('plan_id', $selectedPlan->id)
+                    ->whereIn('cycle', $cycleCandidates)
+                    ->where('active', true)
+                    ->orderByRaw("CASE WHEN cycle = 'annual' THEN 0 ELSE 1 END")
+                    ->first();
+                if ($matchedPrice) {
+                    $cycle = (string) $matchedPrice->cycle;
+                } elseif (! PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('cycle', 'monthly')->where('active', true)->exists()) {
+                    $fallbackPrice = PlanPrice::query()->where('plan_id', $selectedPlan->id)->where('active', true)->first();
+                    if ($fallbackPrice) {
+                        $cycle = (string) $fallbackPrice->cycle;
+                    }
                 }
             }
-        }
 
-        /** @var CreateTenant $createTenant */
-        $createTenant = app(CreateTenant::class);
+            /** @var CreateTenant $createTenant */
+            $createTenant = app(CreateTenant::class);
 
-        $tenant = $createTenant->handle([
-            'owner_name' => $data['owner_name'],
-            'email' => strtolower(trim($data['email'])),
-            'password' => $data['password'],
-            'business_name' => $businessName,
-            'legal_name' => $businessName,
-            'phone' => $data['phone'] ?? null,
-            'slug' => $slug,
-            'kind' => 'single_store',
-            'plan_code' => $planCode,
-            'cycle' => $cycle,
-        ], (string) Str::uuid());
+            $tenant = $createTenant->handle([
+                'owner_name' => $data['owner_name'],
+                'email' => strtolower(trim($data['email'])),
+                'password' => $data['password'],
+                'business_name' => $businessName,
+                'legal_name' => $businessName,
+                'phone' => $data['phone'] ?? null,
+                'slug' => $slug,
+                'kind' => 'single_store',
+                'plan_code' => $planCode,
+                'cycle' => $cycle,
+            ], (string) Str::uuid());
 
-        // Sign-in is held when email verification or platform approval is required.
-        $ownerProfile = StaffProfile::query()
-            ->where('tenant_id', $tenant->id)
-            ->with('user')
-            ->first();
+            $ownerProfile = StaffProfile::query()
+                ->withoutTenancy()
+                ->where('tenant_id', $tenant->id)
+                ->with('user')
+                ->first();
 
-        $primaryStore = $tenant->stores()->first();
-        $primaryCounter = $primaryStore
-            ? DB::table('counters')->where('store_id', $primaryStore->id)->orderBy('code')->first()
-            : null;
+            $primaryStore = Store::withoutGlobalScope(TenantScope::class)
+                ->where('tenant_id', $tenant->id)
+                ->orderByDesc('is_default')
+                ->first();
+            $primaryCounter = $primaryStore
+                ? DB::table('counters')->where('store_id', $primaryStore->id)->orderBy('code')->first()
+                : null;
 
-        $signup = PlatformConfig::signup();
-        $ownerUser = ($ownerProfile && $ownerProfile->user) ? $ownerProfile->user : null;
+            $ownerUser = ($ownerProfile && $ownerProfile->user) ? $ownerProfile->user : null;
+
+            if ($ownerUser) {
+                // Self-registered owner chose their own password -> do not force password change (matches PosAppController)
+                $userUpdates = [
+                    'must_change_password' => false,
+                    'updated_at' => now(),
+                ];
+                if (Schema::hasColumn('users', 'email_verified_at')) {
+                    $userUpdates['email_verified_at'] = $signup['require_email_verification'] ? null : now();
+                }
+                DB::table('users')->where('id', $ownerUser->id)->update($userUpdates);
+                $ownerUser->refresh();
+            }
+
+            if ($primaryStore && ! empty($data['store_type'])) {
+                $storeType = trim((string) $data['store_type']);
+                $normalizedProfile = self::normalizeOperatingProfile($storeType);
+                $storeSettings = is_array($primaryStore->settings) ? $primaryStore->settings : [];
+                $storeSettings['operating_profile'] = $storeType;
+                $storeSettings['store_type'] = $storeType;
+                $primaryStore->settings = $storeSettings;
+                $primaryStore->save();
+                $tenant->update(['operating_profile' => $normalizedProfile]);
+            }
+
+            if ($signup['require_admin_approval']) {
+                $tenant->update(['status' => 'pending_approval']);
+            }
+
+            $tenant->refresh();
+
+            return [
+                'tenant' => $tenant,
+                'ownerUser' => $ownerUser,
+                'primaryStore' => $primaryStore,
+                'primaryCounter' => $primaryCounter,
+                'planCode' => $planCode,
+            ];
+        });
+
+        /** @var Tenant $tenant */
+        $tenant = $provisioned['tenant'];
+        /** @var User|null $ownerUser */
+        $ownerUser = $provisioned['ownerUser'];
+        /** @var Store|null $primaryStore */
+        $primaryStore = $provisioned['primaryStore'];
+        $primaryCounter = $provisioned['primaryCounter'];
+        $planCode = $provisioned['planCode'];
+
         $verificationSent = false;
-
-        if ($signup['require_admin_approval']) {
-            $tenant->update(['status' => 'pending_approval']);
-        }
-
         $consoleBaseUrl = $this->resolveConsoleBaseUrl($request, (string) $tenant->id);
         $adminBaseUrl = $this->resolveAdminBaseUrl($request);
 
         if ($signup['require_email_verification'] && $ownerUser) {
-            if (Schema::hasColumn('users', 'email_verified_at')) {
-                DB::table('users')->where('id', $ownerUser->id)->update(['email_verified_at' => null]);
-            }
             $token = Str::random(48);
             Cache::put('store_email_verify:'.$token, (string) $ownerUser->id, now()->addDays(3));
             Cache::put('signup_needs_verify:'.$ownerUser->id, true, now()->addDays(14));
@@ -229,8 +302,6 @@ class AuthController
             } catch (\Throwable) {
                 $verificationSent = false;
             }
-        } elseif ($ownerUser && Schema::hasColumn('users', 'email_verified_at')) {
-            DB::table('users')->where('id', $ownerUser->id)->update(['email_verified_at' => now()]);
         }
 
         $held = $signup['require_admin_approval'] || ($signup['require_email_verification'] && $ownerUser !== null);
@@ -247,9 +318,27 @@ class AuthController
             if ($primaryCounter) {
                 $request->session()->put('active_terminal_id', $primaryCounter->id);
             }
+            // Bind PG16 FORCE RLS tenant context immediately so LoginUser::profile() runs with valid scope
+            $tenantContext->setTenantId((string) $tenant->id);
+            $tenantContext->setStoreId($primaryStore ? (string) $primaryStore->id : null);
+            $profile = $this->login->profile($ownerUser);
+        } else {
+            $profile = $ownerUser ? [
+                'id' => $ownerUser->id,
+                'name' => $ownerUser->name,
+                'email' => $ownerUser->email,
+                'kind' => $ownerUser->kind,
+                'must_change_password' => (bool) $ownerUser->must_change_password,
+                'user' => [
+                    'id' => $ownerUser->id,
+                    'name' => $ownerUser->name,
+                    'email' => $ownerUser->email,
+                    'phone' => $ownerUser->phone_e164,
+                    'kind' => $ownerUser->kind,
+                    'must_change_password' => (bool) $ownerUser->must_change_password,
+                ],
+            ] : [];
         }
-
-        $profile = $ownerUser ? $this->login->profile($ownerUser) : [];
 
         try {
             $mailer = app(PlatformMailer::class);
@@ -319,7 +408,9 @@ class AuthController
             'branch_id' => $primaryStore?->id,
             'terminal_id' => $primaryCounter?->id,
             'verification_required' => $signup['require_email_verification'],
+            'requires_email_verification' => $signup['require_email_verification'],
             'approval_required' => $signup['require_admin_approval'],
+            'pending_approval' => $signup['require_admin_approval'],
             'verification_sent' => $verificationSent,
             'tenant' => [
                 'id' => $tenant->id,
@@ -327,7 +418,7 @@ class AuthController
                 'name' => $tenant->name,
                 'slug' => $tenant->slug,
                 'email' => $tenant->email,
-                'status' => $tenant->fresh()?->status ?? $tenant->status,
+                'status' => $tenant->status,
             ],
             'branch' => $primaryStore ? [
                 'id' => $primaryStore->id,
@@ -851,11 +942,11 @@ class AuthController
         if (! Schema::hasColumn('suppliers', 'user_id')) {
             return null;
         }
-        $supplier = DB::table('suppliers')
+        $supplier = app(TenantContext::class)->withoutTenantScope(static fn () => DB::table('suppliers')
             ->where('user_id', $userId)
             ->when($tenantId, fn ($q) => $q->where('tenant_id', $tenantId))
             ->whereNull('deleted_at')
-            ->first(['id', 'tenant_id']);
+            ->first(['id', 'tenant_id']));
         if (! $supplier) {
             return null;
         }
@@ -1039,13 +1130,30 @@ class AuthController
     {
         $methods = PlatformConfig::authMethods();
         $signup = PlatformConfig::signup();
-        $general = PlatformConfig::all()['general'] ?? [];
+        $all = PlatformConfig::all();
+        $general = $all['general'] ?? [];
+        $googleCfg = is_array($all['google_auth'] ?? null) ? $all['google_auth'] : [];
+        $webClientId = trim((string) ($googleCfg['web_client_id'] ?? ''));
+        $staffClientId = trim((string) ($googleCfg['staff_web_client_id'] ?? ''));
+        $effectiveStaffId = $staffClientId !== '' ? $staffClientId : $webClientId;
+        $androidClientId = trim((string) ($googleCfg['android_client_id'] ?? ''));
+        $iosClientId = trim((string) ($googleCfg['ios_client_id'] ?? ''));
+        $googleCustomersEnabled = (bool) ($googleCfg['enable_customers'] ?? false)
+            && ($webClientId !== '' || $androidClientId !== '' || $iosClientId !== '');
+        $googleStaffEnabled = (bool) ($googleCfg['enable_staff'] ?? false)
+            && ($effectiveStaffId !== '' || $androidClientId !== '' || $iosClientId !== '');
+        $googleLoginEnabled = $googleCustomersEnabled || $googleStaffEnabled;
+        $allowSelfRegistration = ($general['allow_self_registration'] ?? true) !== false;
         $gateway = app(SmsGateway::class);
 
         return ApiResponse::ok([
             'email_password' => $methods['email_password'],
             'phone_otp' => $methods['phone_otp'],
-            'allow_registration' => ($general['allow_self_registration'] ?? true) !== false,
+            'google_login_enabled' => $googleLoginEnabled,
+            'google_staff_enabled' => $googleStaffEnabled,
+            'google_customers_enabled' => $googleCustomersEnabled,
+            'allow_registration' => $allowSelfRegistration,
+            'allow_self_registration' => $allowSelfRegistration,
             'require_email_verification' => $signup['require_email_verification'],
             'require_admin_approval' => $signup['require_admin_approval'],
             'sms_gateway_active' => $gateway->canSendArbitrary(),
@@ -1078,6 +1186,9 @@ class AuthController
             'slug' => ['nullable', 'string', 'max:80'],
             'supports_firebase_auth' => ['nullable', 'boolean'],
         ]);
+        if ($data['purpose'] === 'register' && (PlatformConfig::all()['general']['allow_self_registration'] ?? true) === false) {
+            return ApiResponse::error('auth.method_disabled', 'New store registration is turned off.', 403);
+        }
         $phone = PhoneNumber::digits($data['phone']);
         if (strlen($phone) !== 10) {
             return ApiResponse::error('validation.failed', 'Enter a 10-digit mobile number.', 422);
@@ -1200,6 +1311,15 @@ class AuthController
             return ApiResponse::error('auth.invalid_credentials', 'No account uses that mobile number.', 404);
         }
         if ($data['purpose'] === 'staff') {
+            if (PlatformConfig::signup()['require_email_verification'] && $user->kind === 'staff') {
+                $hasEmailVerifiedCol = Schema::hasColumn('users', 'email_verified_at');
+                $needsVerify = $hasEmailVerifiedCol
+                    ? $user->email_verified_at === null
+                    : (bool) Cache::get('signup_needs_verify:'.$user->id);
+                if ($needsVerify) {
+                    return ApiResponse::error('auth.email_unverified', 'Confirm your email before signing in. Open the verification message we sent.', 403);
+                }
+            }
             $staffTenantId = $this->tenantIdFor($user);
             if ($staffTenantId) {
                 $policy = TenantSettings::forTenant($staffTenantId)['auth_policy'] ?? [];
@@ -1280,6 +1400,15 @@ class AuthController
             return ApiResponse::error('auth.invalid_credentials', 'No account uses that mobile number.', 404);
         }
         if ($data['purpose'] === 'staff') {
+            if (PlatformConfig::signup()['require_email_verification'] && $user->kind === 'staff') {
+                $hasEmailVerifiedCol = Schema::hasColumn('users', 'email_verified_at');
+                $needsVerify = $hasEmailVerifiedCol
+                    ? $user->email_verified_at === null
+                    : (bool) Cache::get('signup_needs_verify:'.$user->id);
+                if ($needsVerify) {
+                    return ApiResponse::error('auth.email_unverified', 'Confirm your email before signing in. Open the verification message we sent.', 403);
+                }
+            }
             $staffTenantId = $this->tenantIdFor($user);
             if ($staffTenantId) {
                 $policy = TenantSettings::forTenant($staffTenantId)['auth_policy'] ?? [];
@@ -1370,9 +1499,29 @@ class AuthController
 
     private function tenantIdFor(User $user): ?string
     {
-        $tenantId = DB::table('staff_profiles')->where('user_id', $user->id)->value('tenant_id');
+        $tenantId = app(TenantContext::class)->withoutTenantScope(
+            static fn () => DB::table('staff_profiles')->where('user_id', $user->id)->value('tenant_id')
+        );
 
         return $tenantId ? (string) $tenantId : null;
+    }
+
+    private static function normalizeOperatingProfile(string $raw): string
+    {
+        $clean = strtolower(trim($raw));
+        if (
+            $clean === 'quick_commerce'
+            || str_contains($clean, 'quick')
+            || str_contains($clean, 'q-commerce')
+            || str_contains($clean, 'qcommerce')
+            || str_contains($clean, 'dark_store')
+            || str_contains($clean, 'dark store')
+            || str_contains($clean, 'express')
+        ) {
+            return 'quick_commerce';
+        }
+
+        return 'supermarket';
     }
 
     private function latestOtp(string $phone, string $purpose): ?object

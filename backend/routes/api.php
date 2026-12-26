@@ -171,6 +171,7 @@ Route::get('public/i18n/{locale}', [PublicShopController::class, 'strings']);
 Route::get('public/pages/{slug}', [PublicShopController::class, 'page']);
 Route::get('public/stores/{slug}/sections', [PublicShopController::class, 'sections']);
 Route::get('public/auth/methods', [AuthController::class, 'methods']);
+Route::get('public/auth-methods', [AuthController::class, 'methods']);
 Route::get('public/maps', [AuthController::class, 'maps']);
 Route::prefix('public/maps')->middleware('throttle:60,1')->group(function (): void {
     Route::get('autocomplete', [MapsProxyController::class, 'autocomplete']);

@@ -662,6 +662,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [publicCoupons, setPublicCoupons] = useState<StorefrontCoupon[]>([]);
   const [publicPromotions, setPublicPromotions] = useState<StorefrontPublicPromotion[]>([]);
   const [appliedCouponCode, setAppliedCouponCode] = useState<string>("");
+  const [storeGiftCardsEnabled, setStoreGiftCardsEnabled] = useState<boolean>(true);
   const [appliedGiftCardCode, setAppliedGiftCardCode] = useState<string>("");
   const [appliedGiftCardPin, setAppliedGiftCardPin] = useState<string>("");
   const [cartQuote, setCartQuote] = useState<StorefrontCartQuote | null>(null);
@@ -864,6 +865,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             hours_label: resolvedHoursLabel,
             allow_scheduled_orders_when_closed: resolvedAllowScheduledWhenClosed,
           });
+          if (typeof d.gift_cards_enabled === "boolean") {
+            setStoreGiftCardsEnabled(d.gift_cards_enabled);
+          }
         }
       })
       .catch(() => {
@@ -1986,6 +1990,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             subcategory_catalog?: DefaultThemeSubcategory[];
             recommendation_rules?: PublicRecommendationRule[];
             sms_otp_enabled?: boolean;
+            gift_cards_enabled?: boolean;
             active_payment_gateways?: string[] | { provider: string }[];
             payment_gateways_status?: Record<string, string>;
             gateway_configs?: Record<string, any>;
@@ -2072,6 +2077,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           Array.isArray(sData.data.recommendation_rules) ? sData.data.recommendation_rules : [],
         );
         setSmsOtpEnabled(Boolean(sData.data.sms_otp_enabled));
+        setStoreGiftCardsEnabled(sData.data.gift_cards_enabled !== false);
         const rawActive = sData.data.active_payment_gateways;
         const normalizedActive: string[] = Array.isArray(rawActive)
           ? rawActive.map((g: any) => (typeof g === "string" ? g : g?.provider)).filter(Boolean)
@@ -2583,8 +2589,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
             color: fashionCartOptions[id]?.color || null,
           })),
           coupon_code: appliedCouponCode || null,
-          gift_card_code: appliedGiftCardCode || null,
-          gift_card_pin: appliedGiftCardPin || null,
+          gift_card_code: storeGiftCardsEnabled && appliedGiftCardCode ? appliedGiftCardCode : null,
+          gift_card_pin:
+            storeGiftCardsEnabled && appliedGiftCardCode && appliedGiftCardPin ? appliedGiftCardPin : null,
           loyalty_points:
             useLoyaltyPoints &&
             storefrontCustomer &&
@@ -2739,6 +2746,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       coupon_discount_paise: 0,
       applied_coupon: null,
       coupon_error: null,
+      gift_cards_enabled: storeGiftCardsEnabled,
       loyalty_discount_paise: 0,
       loyalty_applied_points: 0,
       loyalty_available_points: loyaltyBalance,
@@ -2771,6 +2779,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     onlineSettings?.basics?.minOrderAmount,
     onlineSettings?.basics?.maxOrderAmount,
     shippingSettings.minOrderAmount,
+    storeGiftCardsEnabled,
   ]);
 
   // Stale-while-revalidate: keep the previous server cartQuote visible while a fresh
@@ -2784,6 +2793,16 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         ? cartQuote
         : optimisticCartQuote;
 
+  const giftCardsEnabled =
+    storeGiftCardsEnabled !== false && effectiveCartQuote?.gift_cards_enabled !== false;
+
+  useEffect(() => {
+    if (!giftCardsEnabled && (appliedGiftCardCode || appliedGiftCardPin)) {
+      setAppliedGiftCardCode("");
+      setAppliedGiftCardPin("");
+    }
+  }, [giftCardsEnabled, appliedGiftCardCode, appliedGiftCardPin]);
+
   const deliveryChargePaise = effectiveCartQuote ? effectiveCartQuote.delivery_fee_paise : baseDeliveryChargePaise;
   const packagingChargePaise = effectiveCartQuote ? effectiveCartQuote.packaging_fee_paise : grossSubtotalPaise > 0 ? packagingFeePaise : 0;
   const couponDiscountPaise = effectiveCartQuote ? effectiveCartQuote.coupon_discount_paise : 0;
@@ -2791,9 +2810,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     ? effectiveCartQuote.grand_total_paise
     : Math.max(0, grossSubtotalPaise + deliveryChargePaise + packagingChargePaise);
   const payableCartTotalPaise = effectiveCartQuote
-    ? typeof effectiveCartQuote.payable_total_paise === "number"
-      ? effectiveCartQuote.payable_total_paise
-      : Math.max(0, effectiveCartQuote.grand_total_paise - (effectiveCartQuote.gift_card_discount_paise ?? 0))
+    ? !giftCardsEnabled
+      ? effectiveCartQuote.grand_total_paise
+      : typeof effectiveCartQuote.payable_total_paise === "number"
+        ? effectiveCartQuote.payable_total_paise
+        : Math.max(0, effectiveCartQuote.grand_total_paise - (effectiveCartQuote.gift_card_discount_paise ?? 0))
     : grandTotalPaise;
 
   // Dynamic Currency Formatter respecting Store Localization currency metadata
@@ -3440,9 +3461,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setMessage(errMsg, "error");
       return;
     }
-    const quoteGiftCardDiscountPaise = effectiveCartQuote?.gift_card_discount_paise ?? 0;
-    const payableTotalPaise =
-      typeof effectiveCartQuote?.payable_total_paise === "number"
+    const quoteGiftCardDiscountPaise = giftCardsEnabled
+      ? (effectiveCartQuote?.gift_card_discount_paise ?? 0)
+      : 0;
+    const payableTotalPaise = !giftCardsEnabled
+      ? (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise)
+      : typeof effectiveCartQuote?.payable_total_paise === "number"
         ? effectiveCartQuote.payable_total_paise
         : Math.max(
             0,
@@ -3450,7 +3474,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
               quoteGiftCardDiscountPaise,
           );
     const isGiftCardZeroPayable =
-      payableTotalPaise === 0 && (quoteGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode));
+      giftCardsEnabled &&
+      payableTotalPaise === 0 &&
+      (quoteGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode));
     if (!isGiftCardZeroPayable && !enabledRealGateways.includes(method)) {
       setPaymentErrorMsg("This payment method is currently unavailable.");
       return;
@@ -3550,8 +3576,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         is_scheduled: Boolean(selectedLiveSlotId),
         special_instructions: specialInstructions.trim() || undefined,
         coupon_code: appliedCouponCode || undefined,
-        gift_card_code: appliedGiftCardCode || undefined,
-        gift_card_pin: appliedGiftCardPin || undefined,
+        gift_card_code: giftCardsEnabled && appliedGiftCardCode ? appliedGiftCardCode : undefined,
+        gift_card_pin:
+          giftCardsEnabled && appliedGiftCardCode && appliedGiftCardPin ? appliedGiftCardPin : undefined,
         loyalty_points:
           isSignedInOrder && useLoyaltyPoints && cartQuote?.loyalty_applied_points
             ? cartQuote.loyalty_applied_points
@@ -5558,9 +5585,11 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         onRemoveCoupon={() => {
           setAppliedCouponCode("");
         }}
+        giftCardsEnabled={giftCardsEnabled}
         appliedGiftCardCode={appliedGiftCardCode}
         appliedGiftCardPin={appliedGiftCardPin}
         onApplyGiftCard={(code, pin) => {
+          if (!giftCardsEnabled) return;
           setAppliedGiftCardCode(code.trim().toUpperCase());
           setAppliedGiftCardPin((pin || "").trim());
         }}
@@ -5778,18 +5807,24 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           storeName={displayStoreName}
           itemCount={effectiveCartQuote?.item_count ?? totalItemsCount}
           totalPaise={
-            typeof effectiveCartQuote?.payable_total_paise === "number"
-              ? effectiveCartQuote.payable_total_paise
-              : Math.max(
-                  0,
-                  (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise) -
-                    (effectiveCartQuote?.gift_card_discount_paise ?? 0),
-                )
+            !giftCardsEnabled
+              ? (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise)
+              : typeof effectiveCartQuote?.payable_total_paise === "number"
+                ? effectiveCartQuote.payable_total_paise
+                : Math.max(
+                    0,
+                    (effectiveCartQuote?.grand_total_paise ?? grandTotalPaise) -
+                      (effectiveCartQuote?.gift_card_discount_paise ?? 0),
+                  )
           }
           giftCardCode={
-            effectiveCartQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null)
+            giftCardsEnabled
+              ? (effectiveCartQuote?.applied_gift_card?.code ?? (appliedGiftCardCode || null))
+              : null
           }
-          giftCardDiscountPaise={effectiveCartQuote?.gift_card_discount_paise ?? 0}
+          giftCardDiscountPaise={
+            giftCardsEnabled ? (effectiveCartQuote?.gift_card_discount_paise ?? 0) : 0
+          }
           currencySymbol={currencySymbol}
           deliveryEtaLabel={
             deliveryPromiseInfo?.estimated_delivery_label ||
@@ -5874,7 +5909,9 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
         cessPaise={effectiveCartQuote?.cess_paise ?? 0}
         isInterstate={effectiveCartQuote?.is_interstate === true}
         taxInclusive={effectiveCartQuote?.tax_inclusive ?? true}
-        giftCardDiscountPaise={effectiveCartQuote?.gift_card_discount_paise ?? 0}
+        giftCardDiscountPaise={
+          giftCardsEnabled ? (effectiveCartQuote?.gift_card_discount_paise ?? 0) : 0
+        }
         deliveryChargePaise={deliveryChargePaise}
         packagingChargePaise={packagingChargePaise}
         loyaltyPoints={loyaltyPoints}
