@@ -50,21 +50,6 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
     }
   }
 
-  Future<void> _handlePickPriceList() async {
-    if (a.onOpenPriceListPicker != null) {
-      await a.onOpenPriceListPicker!();
-      return;
-    }
-    final res = await PosPriceListPickerDialog.show(
-      context,
-      priceLists: c.priceLists,
-      selectedPriceListId: c.selectedPriceListId,
-    );
-    if (res != null && mounted) {
-      c.setPriceList(res.priceListId);
-    }
-  }
-
   Future<void> _openHeldCartsSheet() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -367,65 +352,6 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                       PosTheme.accentViolet,
                     ),
                   ],
-                ),
-              ],
-              if (c.priceLists.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                InkWell(
-                  key: const ValueKey('mobile-price-list-selector'),
-                  onTap: _handlePickPriceList,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 38),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: c.selectedPriceList != null
-                          ? (dark
-                              ? PosTheme.accentViolet.withValues(alpha: 0.18)
-                              : PosTheme.accentFaint)
-                          : PosTheme.mutedSurfaceOf(context),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: c.selectedPriceList != null
-                            ? PosTheme.accentViolet.withValues(alpha: 0.45)
-                            : PosTheme.borderOf(context),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.sell_outlined,
-                          size: 15,
-                          color: PosTheme.accentViolet,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            c.selectedPriceList != null
-                                ? '${c.selectedPriceList!.name} · ${c.selectedPriceList!.channelLabel}'
-                                : 'Price List: Standard / Default',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: c.selectedPriceList != null
-                                  ? PosTheme.accentViolet
-                                  : PosTheme.inkOf(context),
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          size: 16,
-                          color: PosTheme.mutedInkOf(context),
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
               ],
             ],

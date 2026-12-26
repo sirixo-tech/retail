@@ -4,63 +4,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pos_app/core/formatters.dart';
 import 'package:pos_app/core/models.dart';
 import 'package:pos_app/core/theme.dart';
-import 'package:pos_app/data/local_store.dart';
 import 'package:pos_app/data/pos_api_client.dart';
 import 'package:pos_app/features/pos/batch_picker_dialog.dart';
 import 'package:pos_app/features/pos/checkout_modal.dart';
-import 'package:pos_app/features/pos/state/pos_workspace_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-class _MemStore extends PosLocalStore {
-  @override
-  Future<void> init() async {}
-  @override
-  Future<List<PosItem>> loadCatalog(String storeId) async => const [];
-  @override
-  Future<void> upsertCatalog(String storeId, List<PosItem> items, {List<String> deletedIds = const []}) async {}
-  @override
-  Future<void> replaceCatalog(String storeId, List<PosItem> items) async {}
-  @override
-  Future<void> decrementLocalStock(String storeId, Map<String, double> qtyByItemId) async {}
-  @override
-  Future<List<OfflineSaleRecord>> listOfflineSales(String storeId) async => const [];
-  @override
-  Future<void> enqueueOfflineSale(OfflineSaleRecord record) async {}
-  @override
-  Future<void> markOfflineSaleError(String clientUuid, String status, String error) async {}
-  @override
-  Future<void> removeOfflineSale(String clientUuid) async {}
-  @override
-  Future<List<PosHeldCart>> listHeldCarts(String storeId) async => const [];
-  @override
-  Future<void> saveHeldCart(String storeId, PosHeldCart cart) async {}
-  @override
-  Future<void> deleteHeldCart(String storeId, String cartId) async {}
-  @override
-  Future<String?> getSyncCursor(String storeId) async => null;
-  @override
-  Future<void> setSyncCursor(String storeId, String cursor) async {}
-  @override
-  Future<void> enqueuePrintJob(OfflinePrintJob job) async {}
-  @override
-  Future<List<OfflinePrintJob>> listPendingPrintJobs({String? storeId}) async => const [];
-  @override
-  Future<void> markPrintJobDone(String id) async {}
-  @override
-  Future<void> markPrintJobFailed(String id, String error) async {}
-  @override
-  Future<int> pendingPrintJobCount({String? storeId}) async => 0;
-  @override
-  Future<void> saveDraftCart(String storeId, Map<String, dynamic> draftJson) async {}
-  @override
-  Future<Map<String, dynamic>?> loadDraftCart(String storeId) async => null;
-  @override
-  Future<void> clearDraftCart(String storeId) async {}
-  @override
-  Future<void> clearStoreCaches(String storeId) async {}
-  @override
-  Future<String> allocateOfflineInvoiceNumber(String terminalCode, {DateTime? now}) async => 'OFF-1';
-}
 
 PosSession _testSession() => PosSession(
       baseUrl: 'http://127.0.0.1:8000',
@@ -419,101 +366,6 @@ void main() {
         ],
       );
       expect(salePayload['discount_paise'], 0);
-    });
-  });
-
-  group('Phase 2 POS — Multi-Tier Price Lists (Channel & B2B/Bulk Only)', () {
-    test('fetchPriceLists parses channel/B2B price lists, auto-selects customer price_list_id & passes to payload', () async {
-      final api = _mockApi((opts) {
-        if (opts.path == '/price-lists') {
-          return Response(
-            requestOptions: opts,
-            statusCode: 200,
-            data: {
-              'data': [
-                {
-                  'id': 'pl-default',
-                  'name': 'Retail POS',
-                  'channel': 'pos',
-                  'is_default': true,
-                  'is_active': true,
-                  'items_count': 40,
-                },
-                {
-                  'id': 'pl-b2b',
-                  'name': 'Kirana Wholesale B2B',
-                  'channel': 'b2b',
-                  'is_default': false,
-                  'is_active': true,
-                  'items_count': 25,
-                },
-              ],
-            },
-          );
-        }
-        return Response(requestOptions: opts, statusCode: 404, data: {});
-      });
-
-      final lists = await api.fetchPriceLists();
-      expect(lists.length, 2);
-      expect(lists[1].channel, 'b2b');
-      expect(lists[1].channelLabel, 'B2B / Bulk');
-
-      final customer = PosCustomer.fromJson({
-        'id': 'cust-b2b-1',
-        'name': 'Sharma Kirana Traders',
-        'phone_e164': '+919876543210',
-        'price_list_id': 'pl-b2b',
-      });
-      expect(customer.priceListId, 'pl-b2b');
-
-      final controller = PosWorkspaceController(
-        api: api,
-        localStore: _MemStore(),
-        session: _testSession(),
-        printerConfig: const PosPrinterConfig(),
-        onSessionUpdated: (_) {},
-        onPrinterConfigUpdated: (_) {},
-      );
-      await controller.loadPriceListsQuietly();
-      controller.setCustomer(customer);
-
-      expect(controller.selectedPriceListId, 'pl-b2b');
-      expect(controller.selectedPriceList?.name, 'Kirana Wholesale B2B');
-
-      final item = PosItem.fromJson({
-        'id': 'item-oil',
-        'sku': 'OIL-5L',
-        'name': 'Groundnut Oil 5L',
-        'selling_price_paise': 90000,
-        'mrp_paise': 95000,
-        'gst_bps': 500,
-        'on_hand': 10,
-      });
-      final payload = PosSalePayloadBuilder.build(
-        clientUuid: 'uuid-pl',
-        provisionalNumber: 'OFF-3',
-        rungUpAtIso: '2026-12-24T10:00:00Z',
-        cashTenderPaise: 90000,
-        totals: const CartTotals(
-          subtotalPaise: 90000,
-          manualDiscountPaise: 0,
-          couponDiscountPaise: 0,
-          loyaltyDiscountPaise: 0,
-          taxablePaise: 85714,
-          taxPaise: 4286,
-          roundOffPaise: 0,
-          grandTotalPaise: 90000,
-        ),
-        lines: [PosCartLine(item: item, qty: 1, unitPricePaise: 90000)],
-        payments: [
-          {'method': 'cash', 'amount_paise': 90000}
-        ],
-        customerId: customer.id,
-        priceListId: controller.selectedPriceListId,
-      );
-      expect(payload['price_list_id'], 'pl-b2b');
-      controller.dispose();
     });
   });
 

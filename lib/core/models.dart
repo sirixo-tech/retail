@@ -1859,7 +1859,6 @@ class PosCustomer {
   final String? email;
   final String? gstin;
   final int loyaltyPoints;
-  final String? priceListId;
 
   const PosCustomer({
     required this.id,
@@ -1868,21 +1867,16 @@ class PosCustomer {
     this.email,
     this.gstin,
     this.loyaltyPoints = 0,
-    this.priceListId,
   });
 
-  factory PosCustomer.fromJson(Map<String, dynamic> j) {
-    final rawPl = j['price_list_id']?.toString().trim();
-    return PosCustomer(
-      id: (j['id'] ?? '').toString(),
-      name: (j['name'] ?? 'Customer').toString(),
-      phone: (j['phone_e164'] ?? j['phone'] ?? j['mobile'] ?? '').toString(),
-      email: j['email']?.toString(),
-      gstin: j['gstin']?.toString(),
-      loyaltyPoints: _toInt(j['loyalty_points']),
-      priceListId: (rawPl != null && rawPl.isNotEmpty) ? rawPl : null,
-    );
-  }
+  factory PosCustomer.fromJson(Map<String, dynamic> j) => PosCustomer(
+        id: (j['id'] ?? '').toString(),
+        name: (j['name'] ?? 'Customer').toString(),
+        phone: (j['phone_e164'] ?? j['phone'] ?? j['mobile'] ?? '').toString(),
+        email: j['email']?.toString(),
+        gstin: j['gstin']?.toString(),
+        loyaltyPoints: _toInt(j['loyalty_points']),
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -1891,60 +1885,6 @@ class PosCustomer {
         'email': email,
         'gstin': gstin,
         'loyalty_points': loyaltyPoints,
-        if (priceListId != null) 'price_list_id': priceListId,
-      };
-}
-
-/// Multi-Tier Price List (Channel & B2B/Bulk Only — NO VIP/Loyalty tiers).
-class PosPriceList {
-  final String id;
-  final String name;
-  final bool isDefault;
-  final String channel; // all | pos | online | wholesale | b2b
-  final int priority;
-  final bool isActive;
-  final String? description;
-  final int itemsCount;
-
-  const PosPriceList({
-    required this.id,
-    required this.name,
-    this.isDefault = false,
-    this.channel = 'all',
-    this.priority = 10,
-    this.isActive = true,
-    this.description,
-    this.itemsCount = 0,
-  });
-
-  String get channelLabel => switch (channel.toLowerCase()) {
-        'pos' => 'POS Counter',
-        'online' => 'Online',
-        'wholesale' => 'Wholesale',
-        'b2b' => 'B2B / Bulk',
-        _ => 'All Channels',
-      };
-
-  factory PosPriceList.fromJson(Map<String, dynamic> j) => PosPriceList(
-        id: (j['id'] ?? '').toString(),
-        name: (j['name'] ?? 'Price List').toString(),
-        isDefault: _toBool(j['is_default']),
-        channel: (j['channel'] ?? 'all').toString(),
-        priority: _toInt(j['priority'], fallback: 10),
-        isActive: j['is_active'] != false,
-        description: j['description']?.toString(),
-        itemsCount: _toInt(j['items_count']),
-      );
-
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'is_default': isDefault,
-        'channel': channel,
-        'priority': priority,
-        'is_active': isActive,
-        if (description != null) 'description': description,
-        'items_count': itemsCount,
       };
 }
 
@@ -3607,7 +3547,6 @@ class PosCalculator {
 ///    NEVER adding `promoDiscountPaise`, `couponDiscountPaise`, or `loyaltyDiscountPaise`,
 ///    because backend `CompleteCashSale` computes auto-promotions, `coupon_code`, and `loyalty_points` itself.
 ///  - `shipping_paise` is wired cleanly from cart totals.
-///  - `price_list_id` is included when selected (Channel / B2B / Bulk tier).
 ///  - No restaurant `tip_paise` is ever sent.
 class PosSalePayloadBuilder {
   static Map<String, dynamic> build({
@@ -3620,7 +3559,6 @@ class PosSalePayloadBuilder {
     required List<Map<String, dynamic>> payments,
     String? terminalId,
     String? customerId,
-    String? priceListId,
     PosAppliedCoupon? appliedCoupon,
     int loyaltyPointsApplied = 0,
     String? manualDiscountReason,
@@ -3640,7 +3578,6 @@ class PosSalePayloadBuilder {
       'shipping_paise': totals.shippingPaise,
       if (terminalId != null && terminalId.isNotEmpty) 'terminal_id': terminalId,
       if (customerId != null && customerId.isNotEmpty) 'customer_id': customerId,
-      if (priceListId != null && priceListId.isNotEmpty) 'price_list_id': priceListId,
       if (appliedCoupon != null) 'coupon_code': appliedCoupon.code,
       if (loyaltyPointsApplied > 0) 'loyalty_points': loyaltyPointsApplied,
       'lines': lines.map((l) => l.toSaleLinePayload()).toList(),

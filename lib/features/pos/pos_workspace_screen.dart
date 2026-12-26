@@ -176,7 +176,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       onEditLineWeight: _editLineWeight,
       onChangeLinePriceTier: _changeLinePriceTier,
       onPickLineBatch: _openBatchPicker,
-      onOpenPriceListPicker: _openPriceListPicker,
       onOpenOrdersDrawer: _openOrdersDrawer,
       onOpenStoreDisplay: _openStoreDisplayModal,
       onOpenProducts: _openProductsSheet,
@@ -1327,7 +1326,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       payments: result.payments,
       terminalId: _session.terminalId,
       customerId: _customer?.id,
-      priceListId: _controller.selectedPriceListId,
       appliedCoupon: _appliedCoupon,
       loyaltyPointsApplied: _loyaltyPointsApplied,
     );
@@ -1637,16 +1635,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     );
     if (res == null || !mounted) return;
     _controller.setLineBatch(idx, res.batch);
-  }
-
-  Future<void> _openPriceListPicker() async {
-    final res = await PosPriceListPickerDialog.show(
-      context,
-      priceLists: _controller.priceLists,
-      selectedPriceListId: _controller.selectedPriceListId,
-    );
-    if (res == null || !mounted) return;
-    _controller.setPriceList(res.priceListId);
   }
 
   Future<void> _openProductsSheet() async {
@@ -4335,79 +4323,6 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                     child: const Padding(
                       padding: EdgeInsets.all(4),
                       child: Icon(Icons.edit_outlined, size: 15, color: PosTheme.accentViolet),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-          // Multi-Tier Price List Selector Chip (Channel & B2B/Bulk Only)
-          if (_controller.priceLists.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-              decoration: BoxDecoration(
-                color: PosTheme.mutedSurfaceOf(context),
-                border: Border(bottom: BorderSide(color: PosTheme.borderOf(context))),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.sell_outlined, size: 14, color: PosTheme.accentViolet),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Price List:',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: PosTheme.mutedInkOf(context),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: InkWell(
-                      key: const ValueKey('pos-price-list-selector'),
-                      onTap: _openPriceListPicker,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: _controller.selectedPriceList != null
-                              ? (dark
-                                  ? PosTheme.accentViolet.withValues(alpha: 0.2)
-                                  : PosTheme.accentFaint)
-                              : PosTheme.surfaceOf(context),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: _controller.selectedPriceList != null
-                                ? PosTheme.accentViolet
-                                : PosTheme.borderOf(context),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                _controller.selectedPriceList != null
-                                    ? '${_controller.selectedPriceList!.name} · ${_controller.selectedPriceList!.channelLabel}'
-                                    : 'Standard / Default POS Rate',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: _controller.selectedPriceList != null
-                                      ? PosTheme.accentViolet
-                                      : PosTheme.inkOf(context),
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 15,
-                              color: PosTheme.mutedInkOf(context),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                   ),
                 ],

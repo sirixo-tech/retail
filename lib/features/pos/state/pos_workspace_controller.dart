@@ -33,7 +33,6 @@ class PosWorkspaceActions {
   final Future<void> Function(int index) onEditLineWeight;
   final Future<void> Function(int index, String tier) onChangeLinePriceTier;
   final Future<void> Function(int index)? onPickLineBatch;
-  final Future<void> Function()? onOpenPriceListPicker;
   final Future<void> Function({int initialTab}) onOpenOrdersDrawer;
   final Future<void> Function() onOpenStoreDisplay;
   final Future<void> Function() onOpenProducts;
@@ -77,7 +76,6 @@ class PosWorkspaceActions {
     required this.onEditLineWeight,
     required this.onChangeLinePriceTier,
     this.onPickLineBatch,
-    this.onOpenPriceListPicker,
     required this.onOpenOrdersDrawer,
     required this.onOpenStoreDisplay,
     required this.onOpenProducts,
@@ -184,8 +182,6 @@ class PosWorkspaceController extends ChangeNotifier {
   // Cart & Order State (100% preserved across resize/rotation)
   final List<PosCartLine> _cart = [];
   PosCustomer? _customer;
-  List<PosPriceList> _priceLists = [];
-  String? _selectedPriceListId;
   PosCartQuote? _cartQuote;
   bool _quotingCart = false;
   Timer? _quoteDebounceTimer;
@@ -294,16 +290,6 @@ class PosWorkspaceController extends ChangeNotifier {
 
   List<PosCartLine> get cart => _cart;
   PosCustomer? get customer => _customer;
-  List<PosPriceList> get priceLists => _priceLists;
-  String? get selectedPriceListId => _selectedPriceListId;
-  PosPriceList? get selectedPriceList {
-    final id = _selectedPriceListId;
-    if (id == null || id.isEmpty) return null;
-    for (final pl in _priceLists) {
-      if (pl.id == id) return pl;
-    }
-    return null;
-  }
 
   PosCartQuote? get cartQuote => _cartQuote;
   bool get quotingCart => _quotingCart;
@@ -850,8 +836,6 @@ class PosWorkspaceController extends ChangeNotifier {
         broadcastCfd();
       }
 
-      unawaited(loadPriceListsQuietly());
-
       if (_offlineQueue.isNotEmpty) {
         await flushOfflineQueue();
       }
@@ -1303,29 +1287,6 @@ class PosWorkspaceController extends ChangeNotifier {
     persistDraftCart();
   }
 
-  Future<void> loadPriceListsQuietly() async {
-    try {
-      final lists = await _api.fetchPriceLists();
-      if (!_disposed) {
-        _priceLists = lists;
-        _notify();
-      }
-    } catch (_) {
-      // Non-fatal: workspace continues cleanly with default pricing.
-    }
-  }
-
-  void setPriceList(String? priceListId) {
-    final normalized = (priceListId != null && priceListId.trim().isNotEmpty)
-        ? priceListId.trim()
-        : null;
-    if (_selectedPriceListId == normalized) return;
-    _selectedPriceListId = normalized;
-    _notify();
-    persistDraftCart();
-    scheduleCartQuote();
-  }
-
   void applyLinePriceTier(
     int index, {
     required String tier,
@@ -1368,11 +1329,6 @@ class PosWorkspaceController extends ChangeNotifier {
     _customer = next;
     _loyaltyPointsApplied = 0;
     loyaltyCtrl.text = '0';
-    if (next?.priceListId != null && next!.priceListId!.isNotEmpty) {
-      _selectedPriceListId = next.priceListId;
-    } else if (next == null) {
-      _selectedPriceListId = null;
-    }
     _notify();
     persistDraftCart();
     broadcastCfd();
@@ -1442,7 +1398,6 @@ class PosWorkspaceController extends ChangeNotifier {
         _session.storeId,
         lines: quoteLines,
         customerId: _customer?.id,
-        priceListId: _selectedPriceListId,
         discountPaise: _discountMode == 'flat' && rawDisc > 0
             ? (rawDisc * 100).round()
             : null,
@@ -1589,7 +1544,6 @@ class PosWorkspaceController extends ChangeNotifier {
     _quoteDebounceTimer?.cancel();
     _cart.clear();
     _customer = null;
-    _selectedPriceListId = null;
     _cartQuote = null;
     _appliedCoupon = null;
     discountCtrl.text = '0';
@@ -1607,7 +1561,6 @@ class PosWorkspaceController extends ChangeNotifier {
     _quoteDebounceTimer?.cancel();
     _cart.clear();
     _customer = null;
-    _selectedPriceListId = null;
     _cartQuote = null;
     _appliedCoupon = null;
     discountCtrl.text = '0';
@@ -1707,7 +1660,6 @@ class PosWorkspaceController extends ChangeNotifier {
     final payload = <String, dynamic>{
       'lines': _cart.map((l) => l.toJson()).toList(),
       'customer': _customer?.toJson(),
-      if (_selectedPriceListId != null) 'price_list_id': _selectedPriceListId,
       'discount_text': discountCtrl.text,
       'discount_mode': _discountMode,
       'shipping_text': shippingCtrl.text,
@@ -1768,9 +1720,6 @@ class PosWorkspaceController extends ChangeNotifier {
         ..clear()
         ..addAll(rawLines);
       _customer = restoredCustomer;
-      final restoredPl = draft['price_list_id']?.toString().trim();
-      _selectedPriceListId =
-          (restoredPl != null && restoredPl.isNotEmpty) ? restoredPl : restoredCustomer?.priceListId;
       _appliedCoupon = restoredCoupon;
       discountCtrl.text = discountText;
       _discountMode = discountMode;

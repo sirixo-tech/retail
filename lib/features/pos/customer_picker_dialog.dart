@@ -366,25 +366,6 @@ class _CustomerPickerDialogState extends State<CustomerPickerDialog> {
                                                 ),
                                               ),
                                             ],
-                                            if (c.priceListId != null && c.priceListId!.isNotEmpty) ...[
-                                              const SizedBox(width: 6),
-                                              Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                                                decoration: BoxDecoration(
-                                                  color: PosTheme.emeraldBg,
-                                                  borderRadius: BorderRadius.circular(999),
-                                                  border: Border.all(color: PosTheme.emeraldBorder),
-                                                ),
-                                                child: const Text(
-                                                  'B2B / Rate',
-                                                  style: TextStyle(
-                                                    fontSize: 9.5,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: PosTheme.emerald,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
                                           ],
                                         ),
                                       ],

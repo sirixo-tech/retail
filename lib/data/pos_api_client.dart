@@ -601,7 +601,6 @@ class PosApiClient {
     String storeId, {
     required List<Map<String, dynamic>> lines,
     String? customerId,
-    String? priceListId,
     int? discountPaise,
     double? discountPercent,
     String? couponCode,
@@ -614,8 +613,6 @@ class PosApiClient {
             'lines': lines,
             if (customerId != null && customerId.isNotEmpty)
               'customer_id': customerId,
-            if (priceListId != null && priceListId.isNotEmpty)
-              'price_list_id': priceListId,
             if (discountPaise != null && discountPaise > 0)
               'discount_paise': discountPaise,
             if (discountPercent != null && discountPercent > 0)
@@ -632,20 +629,6 @@ class PosApiClient {
         ? Map<String, dynamic>.from(json['data'] as Map)
         : Map<String, dynamic>.from(json);
     return PosCartQuote.fromJson(d);
-  }
-
-  /// Fetch Multi-Tier Price Lists (Channel & B2B/Bulk Only — NO VIP/Loyalty tiers).
-  Future<List<PosPriceList>> fetchPriceLists() async {
-    final json = await _call(() => _dio.get('/price-lists'));
-    final raw = json['data'];
-    final list = raw is List
-        ? raw
-        : (raw is Map && raw['items'] is List ? raw['items'] as List : const []);
-    return list
-        .whereType<Map>()
-        .map((e) => PosPriceList.fromJson(Map<String, dynamic>.from(e)))
-        .where((pl) => pl.isActive)
-        .toList();
   }
 
   /// Verify a Gift Card / Store Credit Voucher code (+ optional 4-digit PIN)

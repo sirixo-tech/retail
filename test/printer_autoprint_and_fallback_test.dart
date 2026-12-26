@@ -149,9 +149,6 @@ class _FakeOnlineOrdersApiClient extends PosApiClient {
       {'is_open': true};
 
   @override
-  Future<List<PosPriceList>> fetchPriceLists() async => const [];
-
-  @override
   Future<Map<String, dynamic>> fetchStaffProfile() async => {
         'role': 'owner',
         'is_owner': true,
