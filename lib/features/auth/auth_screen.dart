@@ -31,6 +31,7 @@ class PosAuthScreen extends StatefulWidget {
   final ValueChanged<PosSession> onAuthenticated;
   final VoidCallback onToggleTheme;
   final VoidCallback? onSignOut;
+  final PosApiClient Function(String baseUrl, String? token)? apiClientBuilder;
 
   const PosAuthScreen({
     super.key,
@@ -40,6 +41,7 @@ class PosAuthScreen extends StatefulWidget {
     required this.onAuthenticated,
     required this.onToggleTheme,
     this.onSignOut,
+    this.apiClientBuilder,
   });
 
   @override
@@ -83,6 +85,14 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
   bool _busy = false;
   String? _error;
   String? _notice;
+
+  // Super Admin public auth & registration policy (fail-open defaults)
+  bool _allowEmailPassword = true;
+  bool _allowPhoneOtp = true;
+  bool _allowRegistration = true;
+  bool _requireEmailVerification = false;
+  bool _requireAdminApproval = false;
+  int _authMethodsLoadSeq = 0;
 
   // Authenticated intermediate state across Branch -> Terminal -> Workspace steps
   String? _token;
@@ -143,6 +153,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       _hydrateExistingBranchesAndTerminals();
     } else {
       _step = _AuthStep.signIn;
+      unawaited(_loadPublicAuthMethods());
     }
   }
 
@@ -171,10 +182,54 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
     _countdownTimer = null;
   }
 
-  PosApiClient get _api => PosApiClient(
-        baseUrl: BrandConfig.normalizeBaseUrl(_serverCtrl.text.trim()),
-        token: _token,
-      );
+  PosApiClient get _api {
+    final baseUrl = BrandConfig.normalizeBaseUrl(_serverCtrl.text.trim());
+    if (widget.apiClientBuilder != null) {
+      return widget.apiClientBuilder!(baseUrl, _token);
+    }
+    return PosApiClient(baseUrl: baseUrl, token: _token);
+  }
+
+  Future<void> _loadPublicAuthMethods() async {
+    final seq = ++_authMethodsLoadSeq;
+    final methods = await _api.fetchPublicAuthMethods();
+    if (!mounted || seq != _authMethodsLoadSeq) return;
+
+    final emailEnabled = methods['email_password'] != false;
+    final phoneEnabled = methods['phone_otp'] != false;
+    final regEnabled = methods['allow_registration'] != false;
+    final reqEmailVerify = methods['require_email_verification'] == true;
+    final reqAdminApproval = methods['require_admin_approval'] == true;
+
+    setState(() {
+      _allowEmailPassword = emailEnabled;
+      _allowPhoneOtp = phoneEnabled;
+      _allowRegistration = regEnabled;
+      _requireEmailVerification = reqEmailVerify;
+      _requireAdminApproval = reqAdminApproval;
+
+      if (!_allowRegistration && _step == _AuthStep.register) {
+        _step = _AuthStep.signIn;
+        _error = null;
+      }
+
+      if (!_allowEmailPassword && _allowPhoneOtp) {
+        _signInMethod = _SignInMethod.mobileOtp;
+      } else if (!_allowPhoneOtp && _allowEmailPassword) {
+        _signInMethod = _SignInMethod.emailPassword;
+      }
+
+      if (!_allowPhoneOtp) {
+        _loginOtpSent = false;
+        _loginDevOtp = null;
+        _otpCodeCtrl.clear();
+        _regOtpSent = false;
+        _regOtpVerified = false;
+        _regDevOtp = null;
+        _regOtpCtrl.clear();
+      }
+    });
+  }
 
   Future<void> _hydrateExistingBranchesAndTerminals() async {
     if (_selectedBranch == null || _token == null) return;
@@ -247,15 +302,31 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
     Map<String, dynamic> data, {
     bool openWorkspaceDirectlyIfSingle = false,
   }) {
-    final token = (data['token'] ?? '').toString();
-    if (token.isEmpty) {
-      final msg = (data['message'] ??
-              'Store account created! Please confirm your email or wait for approval before signing in.')
-          .toString();
+    final verificationRequired = data['verification_required'] == true ||
+        data['requires_email_verification'] == true;
+    final approvalRequired = data['approval_required'] == true ||
+        data['pending_approval'] == true;
+    final token = (data['token'] ?? '').toString().trim();
+    if (token.isEmpty || verificationRequired || approvalRequired) {
+      final serverMessage = (data['message'] ?? '').toString().trim();
+      final String fallbackMessage;
+      if (verificationRequired && approvalRequired) {
+        fallbackMessage =
+            'Store created! Please confirm your email and wait for platform admin approval before signing in.';
+      } else if (verificationRequired) {
+        fallbackMessage =
+            'Store created! Please confirm your email before signing in.';
+      } else if (approvalRequired) {
+        fallbackMessage =
+            'Store created! A platform admin must approve your store before you can sign in.';
+      } else {
+        fallbackMessage =
+            'Store account created! Please confirm your email or wait for approval before signing in.';
+      }
       setState(() {
         _busy = false;
         _error = null;
-        _notice = msg;
+        _notice = serverMessage.isNotEmpty ? serverMessage : fallbackMessage;
         _step = _AuthStep.signIn;
       });
       return;
@@ -599,7 +670,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         email: email,
         password: password,
         phone: phone.isNotEmpty ? phone : null,
-        otp: _regOtpCtrl.text.trim().isNotEmpty ? _regOtpCtrl.text.trim() : null,
+        otp: (_allowPhoneOtp && _regOtpCtrl.text.trim().isNotEmpty)
+            ? _regOtpCtrl.text.trim()
+            : null,
         storeType: _regStoreType,
         seedDemo: _regSeedDemo,
         deviceName: 'SelfX POS Terminal',
@@ -909,95 +982,10 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
 
   Future<void> _openServerSetupDialog() async {
     if (!BrandConfig.allowServerSwitch) return;
-    final ctrl = TextEditingController(text: _serverCtrl.text);
-    String? urlErr;
-    String? updated;
-    try {
-      updated = await showDialog<String>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'SERVER ENDPOINT',
-            title: 'POS Server Connection',
-            subtitle: 'Point ${BrandConfig.appName} to your live production domain or local development backend.',
-            icon: Icons.dns_outlined,
-            maxWidth: 440,
-            maxHeight: 410,
-            onClose: () => Navigator.pop(ctx),
-            body: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  TextField(
-                    controller: ctrl,
-                    decoration: InputDecoration(
-                      labelText: 'Server Base URL',
-                      hintText: BrandConfig.defaultApiUrl,
-                      prefixIcon: const Icon(Icons.link_rounded),
-                    ),
-                  ),
-                  if (urlErr != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      urlErr!,
-                      style: const TextStyle(
-                        color: PosTheme.rose,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (kDebugMode)
-                        ActionChip(
-                          label: const Text('Localhost :8000', style: TextStyle(fontSize: 11.5)),
-                          onPressed: () {
-                            ctrl.text = 'http://localhost:8000';
-                            setModal(() => urlErr = null);
-                          },
-                        ),
-                      ActionChip(
-                        label: const Text('Default Server', style: TextStyle(fontSize: 11.5)),
-                        onPressed: () {
-                          ctrl.text = BrandConfig.defaultApiUrl;
-                          setModal(() => urlErr = null);
-                        },
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            footer: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: () {
-                    final raw = ctrl.text.trim();
-                    final validationErr = BrandConfig.validateServerUrl(raw);
-                    if (validationErr != null) {
-                      setModal(() => urlErr = validationErr);
-                      return;
-                    }
-                    Navigator.pop(ctx, BrandConfig.normalizeBaseUrl(raw));
-                  },
-                  child: const Text('Save Server'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    } finally {
-      ctrl.dispose();
-    }
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _ServerSetupDialog(initialUrl: _serverCtrl.text),
+    );
 
     if (updated != null && updated.isNotEmpty) {
       final previousNormalized = BrandConfig.normalizeBaseUrl(_serverCtrl.text);
@@ -1008,7 +996,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       }
       if (!mounted) return;
       setState(() {
-        _serverCtrl.text = updated!;
+        _serverCtrl.text = updated;
         if (hostChanged) {
           _token = null;
           _tokenExpiresAt = null;
@@ -1022,6 +1010,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         }
         _error = null;
       });
+      unawaited(_loadPublicAuthMethods());
     }
   }
 
@@ -1627,6 +1616,12 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
     final dark = PosTheme.isDark(context);
     final pillFill = dark ? PosTheme.surfaceMutedDark : const Color(0xFFF6F7FB);
     final pillBorder = dark ? PosTheme.borderDark : const Color(0xFFE5E7EB);
+    final showEmailTab = _allowEmailPassword;
+    final showPhoneTab = _allowPhoneOtp;
+    final showMethodToggle = showEmailTab && showPhoneTab;
+    final effectiveMethod = showEmailTab && showPhoneTab
+        ? _signInMethod
+        : (showPhoneTab ? _SignInMethod.mobileOtp : _SignInMethod.emailPassword);
 
     return Column(
       key: const ValueKey('step-signin'),
@@ -1649,29 +1644,31 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
                 ),
               ),
             ),
-            TextButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => setState(() {
-                        _step = _AuthStep.register;
-                        _error = null;
-                        _notice = null;
-                      }),
-              icon: const Icon(Icons.storefront_outlined, size: 15, color: PosTheme.accentViolet),
-              label: const Text(
-                'Register',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: PosTheme.accentViolet,
+            if (_allowRegistration)
+              TextButton.icon(
+                key: const ValueKey('pos-auth-register-tab'),
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                          _step = _AuthStep.register;
+                          _error = null;
+                          _notice = null;
+                        }),
+                icon: const Icon(Icons.storefront_outlined, size: 15, color: PosTheme.accentViolet),
+                label: const Text(
+                  'Register',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: PosTheme.accentViolet,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  backgroundColor: dark ? PosTheme.accentViolet.withValues(alpha: 0.16) : PosTheme.accentFaint,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  shape: const StadiumBorder(),
                 ),
               ),
-              style: TextButton.styleFrom(
-                backgroundColor: dark ? PosTheme.accentViolet.withValues(alpha: 0.16) : PosTheme.accentFaint,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                shape: const StadiumBorder(),
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 4),
@@ -1685,42 +1682,63 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         _buildServerStrip(dark),
         const SizedBox(height: 16),
 
-        // Clean segmented toggle: Email / Password | Mobile OTP (matching Web /login)
-        Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: dark ? PosTheme.surfaceMutedDark : const Color(0xFFF1EFFB),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: dark ? PosTheme.borderDark : const Color(0xFFE4DCFF)),
+        // Clean segmented toggle: Email / Password | Mobile OTP (shown only when both are enabled)
+        if (showMethodToggle) ...[
+          Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: dark ? PosTheme.surfaceMutedDark : const Color(0xFFF1EFFB),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: dark ? PosTheme.borderDark : const Color(0xFFE4DCFF)),
+            ),
+            child: Row(
+              children: [
+                _signInMethodTab(
+                  label: 'Email / Password',
+                  icon: Icons.mail_outline_rounded,
+                  selected: effectiveMethod == _SignInMethod.emailPassword,
+                  onTap: () => setState(() {
+                    _signInMethod = _SignInMethod.emailPassword;
+                    _error = null;
+                    _notice = null;
+                  }),
+                ),
+                _signInMethodTab(
+                  label: 'Mobile OTP',
+                  icon: Icons.smartphone_rounded,
+                  selected: effectiveMethod == _SignInMethod.mobileOtp,
+                  onTap: () => setState(() {
+                    _signInMethod = _SignInMethod.mobileOtp;
+                    _error = null;
+                    _notice = null;
+                  }),
+                ),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              _signInMethodTab(
-                label: 'Email / Password',
-                icon: Icons.mail_outline_rounded,
-                selected: _signInMethod == _SignInMethod.emailPassword,
-                onTap: () => setState(() {
-                  _signInMethod = _SignInMethod.emailPassword;
-                  _error = null;
-                  _notice = null;
-                }),
-              ),
-              _signInMethodTab(
-                label: 'Mobile OTP',
-                icon: Icons.smartphone_rounded,
-                selected: _signInMethod == _SignInMethod.mobileOtp,
-                onTap: () => setState(() {
-                  _signInMethod = _SignInMethod.mobileOtp;
-                  _error = null;
-                  _notice = null;
-                }),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 16),
+        ],
 
-        if (_signInMethod == _SignInMethod.emailPassword) ...[
+        if (!showEmailTab && !showPhoneTab) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: dark ? PosTheme.surfaceMutedDark : PosTheme.accentFaint,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: dark ? PosTheme.borderDark : const Color(0xFFE4DCFF),
+              ),
+            ),
+            child: Text(
+              'Direct password and mobile OTP sign-in are turned off by platform administration. Use Pair Terminal below.',
+              style: TextStyle(
+                fontSize: 12.2,
+                color: PosTheme.mutedInkOf(context),
+                height: 1.4,
+              ),
+            ),
+          ),
+        ] else if (effectiveMethod == _SignInMethod.emailPassword) ...[
           Text(
             'Email or Phone',
             style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: PosTheme.inkOf(context)),
@@ -1876,22 +1894,23 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         const SizedBox(height: 18),
 
         // Full-width purple pill primary submit button
-        if (_signInMethod == _SignInMethod.emailPassword)
-          _buildPrimaryGradientButton(
-            label: 'Sign In',
-            loading: _busy,
-            onPressed: _busy ? null : _handleSignIn,
-          )
-        else
-          _buildPrimaryGradientButton(
-            label: _loginOtpSent ? 'Verify & Sign In' : 'Send OTP',
-            loading: _busy,
-            onPressed: _busy
-                ? null
-                : (_loginOtpSent ? _handleVerifyLoginOtp : _handleSendLoginOtp),
-          ),
-
-        const SizedBox(height: 12),
+        if (showEmailTab || showPhoneTab) ...[
+          if (effectiveMethod == _SignInMethod.emailPassword)
+            _buildPrimaryGradientButton(
+              label: 'Sign In',
+              loading: _busy,
+              onPressed: _busy ? null : _handleSignIn,
+            )
+          else
+            _buildPrimaryGradientButton(
+              label: _loginOtpSent ? 'Verify & Sign In' : 'Send OTP',
+              loading: _busy,
+              onPressed: _busy
+                  ? null
+                  : (_loginOtpSent ? _handleVerifyLoginOtp : _handleSendLoginOtp),
+            ),
+          const SizedBox(height: 12),
+        ],
 
         // Dual bottom pill buttons (Pair Terminal + Server Setup)
         Row(
@@ -1934,42 +1953,45 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
           ],
         ),
 
-        const SizedBox(height: 14),
-        Divider(height: 1, color: PosTheme.borderOf(context)),
-        const SizedBox(height: 10),
-        Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            Text(
-              'New store?',
-              style: TextStyle(fontSize: 12.5, color: PosTheme.mutedInkOf(context)),
-            ),
-            InkWell(
-              onTap: _busy
-                  ? null
-                  : () => setState(() {
-                        _step = _AuthStep.register;
-                        _error = null;
-                        _notice = null;
-                      }),
-              borderRadius: BorderRadius.circular(8),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Text(
-                  'Create Store Account',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: PosTheme.accentViolet,
+        if (_allowRegistration) ...[
+          const SizedBox(height: 14),
+          Divider(height: 1, color: PosTheme.borderOf(context)),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              Text(
+                'New store?',
+                style: TextStyle(fontSize: 12.5, color: PosTheme.mutedInkOf(context)),
+              ),
+              InkWell(
+                key: const ValueKey('pos-auth-create-account-link'),
+                onTap: _busy
+                    ? null
+                    : () => setState(() {
+                          _step = _AuthStep.register;
+                          _error = null;
+                          _notice = null;
+                        }),
+                borderRadius: BorderRadius.circular(8),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    'Create Store Account',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: PosTheme.accentViolet,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -2171,7 +2193,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         ),
         const SizedBox(height: 11),
 
-        // Mobile Number (optional) + Optional Verify via OTP
+        // Mobile Number (optional) + Optional Verify via OTP (hidden when phone_otp == false)
         Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -2182,34 +2204,36 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
               'Mobile Number (Optional)',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: PosTheme.inkOf(context)),
             ),
-            if (_regOtpVerified)
-              const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.verified_rounded, size: 14, color: PosTheme.emerald),
-                  SizedBox(width: 4),
-                  Text(
-                    'Verified',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: PosTheme.emerald),
-                  ),
-                ],
-              )
-            else
-              InkWell(
-                onTap: (_regOtpSending || phoneDigits.length != 10) ? null : _handleSendRegOtp,
-                child: Text(
-                  _regOtpSending
-                      ? 'Sending OTP...'
-                      : (_regOtpSent ? 'Resend OTP' : 'Verify via OTP'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: phoneDigits.length == 10
-                        ? PosTheme.accentViolet
-                        : PosTheme.mutedInkOf(context),
+            if (_allowPhoneOtp)
+              if (_regOtpVerified)
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.verified_rounded, size: 14, color: PosTheme.emerald),
+                    SizedBox(width: 4),
+                    Text(
+                      'Verified',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: PosTheme.emerald),
+                    ),
+                  ],
+                )
+              else
+                InkWell(
+                  key: const ValueKey('reg-verify-otp-link'),
+                  onTap: (_regOtpSending || phoneDigits.length != 10) ? null : _handleSendRegOtp,
+                  child: Text(
+                    _regOtpSending
+                        ? 'Sending OTP...'
+                        : (_regOtpSent ? 'Resend OTP' : 'Verify via OTP'),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: phoneDigits.length == 10
+                          ? PosTheme.accentViolet
+                          : PosTheme.mutedInkOf(context),
+                    ),
                   ),
                 ),
-              ),
           ],
         ),
         const SizedBox(height: 5),
@@ -2238,7 +2262,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
             prefixText: '+91 ',
           ),
         ),
-        if (_regOtpSent && !_regOtpVerified) ...[
+        if (_allowPhoneOtp && _regOtpSent && !_regOtpVerified) ...[
           const SizedBox(height: 8),
           Row(
             children: [
@@ -2378,6 +2402,44 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
             ],
           ),
         ),
+
+        if (_requireEmailVerification || _requireAdminApproval) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const ValueKey('reg-approval-policy-banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: PosTheme.amberBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: PosTheme.amberBorder),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1),
+                  child: Icon(Icons.info_outline_rounded, size: 15, color: PosTheme.amber),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _requireEmailVerification && _requireAdminApproval
+                        ? 'New store accounts require email confirmation and platform admin approval before signing in.'
+                        : (_requireEmailVerification
+                            ? 'New store accounts require email confirmation before signing in.'
+                            : 'New store accounts require platform admin approval before signing in.'),
+                    style: const TextStyle(
+                      color: PosTheme.amber,
+                      fontSize: 11.8,
+                      fontWeight: FontWeight.w600,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
 
         _buildStatusBanners(),
         const SizedBox(height: 16),
@@ -3061,5 +3123,122 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       case PosWorkspaceKind.hardwareDevices:
         return (Icons.print_rounded, const Color(0xFF0D9488), const Color(0xFFCCFBF1));
     }
+  }
+}
+
+class _ServerSetupDialog extends StatefulWidget {
+  const _ServerSetupDialog({required this.initialUrl});
+
+  final String initialUrl;
+
+  @override
+  State<_ServerSetupDialog> createState() => _ServerSetupDialogState();
+}
+
+class _ServerSetupDialogState extends State<_ServerSetupDialog> {
+  late final TextEditingController _ctrl;
+  String? _urlErr;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialUrl);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PosGradientModal(
+      eyebrow: 'SERVER ENDPOINT',
+      title: 'POS Server Connection',
+      subtitle:
+          'Point ${BrandConfig.appName} to your live production domain or local development backend.',
+      icon: Icons.dns_outlined,
+      maxWidth: 440,
+      maxHeight: 410,
+      onClose: () => Navigator.pop(context),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: _ctrl,
+              decoration: InputDecoration(
+                labelText: 'Server Base URL',
+                hintText: BrandConfig.defaultApiUrl,
+                prefixIcon: const Icon(Icons.link_rounded),
+              ),
+            ),
+            if (_urlErr != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _urlErr!,
+                style: const TextStyle(
+                  color: PosTheme.rose,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              children: [
+                if (kDebugMode)
+                  ActionChip(
+                    label: const Text(
+                      'Localhost :8000',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    onPressed: () {
+                      _ctrl.text = 'http://localhost:8000';
+                      setState(() => _urlErr = null);
+                    },
+                  ),
+                ActionChip(
+                  label: const Text(
+                    'Default Server',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  onPressed: () {
+                    _ctrl.text = BrandConfig.defaultApiUrl;
+                    setState(() => _urlErr = null);
+                  },
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            onPressed: () {
+              final raw = _ctrl.text.trim();
+              final validationErr = BrandConfig.validateServerUrl(raw);
+              if (validationErr != null) {
+                setState(() => _urlErr = validationErr);
+                return;
+              }
+              Navigator.pop(context, BrandConfig.normalizeBaseUrl(raw));
+            },
+            child: const Text('Save Server'),
+          ),
+        ],
+      ),
+    );
   }
 }

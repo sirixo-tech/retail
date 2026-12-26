@@ -302,6 +302,65 @@ class PosApiClient {
 
   // ==================== AUTH & TERMINAL PAIRING ====================
 
+  static const Map<String, dynamic> defaultPublicAuthMethods = {
+    'email_password': true,
+    'phone_otp': true,
+    'allow_registration': true,
+    'require_email_verification': false,
+    'require_admin_approval': false,
+  };
+
+  /// Fetches Super Admin login & self-registration policies (`GET /api/v1/public/auth/methods`).
+  /// Fails open to [defaultPublicAuthMethods] when offline or unreachable so POS startup is never blocked.
+  Future<Map<String, dynamic>> fetchPublicAuthMethods() async {
+    bool asBool(dynamic value, bool fallback) {
+      if (value == null) return fallback;
+      if (value is bool) return value;
+      if (value is num) return value != 0;
+      if (value is String) {
+        final s = value.trim().toLowerCase();
+        if (s == 'true' || s == '1' || s == 'yes') return true;
+        if (s == 'false' || s == '0' || s == 'no') return false;
+      }
+      return fallback;
+    }
+
+    Map<String, dynamic> normalize(Map<String, dynamic> raw) {
+      final data = raw['data'] is Map
+          ? Map<String, dynamic>.from(raw['data'] as Map)
+          : Map<String, dynamic>.from(raw);
+      return {
+        'email_password': asBool(data['email_password'], true),
+        'phone_otp': asBool(data['phone_otp'], true),
+        'allow_registration': asBool(data['allow_registration'], true),
+        'require_email_verification':
+            asBool(data['require_email_verification'], false),
+        'require_admin_approval': asBool(data['require_admin_approval'], false),
+      };
+    }
+
+    try {
+      final json = await _call(
+        () => _dio.get('/public/auth/methods'),
+        allowRefresh: false,
+      );
+      return normalize(json);
+    } on PosApiException catch (e) {
+      if (e.statusCode == 404) {
+        try {
+          final fallback = await _call(
+            () => _dio.get('/public/auth-methods'),
+            allowRefresh: false,
+          );
+          return normalize(fallback);
+        } catch (_) {}
+      }
+      return Map<String, dynamic>.from(defaultPublicAuthMethods);
+    } catch (_) {
+      return Map<String, dynamic>.from(defaultPublicAuthMethods);
+    }
+  }
+
   Future<Map<String, dynamic>> generatePairCode() async {
     final json = await _call(() => _dio.post('/public/terminal-pairings'));
     return json['data'] is Map
