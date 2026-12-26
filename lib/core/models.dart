@@ -302,6 +302,41 @@ class GoogleAuthConfig {
   }
 }
 
+/// Platform-wide login & registration toggles configured by Super Admin
+/// (`GET /api/v1/public/auth/methods`). Defaults fail-open so offline startup
+/// never leaves the login screen blank.
+class PublicAuthMethods {
+  const PublicAuthMethods({
+    this.emailPassword = true,
+    this.phoneOtp = true,
+    this.allowRegistration = true,
+    this.requireEmailVerification = false,
+    this.requireAdminApproval = false,
+  });
+
+  final bool emailPassword;
+  final bool phoneOtp;
+  final bool allowRegistration;
+  final bool requireEmailVerification;
+  final bool requireAdminApproval;
+
+  factory PublicAuthMethods.fromJson(Map<String, dynamic> json) {
+    return PublicAuthMethods(
+      emailPassword: _asBool(json['email_password'], fallback: true),
+      phoneOtp: _asBool(json['phone_otp'], fallback: true),
+      allowRegistration: _asBool(json['allow_registration'], fallback: true),
+      requireEmailVerification: _asBool(
+        json['require_email_verification'],
+        fallback: false,
+      ),
+      requireAdminApproval: _asBool(
+        json['require_admin_approval'],
+        fallback: false,
+      ),
+    );
+  }
+}
+
 class MapsConfig {
   const MapsConfig({
     this.apiKey,
@@ -1045,6 +1080,7 @@ class StorefrontDetail {
     this.enableStorePickup = true,
     this.taxEnabled = true,
     this.taxScope = 'per_product',
+    this.giftCardsEnabled = true,
     this.supportPhone,
     this.supportEmail,
     bool? isOpen,
@@ -1079,6 +1115,7 @@ class StorefrontDetail {
   final bool enableStorePickup;
   final bool taxEnabled;
   final String taxScope;
+  final bool giftCardsEnabled;
   final String? supportPhone;
   final String? supportEmail;
 
@@ -1320,6 +1357,10 @@ class StorefrontDetail {
     final taxScope = (rawTaxScope != null && rawTaxScope.isNotEmpty)
         ? rawTaxScope.toLowerCase()
         : 'per_product';
+    final giftCardsEnabled = _asBool(
+      json['gift_cards_enabled'],
+      fallback: true,
+    );
 
     return StorefrontDetail(
       store: parsedStore,
@@ -1344,6 +1385,7 @@ class StorefrontDetail {
       enableStorePickup: enableStorePickup,
       taxEnabled: taxEnabled,
       taxScope: taxScope,
+      giftCardsEnabled: giftCardsEnabled,
       supportPhone: _asStr(tenant['supportPhone']) ??
           _asStr(contact['supportPhone']) ??
           _asStr(contact['phone']),
@@ -2106,6 +2148,7 @@ class CartQuote {
     this.giftCardDiscountPaise = 0,
     this.appliedGiftCard,
     this.giftCardError,
+    this.giftCardsEnabled = true,
     this.payableTotalPaise,
     this.taxPaise = 0,
     this.taxEnabled = true,
@@ -2145,6 +2188,7 @@ class CartQuote {
   final int giftCardDiscountPaise;
   final AppliedGiftCard? appliedGiftCard;
   final String? giftCardError;
+  final bool giftCardsEnabled;
   final int? payableTotalPaise;
   final int taxPaise;
   final bool taxEnabled;
@@ -2214,6 +2258,7 @@ class CartQuote {
     int couponDiscountPaise = 0,
     int loyaltyDiscountPaise = 0,
     int giftCardDiscountPaise = 0,
+    bool giftCardsEnabled = true,
     String? appliedCouponCode,
   }) {
     final subtotal = items.fold<int>(0, (s, c) => s + c.lineTotalPaise);
@@ -2238,6 +2283,7 @@ class CartQuote {
       couponDiscountPaise: couponDiscountPaise,
       loyaltyDiscountPaise: loyaltyDiscountPaise,
       giftCardDiscountPaise: giftCardDiscountPaise,
+      giftCardsEnabled: giftCardsEnabled,
       payableTotalPaise: payable,
       taxPaise: 0,
       taxEnabled: taxEnabled,
@@ -2351,6 +2397,7 @@ class CartQuote {
       giftCardDiscountPaise: gcDisc,
       appliedGiftCard: appliedGc,
       giftCardError: _asStr(json['gift_card_error']),
+      giftCardsEnabled: _asBool(json['gift_cards_enabled'], fallback: true),
       payableTotalPaise: payable,
       taxPaise: tax,
       taxEnabled: taxEnabled,

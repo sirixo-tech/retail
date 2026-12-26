@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import '../../core/formatters.dart';
+import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
@@ -70,6 +71,8 @@ class _AuthScreenState extends State<AuthScreen> {
       final state = AppStateScope.of(context);
       if (state.googleAuthConfig == null) {
         state.refreshPlatformConfigs();
+      } else if (state.authMethods == null) {
+        state.refreshAuthMethods();
       }
     });
   }
@@ -399,6 +402,10 @@ class _AuthScreenState extends State<AuthScreen> {
 
     final showEasyReturns = detail?.returnPolicy.enabled != false;
 
+    final authMethods = state.authMethods ?? const PublicAuthMethods();
+    final showPhoneOtp = authMethods.phoneOtp;
+    final showEmailPassword = authMethods.emailPassword;
+
     final googleCfg = state.googleAuthConfig;
     final isAndroid =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -414,6 +421,7 @@ class _AuthScreenState extends State<AuthScreen> {
           isWeb: kIsWeb,
           isIOS: isIOS,
         );
+    final showSocialLogins = showGoogleLogin || showAppleLogin;
 
     final heroBg =
         taza.isDark ? const Color(0xFF241A15) : const Color(0xFFFCEEE7);
@@ -667,161 +675,175 @@ class _AuthScreenState extends State<AuthScreen> {
                                     ),
                                     const SizedBox(height: 16),
 
-                                    // Mobile number label + bordered +91 input
-                                    Text(
-                                      'Mobile number',
-                                      style: TextStyle(
-                                        fontFamily: AppTheme.fontFamily,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: taza.ink,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Container(
-                                      height: 52,
-                                      decoration: BoxDecoration(
-                                        color: taza.surface,
-                                        borderRadius: BorderRadius.circular(14),
-                                        border: Border.all(
-                                          color: _isPhoneReady
-                                              ? taza.brand
-                                              : taza.border,
-                                          width: _isPhoneReady ? 1.5 : 1.2,
+                                    if (showPhoneOtp) ...[
+                                      // Mobile number label + bordered +91 input
+                                      Text(
+                                        'Mobile number',
+                                        style: TextStyle(
+                                          fontFamily: AppTheme.fontFamily,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: taza.ink,
                                         ),
                                       ),
-                                      child: Row(
-                                        children: [
-                                          Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                            ),
-                                            child: Text(
-                                              '+91',
-                                              style: TazaType.price(
-                                                size: 15.5,
-                                                color: taza.ink,
-                                                weight: FontWeight.w800,
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            width: 1,
-                                            height: 24,
-                                            color: taza.border,
-                                          ),
-                                          Expanded(
-                                            child: TextField(
-                                              key:
-                                                  const Key('auth_phone_field'),
-                                              controller: _phoneCtrl,
-                                              keyboardType: TextInputType.phone,
-                                              textInputAction:
-                                                  TextInputAction.done,
-                                              onSubmitted: (_) {
-                                                if (_isPhoneReady && !_busy) {
-                                                  _sendOtp();
-                                                }
-                                              },
-                                              inputFormatters: [
-                                                FilteringTextInputFormatter
-                                                    .digitsOnly,
-                                                LengthLimitingTextInputFormatter(
-                                                  10,
-                                                ),
-                                              ],
-                                              style: TazaType.price(
-                                                size: 15.5,
-                                                color: taza.ink,
-                                                weight: FontWeight.w600,
-                                              ),
-                                              decoration: InputDecoration(
-                                                hintText:
-                                                    'Enter 10-digit number',
-                                                hintStyle: TextStyle(
-                                                  fontFamily:
-                                                      AppTheme.fontFamily,
-                                                  fontSize: 15,
-                                                  fontWeight: FontWeight.w400,
-                                                  color: taza.inkMuted,
-                                                ),
-                                                filled: false,
-                                                border: InputBorder.none,
-                                                enabledBorder: InputBorder.none,
-                                                focusedBorder: InputBorder.none,
-                                                contentPadding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 14,
-                                                  vertical: 14,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-
-                                    const SizedBox(height: 14),
-
-                                    // Continue CTA — muted stone until 10 digits, burnt-orange when ready!
-                                    AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 220),
-                                      width: double.infinity,
-                                      height: 52,
-                                      decoration: BoxDecoration(
-                                        color: _isPhoneReady
-                                            ? taza.brand
-                                            : disabledBtnBg,
-                                        borderRadius: BorderRadius.circular(14),
-                                      ),
-                                      child: Material(
-                                        color: Colors.transparent,
-                                        child: InkWell(
-                                          key: const Key('auth_continue_btn'),
-                                          onTap: _busy ? null : _sendOtp,
+                                      const SizedBox(height: 8),
+                                      Container(
+                                        height: 52,
+                                        decoration: BoxDecoration(
+                                          color: taza.surface,
                                           borderRadius:
                                               BorderRadius.circular(14),
-                                          child: Center(
-                                            child: _busy
-                                                ? const SizedBox(
-                                                    width: 22,
-                                                    height: 22,
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                      strokeWidth: 2.3,
-                                                      color: Colors.white,
-                                                    ),
-                                                  )
-                                                : Text(
-                                                    'Continue',
-                                                    style: TextStyle(
-                                                      fontFamily:
-                                                          AppTheme.fontFamily,
-                                                      fontSize: 15.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color: _isPhoneReady
-                                                          ? Colors.white
-                                                          : disabledBtnFg,
-                                                    ),
+                                          border: Border.all(
+                                            color: _isPhoneReady
+                                                ? taza.brand
+                                                : taza.border,
+                                            width: _isPhoneReady ? 1.5 : 1.2,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                              ),
+                                              child: Text(
+                                                '+91',
+                                                style: TazaType.price(
+                                                  size: 15.5,
+                                                  color: taza.ink,
+                                                  weight: FontWeight.w800,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              width: 1,
+                                              height: 24,
+                                              color: taza.border,
+                                            ),
+                                            Expanded(
+                                              child: TextField(
+                                                key: const Key(
+                                                  'auth_phone_field',
+                                                ),
+                                                controller: _phoneCtrl,
+                                                keyboardType:
+                                                    TextInputType.phone,
+                                                textInputAction:
+                                                    TextInputAction.done,
+                                                onSubmitted: (_) {
+                                                  if (_isPhoneReady && !_busy) {
+                                                    _sendOtp();
+                                                  }
+                                                },
+                                                inputFormatters: [
+                                                  FilteringTextInputFormatter
+                                                      .digitsOnly,
+                                                  LengthLimitingTextInputFormatter(
+                                                    10,
                                                   ),
+                                                ],
+                                                style: TazaType.price(
+                                                  size: 15.5,
+                                                  color: taza.ink,
+                                                  weight: FontWeight.w600,
+                                                ),
+                                                decoration: InputDecoration(
+                                                  hintText:
+                                                      'Enter 10-digit number',
+                                                  hintStyle: TextStyle(
+                                                    fontFamily:
+                                                        AppTheme.fontFamily,
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w400,
+                                                    color: taza.inkMuted,
+                                                  ),
+                                                  filled: false,
+                                                  border: InputBorder.none,
+                                                  enabledBorder:
+                                                      InputBorder.none,
+                                                  focusedBorder:
+                                                      InputBorder.none,
+                                                  contentPadding:
+                                                      const EdgeInsets
+                                                          .symmetric(
+                                                    horizontal: 14,
+                                                    vertical: 14,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+
+                                      const SizedBox(height: 14),
+
+                                      // Continue CTA — muted stone until 10 digits, burnt-orange when ready!
+                                      AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 220),
+                                        width: double.infinity,
+                                        height: 52,
+                                        decoration: BoxDecoration(
+                                          color: _isPhoneReady
+                                              ? taza.brand
+                                              : disabledBtnBg,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                        child: Material(
+                                          color: Colors.transparent,
+                                          child: InkWell(
+                                            key: const Key('auth_continue_btn'),
+                                            onTap: _busy ? null : _sendOtp,
+                                            borderRadius:
+                                                BorderRadius.circular(14),
+                                            child: Center(
+                                              child: _busy
+                                                  ? const SizedBox(
+                                                      width: 22,
+                                                      height: 22,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        strokeWidth: 2.3,
+                                                        color: Colors.white,
+                                                      ),
+                                                    )
+                                                  : Text(
+                                                      'Continue',
+                                                      style: TextStyle(
+                                                        fontFamily:
+                                                            AppTheme.fontFamily,
+                                                        fontSize: 15.5,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: _isPhoneReady
+                                                            ? Colors.white
+                                                            : disabledBtnFg,
+                                                      ),
+                                                    ),
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
 
-                                    const SizedBox(height: 10),
+                                      if (showEmailPassword ||
+                                          showSocialLogins) ...[
+                                        const SizedBox(height: 16),
+                                        _buildOrDivider(taza),
+                                        const SizedBox(height: 14),
+                                      ],
+                                    ],
 
-                                    // Compact Email & Password / Create Account text actions
-                                    Center(
-                                      child: Wrap(
-                                        alignment: WrapAlignment.center,
-                                        crossAxisAlignment:
-                                            WrapCrossAlignment.center,
-                                        spacing: 6,
-                                        children: [
-                                          TextButton(
+                                    // Email & Password / Create Account tactile buttons
+                                    if (showEmailPassword) ...[
+                                      if (!showPhoneOtp)
+                                        // Phone OTP disabled: elevate Email & Password as primary CTA
+                                        SizedBox(
+                                          width: double.infinity,
+                                          height: 52,
+                                          child: FilledButton.icon(
                                             key: const Key(
                                               'auth_email_mode_btn',
                                             ),
@@ -830,100 +852,151 @@ class _AuthScreenState extends State<AuthScreen> {
                                                 : () => _openEmailAuthSheet(
                                                       registerMode: false,
                                                     ),
-                                            style: TextButton.styleFrom(
-                                              foregroundColor: taza.isDark
-                                                  ? taza.brand
-                                                  : taza.cocoa,
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: taza.brand,
+                                              foregroundColor: Colors.white,
+                                              elevation: 0,
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 8,
-                                                vertical: 4,
+                                                horizontal: 16,
                                               ),
-                                              minimumSize: Size.zero,
-                                              tapTargetSize:
-                                                  MaterialTapTargetSize
-                                                      .shrinkWrap,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                              ),
                                             ),
-                                            child: const Text(
+                                            icon: const Icon(
+                                              Icons.mail_outline_rounded,
+                                              size: 20,
+                                            ),
+                                            label: const Text(
                                               'Sign in with Email & Password',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontFamily: AppTheme.fontFamily,
-                                                fontSize: 12.5,
+                                                fontSize: 15,
                                                 fontWeight: FontWeight.w700,
                                               ),
                                             ),
                                           ),
-                                          Text(
-                                            '·',
-                                            style: TextStyle(
-                                              color: taza.inkMuted,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                          TextButton(
+                                        )
+                                      else
+                                        SizedBox(
+                                          width: double.infinity,
+                                          height: 48,
+                                          child: OutlinedButton.icon(
                                             key: const Key(
-                                              'auth_register_mode_btn',
+                                              'auth_email_mode_btn',
                                             ),
                                             onPressed: _busy
                                                 ? null
                                                 : () => _openEmailAuthSheet(
-                                                      registerMode: true,
+                                                      registerMode: false,
                                                     ),
-                                            style: TextButton.styleFrom(
-                                              foregroundColor: taza.isDark
-                                                  ? taza.brand
-                                                  : taza.cocoa,
+                                            style: OutlinedButton.styleFrom(
+                                              backgroundColor: taza.isDark
+                                                  ? taza.highlightTile
+                                                  : taza.canvas,
+                                              foregroundColor: taza.ink,
+                                              elevation: 0,
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 8,
-                                                vertical: 4,
+                                                horizontal: 16,
                                               ),
-                                              minimumSize: Size.zero,
-                                              tapTargetSize:
-                                                  MaterialTapTargetSize
-                                                      .shrinkWrap,
+                                              side: BorderSide(
+                                                color: taza.isDark
+                                                    ? taza.border
+                                                    : const Color(0xFFD9CFC4),
+                                                width: 1.3,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                              ),
                                             ),
-                                            child: const Text(
-                                              'Create account',
+                                            icon: Icon(
+                                              Icons.mail_outline_rounded,
+                                              size: 19,
+                                              color: taza.isDark
+                                                  ? taza.ink
+                                                  : taza.cocoa,
+                                            ),
+                                            label: const Text(
+                                              'Sign in with Email & Password',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontFamily: AppTheme.fontFamily,
-                                                fontSize: 12.5,
+                                                fontSize: 14.5,
                                                 fontWeight: FontWeight.w700,
                                               ),
                                             ),
                                           ),
-                                        ],
+                                        ),
+                                      const SizedBox(height: 10),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        height: 48,
+                                        child: FilledButton.tonalIcon(
+                                          key: const Key(
+                                            'auth_register_mode_btn',
+                                          ),
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _openEmailAuthSheet(
+                                                    registerMode: true,
+                                                  ),
+                                          style: FilledButton.styleFrom(
+                                            backgroundColor: taza.peachSoft,
+                                            foregroundColor: taza.isDark
+                                                ? taza.brand
+                                                : taza.cocoa,
+                                            elevation: 0,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                            ),
+                                            side: BorderSide(
+                                              color: taza.brand.withValues(
+                                                alpha:
+                                                    taza.isDark ? 0.48 : 0.30,
+                                              ),
+                                              width: 1.2,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                            ),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.person_add_alt_1_rounded,
+                                            size: 19,
+                                          ),
+                                          label: const Text(
+                                            'Create Account',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontFamily: AppTheme.fontFamily,
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                    ],
 
                                     // Social Login Section (Google + Apple HIG §4.8 on iOS)
-                                    if (showGoogleLogin || showAppleLogin) ...[
-                                      const SizedBox(height: 12),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Divider(color: taza.border),
-                                          ),
-                                          Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                            ),
-                                            child: Text(
-                                              'OR',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w700,
-                                                color: taza.inkMuted,
-                                              ),
-                                            ),
-                                          ),
-                                          Expanded(
-                                            child: Divider(color: taza.border),
-                                          ),
-                                        ],
-                                      ),
-                                      if (showAppleLogin) ...[
+                                    if (showSocialLogins) ...[
+                                      if (!showPhoneOtp &&
+                                          showEmailPassword) ...[
+                                        const SizedBox(height: 16),
+                                        _buildOrDivider(taza),
+                                        const SizedBox(height: 14),
+                                      ] else if (showPhoneOtp &&
+                                          showEmailPassword)
                                         const SizedBox(height: 10),
+                                      if (showAppleLogin) ...[
                                         SizedBox(
                                           width: double.infinity,
                                           height: 48,
@@ -960,7 +1033,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                         ),
                                       ],
                                       if (showGoogleLogin) ...[
-                                        const SizedBox(height: 10),
+                                        if (showAppleLogin)
+                                          const SizedBox(height: 10),
                                         SizedBox(
                                           width: double.infinity,
                                           height: 48,
@@ -970,8 +1044,10 @@ class _AuthScreenState extends State<AuthScreen> {
                                                 _busy ? null : _googleSignIn,
                                             style: OutlinedButton.styleFrom(
                                               backgroundColor: taza.surface,
+                                              foregroundColor: taza.ink,
                                               side: BorderSide(
                                                 color: taza.border,
+                                                width: 1.2,
                                               ),
                                               shape: RoundedRectangleBorder(
                                                 borderRadius:
@@ -984,10 +1060,52 @@ class _AuthScreenState extends State<AuthScreen> {
                                             ),
                                             label: const Text(
                                               'Continue with Google',
+                                              style: TextStyle(
+                                                fontFamily: AppTheme.fontFamily,
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                             ),
                                           ),
                                         ),
                                       ],
+                                    ],
+
+                                    if (!showPhoneOtp &&
+                                        !showEmailPassword &&
+                                        !showSocialLogins) ...[
+                                      SizedBox(
+                                        width: double.infinity,
+                                        height: 48,
+                                        child: OutlinedButton.icon(
+                                          onPressed:
+                                              _busy ? null : _skipAsGuest,
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor: taza.surface,
+                                            foregroundColor: taza.ink,
+                                            side: BorderSide(
+                                              color: taza.border,
+                                              width: 1.2,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                            ),
+                                          ),
+                                          icon: const Icon(
+                                            Icons.storefront_outlined,
+                                            size: 19,
+                                          ),
+                                          label: const Text(
+                                            'Continue as Guest',
+                                            style: TextStyle(
+                                              fontFamily: AppTheme.fontFamily,
+                                              fontSize: 14.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                     ],
                                   ],
                                 ),
@@ -1061,6 +1179,29 @@ class _AuthScreenState extends State<AuthScreen> {
           },
         ),
       ),
+    );
+  }
+
+  Widget _buildOrDivider(TazaColorPalette taza) {
+    return Row(
+      key: const Key('auth_or_divider'),
+      children: [
+        Expanded(child: Divider(height: 1, color: taza.border)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Text(
+            'OR',
+            style: TextStyle(
+              fontFamily: AppTheme.fontFamily,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.6,
+              color: taza.inkMuted,
+            ),
+          ),
+        ),
+        Expanded(child: Divider(height: 1, color: taza.border)),
+      ],
     );
   }
 

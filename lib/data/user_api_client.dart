@@ -214,7 +214,8 @@ abstract class UserApiClient {
     String? token,
   });
 
-  // Platform Config, Super Admin Google Auth / Maps Proxy & AI Voice Agent
+  // Platform Config, Super Admin Auth Methods / Google Auth / Maps Proxy & AI Voice Agent
+  Future<PublicAuthMethods> fetchAuthMethods();
   Future<GoogleAuthConfig> fetchGoogleAuthConfig();
   Future<MapsConfig> fetchMapsConfig();
   Future<AiPublicStatus> fetchAiStatus();
@@ -1750,6 +1751,24 @@ class DioUserApiClient implements UserApiClient {
       return SupportTicket.fromJson(_extractMap(res.data));
     } catch (e) {
       _rethrow(e);
+    }
+  }
+
+  @override
+  Future<PublicAuthMethods> fetchAuthMethods() async {
+    try {
+      final res = await _dio.get('/api/v1/public/auth/methods');
+      return PublicAuthMethods.fromJson(_extractMap(res.data));
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        try {
+          final fallback = await _dio.get('/api/v1/public/auth-methods');
+          return PublicAuthMethods.fromJson(_extractMap(fallback.data));
+        } catch (_) {}
+      }
+      return const PublicAuthMethods();
+    } catch (_) {
+      return const PublicAuthMethods();
     }
   }
 

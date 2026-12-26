@@ -162,7 +162,10 @@ class AppState extends ChangeNotifier {
   bool get loadingActiveStore => _loadingActiveStore;
   int _activeStoreLoadSeq = 0;
 
-  // Runtime Super Admin Google Auth, Google Maps & AI Voice Agent configs
+  // Runtime Super Admin Auth Methods, Google Auth, Google Maps & AI Voice Agent configs
+  PublicAuthMethods? _authMethods;
+  PublicAuthMethods? get authMethods => _authMethods;
+
   GoogleAuthConfig? _googleAuthConfig;
   GoogleAuthConfig? get googleAuthConfig => _googleAuthConfig;
 
@@ -416,10 +419,19 @@ class AppState extends ChangeNotifier {
         api.fetchGoogleAuthConfig(),
         api.fetchMapsConfig(),
         api.fetchAiStatus(),
+        api.fetchAuthMethods(),
       ]);
       _googleAuthConfig = results[0] as GoogleAuthConfig;
       _mapsConfig = results[1] as MapsConfig;
       _aiStatus = results[2] as AiPublicStatus;
+      _authMethods = results[3] as PublicAuthMethods;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> refreshAuthMethods() async {
+    try {
+      _authMethods = await api.fetchAuthMethods();
       notifyListeners();
     } catch (_) {}
   }
@@ -1260,6 +1272,7 @@ class AppState extends ChangeNotifier {
     List<ProductItem>? activeStoreItems,
     bool? activeStoreHasMore,
     GoogleAuthConfig? googleAuthConfig,
+    PublicAuthMethods? authMethods,
     MapsConfig? mapsConfig,
     AiPublicStatus? aiStatus,
     String? storesError,
@@ -1287,6 +1300,7 @@ class AppState extends ChangeNotifier {
     }
     if (activeStoreHasMore != null) _activeStoreHasMore = activeStoreHasMore;
     if (googleAuthConfig != null) _googleAuthConfig = googleAuthConfig;
+    if (authMethods != null) _authMethods = authMethods;
     if (mapsConfig != null) _mapsConfig = mapsConfig;
     if (aiStatus != null) _aiStatus = aiStatus;
     if (storesError != null) _storesError = storesError;

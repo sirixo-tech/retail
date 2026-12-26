@@ -47,6 +47,7 @@ class FakeUserApiClient implements UserApiClient {
   String? authToken;
   Future<void> Function()? onUnauthorized;
 
+  PublicAuthMethods authMethods = const PublicAuthMethods();
   GoogleAuthConfig googleConfig = const GoogleAuthConfig(
     enabledForCustomers: false,
   );
@@ -219,6 +220,9 @@ class FakeUserApiClient implements UserApiClient {
   @override
   void setOnUnauthorized(Future<void> Function()? callback) =>
       onUnauthorized = callback;
+
+  @override
+  Future<PublicAuthMethods> fetchAuthMethods() async => authMethods;
 
   @override
   Future<GoogleAuthConfig> fetchGoogleAuthConfig() async => googleConfig;

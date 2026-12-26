@@ -201,8 +201,13 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final tomorrowSlots = results[6] as List<DeliverySlot>;
 
     final previousPayment = _selectedPayment;
+    final hadAppliedGiftCard =
+        _appliedGiftCardCode != null || _appliedGiftCardPin != null;
     setState(() {
       _storeDetail = detail;
+      if (!detail.giftCardsEnabled && hadAppliedGiftCard) {
+        _clearGiftCardStateSilent();
+      }
       _crossSell = results[0] as List<ProductItem>;
       _coupons = results[1] as List<CouponItem>;
       _slots = todaySlots;
@@ -213,17 +218,63 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       }
       _storeLoyalty = results[4] as LoyaltyProgramInfo;
     });
-    if (_selectedPayment != previousPayment) {
+    if (_selectedPayment != previousPayment ||
+        (!detail.giftCardsEnabled && hadAppliedGiftCard)) {
       _lastQuoteSignature = _buildQuoteSignature(state);
       _checkoutIdempotencyKey = null;
       _refreshServerQuote();
     }
   }
 
+  bool _isGiftCardsEnabled(
+    AppState state,
+    MarketplaceStore store,
+    CartQuote quote,
+  ) {
+    final stateDetailEnabled =
+        state.activeStoreDetail?.store.slug == store.slug
+            ? (state.activeStoreDetail?.giftCardsEnabled ?? true)
+            : true;
+    final localDetailEnabled = _storeDetail?.giftCardsEnabled ?? true;
+    return stateDetailEnabled && localDetailEnabled && quote.giftCardsEnabled;
+  }
+
+  void _clearGiftCardStateSilent() {
+    _appliedGiftCardCode = null;
+    _appliedGiftCardPin = null;
+    _verifiedGiftCard = null;
+    _giftCardRequiresPin = false;
+    _giftCardLookupError = null;
+    _giftCardExpanded = false;
+    _giftCardCodeCtrl.clear();
+    _giftCardPinCtrl.clear();
+  }
+
+  void _scheduleClearGiftCardIfNeeded() {
+    if (_appliedGiftCardCode == null && _appliedGiftCardPin == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_appliedGiftCardCode == null && _appliedGiftCardPin == null) return;
+      setState(_clearGiftCardStateSilent);
+      _lastQuoteSignature = '';
+      _checkoutIdempotencyKey = null;
+    });
+  }
+
   Future<void> _refreshServerQuote() async {
     final state = AppStateScope.of(context);
     final store = state.cartStore;
     if (store == null || state.cartItems.isEmpty) return;
+
+    final storeAllowsGiftCards =
+        (_storeDetail?.giftCardsEnabled ?? true) &&
+        (state.activeStoreDetail?.store.slug == store.slug
+            ? (state.activeStoreDetail?.giftCardsEnabled ?? true)
+            : true);
+    final effectiveGiftCardCode =
+        storeAllowsGiftCards ? _appliedGiftCardCode : null;
+    final effectiveGiftCardPin =
+        storeAllowsGiftCards ? _appliedGiftCardPin : null;
 
     final seq = ++_quoteSeq;
     setState(() => _quoting = true);
@@ -237,8 +288,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         store.slug,
         items: state.cartItems,
         couponCode: _appliedCoupon,
-        giftCardCode: _appliedGiftCardCode,
-        giftCardPin: _appliedGiftCardPin,
+        giftCardCode: effectiveGiftCardCode,
+        giftCardPin: effectiveGiftCardPin,
         fulfillmentType: 'delivery',
         deliverySlotId: _selectedSlot?.id,
         deliverySlotDate: _selectedSlot?.date,
@@ -251,6 +302,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       if (!mounted || seq != _quoteSeq) return;
       setState(() {
         _quote = serverQuote;
+        if ((!serverQuote.giftCardsEnabled || !storeAllowsGiftCards) &&
+            (_appliedGiftCardCode != null || _appliedGiftCardPin != null)) {
+          _clearGiftCardStateSilent();
+        }
         _quoting = false;
         _initialQuoteLoaded = true;
         _quoteError = null;
@@ -264,6 +319,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           tipPaise: _tipPaise,
           appliedCouponCode: _appliedCoupon,
           taxEnabled: _storeDetail?.taxEnabled ?? true,
+          giftCardsEnabled: storeAllowsGiftCards,
         );
         _quoting = false;
         _initialQuoteLoaded = true;
@@ -722,6 +778,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final idempotencyKey = _checkoutIdempotencyKey!;
 
     setState(() => _placingOrder = true);
+    final giftCardsEnabled = _isGiftCardsEnabled(state, store, quote);
     try {
       final res = await state.api.checkout(
         effectiveStore.slug,
@@ -732,8 +789,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         customerPhone: customerPhone,
         customerEmail: state.shopper?.email,
         couponCode: _appliedCoupon,
-        giftCardCode: _appliedGiftCardCode,
-        giftCardPin: _appliedGiftCardPin,
+        giftCardCode: giftCardsEnabled ? _appliedGiftCardCode : null,
+        giftCardPin: giftCardsEnabled ? _appliedGiftCardPin : null,
         fulfillmentType: 'delivery',
         deliverySlot: _selectedSlot,
         redeemPoints: _redeemLoyalty ? (_storeLoyalty?.pointsBalance ?? 0) : 0,
@@ -1042,6 +1099,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     ].join(' · ');
 
     final showMrpStrike = _storeDetail?.showMrpStrike ?? state.showMrpStrike;
+    final giftCardsEnabled = _isGiftCardsEnabled(state, store, quote);
+    if (!giftCardsEnabled) {
+      _scheduleClearGiftCardIfNeeded();
+    }
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
@@ -1575,10 +1636,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           ),
         ),
 
-        const SizedBox(height: 12),
-
         // 4b. "Have a Gift Card?" Card (Lookup, Verified Balance, Discount & Remove)
-        _buildGiftCardCard(quote),
+        if (giftCardsEnabled) ...[
+          const SizedBox(height: 12),
+          _buildGiftCardCard(quote),
+        ],
 
         // 5. Loyalty Points Redeem Card (if enabled)
         if (_storeLoyalty != null && _storeLoyalty!.enabled) ...[
@@ -1691,6 +1753,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     })();
 
     final effectiveStore = _storeDetail?.store ?? store;
+    final giftCardsEnabled = _isGiftCardsEnabled(state, store, quote);
+    if (!giftCardsEnabled) {
+      _scheduleClearGiftCardIfNeeded();
+    }
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
       children: [
@@ -2286,10 +2352,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           ],
         ],
 
-        const SizedBox(height: 16),
-
         // 3b. "Have a Gift Card?" Card at Checkout
-        _buildGiftCardCard(quote),
+        if (giftCardsEnabled) ...[
+          const SizedBox(height: 16),
+          _buildGiftCardCard(quote),
+        ],
         const SizedBox(height: 14),
 
         // 4. Order Summary Card (Image 9)
