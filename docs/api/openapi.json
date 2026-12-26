@@ -69479,6 +69479,13 @@
                                             "null"
                                         ],
                                         "maxLength": 500
+                                    },
+                                    "starts_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
                                     }
                                 },
                                 "additionalProperties": true,
@@ -69496,6 +69503,132 @@
                 ],
                 "x-permissions": [
                     "catalog.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/price-lists/simulate": {
+            "post": {
+                "operationId": "post_price_lists_simulate",
+                "tags": [
+                    "Price-lists"
+                ],
+                "summary": "Simulate (Price List)",
+                "description": "Processes or creates `/api/v1/price-lists/simulate` under Price-lists (`PriceListController@simulate`). Requires authenticated Bearer token or session cookie. Required tenant permissions: catalog.view, catalog.manage, pos.sell.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Simulate (Price List).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "store_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "store_item_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "channel": {
+                                        "type": "string"
+                                    },
+                                    "qty": {
+                                        "type": "number"
+                                    },
+                                    "customer_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "price_list_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "store_id",
+                                    "store_item_id",
+                                    "channel",
+                                    "qty"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "catalog.view",
+                    "catalog.manage",
+                    "pos.sell"
                 ],
                 "x-rate-limit": "api"
             }
@@ -69590,6 +69723,13 @@
                                             "null"
                                         ],
                                         "maxLength": 500
+                                    },
+                                    "starts_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
                                     }
                                 },
                                 "additionalProperties": true
@@ -69706,6 +69846,13 @@
                                             "null"
                                         ],
                                         "maxLength": 500
+                                    },
+                                    "starts_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
                                     }
                                 },
                                 "additionalProperties": true
@@ -69806,6 +69953,234 @@
                     }
                 ],
                 "x-permissions": [
+                    "catalog.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/price-lists/{priceList}/bulk-generate": {
+            "post": {
+                "operationId": "post_price_lists_by_price_list_bulk_generate",
+                "tags": [
+                    "Price-lists"
+                ],
+                "summary": "Bulk generate (Price List)",
+                "description": "Processes or creates `/api/v1/price-lists/{priceList}/bulk-generate` under Price-lists (`PriceListController@bulkGenerate`). Requires authenticated Bearer token or session cookie. Required tenant permissions: catalog.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Bulk generate (Price List).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "store_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "scope": {
+                                        "type": "string"
+                                    },
+                                    "category_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "brand_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "rule_type": {
+                                        "type": "string"
+                                    },
+                                    "percent": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ],
+                                        "minimum": 0,
+                                        "maximum": 500
+                                    },
+                                    "min_qty": {
+                                        "type": [
+                                            "number",
+                                            "null"
+                                        ]
+                                    },
+                                    "rounding": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ]
+                                    },
+                                    "preview": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "store_id",
+                                    "scope",
+                                    "rule_type"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "priceList",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`priceList`).",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "catalog.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/price-lists/{priceList}/export": {
+            "get": {
+                "operationId": "get_price_lists_by_price_list_export",
+                "tags": [
+                    "Price-lists"
+                ],
+                "summary": "Export csv (Price List)",
+                "description": "Retrieves `/api/v1/price-lists/{priceList}/export` under Price-lists (`PriceListController@exportCsv`). Requires authenticated Bearer token or session cookie. Required tenant permissions: catalog.view, catalog.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "priceList",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`priceList`).",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "catalog.view",
                     "catalog.manage"
                 ],
                 "x-rate-limit": "api"
@@ -69998,6 +70373,94 @@
                         "schema": {
                             "type": "string",
                             "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "catalog.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/price-lists/{priceList}/items/{itemPrice}": {
+            "delete": {
+                "operationId": "delete_price_lists_by_price_list_items_by_item_price",
+                "tags": [
+                    "Price-lists"
+                ],
+                "summary": "Destroy item (Price List)",
+                "description": "Removes or revokes `/api/v1/price-lists/{priceList}/items/{itemPrice}` under Price-lists (`PriceListController@destroyItem`). Requires authenticated Bearer token or session cookie. Required tenant permissions: catalog.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "priceList",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`priceList`).",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "itemPrice",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`itemPrice`).",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     {
@@ -116613,7 +117076,7 @@
             }
         }
     },
-    "x-total-endpoints": 960,
-    "x-total-paths": 960,
-    "x-total-operations": 1195
+    "x-total-endpoints": 964,
+    "x-total-paths": 964,
+    "x-total-operations": 1199
 }

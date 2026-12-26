@@ -840,7 +840,7 @@ class ReceiptDispatch
         if (! $force && array_key_exists('enabled', $channelConfig) && $channelConfig['enabled'] === false) {
             return [];
         }
-        if (! $force && array_key_exists('auto_print', $channelConfig) && $channelConfig['auto_print'] === false) {
+        if (! $force && array_key_exists('auto_print', $channelConfig) && $channelConfig['auto_print'] !== null && ! (bool) $channelConfig['auto_print']) {
             return [];
         }
 

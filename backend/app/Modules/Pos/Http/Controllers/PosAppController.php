@@ -1388,6 +1388,8 @@ class PosAppController
         $printerCfg = is_array($storeSettings['printer'] ?? null) ? $storeSettings['printer'] : [];
         $channelsCfg = is_array($printerCfg['channels'] ?? null) ? $printerCfg['channels'] : [];
         $posChannel = is_array($channelsCfg['pos'] ?? null) ? $channelsCfg['pos'] : [];
+        $onlineChannel = is_array($channelsCfg['online'] ?? null) ? $channelsCfg['online'] : [];
+        $kioskChannel = is_array($channelsCfg['kiosk'] ?? null) ? $channelsCfg['kiosk'] : [];
         $rawWidth = $posChannel['paper_width_mm'] ?? ($posChannel['paper_width'] ?? ($printerCfg['activeTemplateTab'] ?? '80'));
         $paperWidthMm = str_contains(strtolower((string) $rawWidth), '58')
             ? 58
@@ -1397,7 +1399,18 @@ class PosAppController
             : (bool) ($printerCfg['print_queue_token'] ?? true);
         $posChannel['paper_width_mm'] = $paperWidthMm;
         $posChannel['print_queue_token'] = $printQueueToken;
+        $posChannel['auto_print'] = array_key_exists('auto_print', $posChannel) && $posChannel['auto_print'] !== null
+            ? (bool) $posChannel['auto_print']
+            : true;
+        $onlineChannel['auto_print'] = array_key_exists('auto_print', $onlineChannel) && $onlineChannel['auto_print'] !== null
+            ? (bool) $onlineChannel['auto_print']
+            : true;
+        $kioskChannel['auto_print'] = array_key_exists('auto_print', $kioskChannel) && $kioskChannel['auto_print'] !== null
+            ? (bool) $kioskChannel['auto_print']
+            : (bool) ($storeSettings['kiosk']['printing']['auto_print_kiosk_slip'] ?? true);
         $channelsCfg['pos'] = $posChannel;
+        $channelsCfg['online'] = $onlineChannel;
+        $channelsCfg['kiosk'] = $kioskChannel;
         $printerCfg['channels'] = $channelsCfg;
 
         $taxCalculator = app(OrderTaxCalculator::class);

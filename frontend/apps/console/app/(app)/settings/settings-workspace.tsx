@@ -3670,7 +3670,7 @@ export function SettingsWorkspace({
                   <label className="block pl-0 text-[13px] font-semibold text-ink-2 sm:pl-13">
                     After checkout
                     <select
-                      value={(posCfg as any).receiptPrintMode ?? "preview"}
+                      value={(posCfg as any).receiptPrintMode ?? "silent_thermal"}
                       onChange={(e) => updatePosCfg({ receiptPrintMode: e.target.value } as any)}
                       className="mt-1.5 h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink outline-none focus:border-accent"
                     >

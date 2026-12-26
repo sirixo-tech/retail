@@ -305,7 +305,21 @@ class StorefrontPublicCatalogController
                 $balances = collect($resolvedMap);
             }
         }
-        $latestPrices = ActiveItemPrice::forItems($itemIds);
+        $authenticatedCustomerId = null;
+        try {
+            $resolvedCustomerAuth = app(StorefrontCustomerAuthService::class)->resolve($request, $store);
+            if (! empty($resolvedCustomerAuth['customer']?->id)) {
+                $authenticatedCustomerId = (string) $resolvedCustomerAuth['customer']->id;
+            }
+        } catch (\Throwable) {
+            $authenticatedCustomerId = null;
+        }
+        $onlinePriceListId = ActiveItemPrice::resolvePriceListId(
+            (string) $store->tenant_id,
+            $authenticatedCustomerId,
+            'online',
+        );
+        $latestPrices = ActiveItemPrice::forItems($itemIds, null, $onlinePriceListId);
         $masterProducts = $masterIds === []
             ? collect()
             : DB::table($catalogProductsTable)

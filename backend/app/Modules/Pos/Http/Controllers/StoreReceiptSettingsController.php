@@ -127,12 +127,26 @@ class StoreReceiptSettingsController
         }
 
         $taxConfig = $this->buildTaxConfigPayload($model);
+        $printerSettingsPayload = is_array($model->settings['printer'] ?? null) ? $model->settings['printer'] : [];
+        $printerChannels = is_array($printerSettingsPayload['channels'] ?? null) ? $printerSettingsPayload['channels'] : [];
+        foreach (['pos', 'online', 'kiosk'] as $printChannelKey) {
+            $chCfg = is_array($printerChannels[$printChannelKey] ?? null) ? $printerChannels[$printChannelKey] : [];
+            if (! array_key_exists('auto_print', $chCfg) || $chCfg['auto_print'] === null) {
+                $chCfg['auto_print'] = $printChannelKey === 'kiosk'
+                    ? (bool) ($model->settings['kiosk']['printing']['auto_print_kiosk_slip'] ?? true)
+                    : true;
+            } else {
+                $chCfg['auto_print'] = (bool) $chCfg['auto_print'];
+            }
+            $printerChannels[$printChannelKey] = $chCfg;
+        }
+        $printerSettingsPayload['channels'] = $printerChannels;
 
         return ApiResponse::ok([
             'receipt_footer' => (string) ($model->settings['receipt_footer'] ?? ''),
             'pos_settings' => $this->sanitizePosSettings(is_array($model->settings['pos'] ?? null) ? $model->settings['pos'] : null),
             'has_supervisor_pin' => ! empty($model->settings['pos']['supervisor_pin_hash']),
-            'printer_settings' => $model->settings['printer'] ?? null,
+            'printer_settings' => $printerSettingsPayload,
             'store_display' => $storeDisplay,
             'online_store_settings' => PlatformConfig::injectMaps($receiptOnlineCfg),
             'popular_items_settings' => $this->popularItemsSettingsFor($model),
@@ -437,6 +451,17 @@ class StoreReceiptSettingsController
                     is_array($mergedPrinter['kiosk_printing'] ?? null) ? $mergedPrinter['kiosk_printing'] : [],
                     $syncedPrint
                 );
+            }
+            if (isset($mergedPrinter['channels']) && is_array($mergedPrinter['channels'])) {
+                foreach (['pos', 'online', 'kiosk'] as $printChannelKey) {
+                    if (isset($mergedPrinter['channels'][$printChannelKey]) && is_array($mergedPrinter['channels'][$printChannelKey])) {
+                        $chCfg = $mergedPrinter['channels'][$printChannelKey];
+                        $chCfg['auto_print'] = array_key_exists('auto_print', $chCfg) && $chCfg['auto_print'] !== null
+                            ? (bool) $chCfg['auto_print']
+                            : true;
+                        $mergedPrinter['channels'][$printChannelKey] = $chCfg;
+                    }
+                }
             }
             $settings['printer'] = $mergedPrinter;
         }

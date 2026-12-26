@@ -944,7 +944,7 @@ function PosScreen() {
         if (rData?.pos_settings || rData?.tenant_settings) {
           setPosPolicy({
             requireOpenShift: rData?.pos_settings?.requireOpenShift !== false,
-            receiptPrintMode: rData?.pos_settings?.receiptPrintMode ?? "preview",
+            receiptPrintMode: rData?.pos_settings?.receiptPrintMode ?? "silent_thermal",
             requirePinForVoid: Boolean(rData?.tenant_settings?.requirePinForVoid ?? true),
             requirePinForDiscount: Boolean(rData?.tenant_settings?.requirePinForDiscount ?? false),
             maxCashierDiscountPercent: Number(rData?.tenant_settings?.maxCashierDiscountPercent ?? 15) || 15,
@@ -1959,7 +1959,7 @@ function PosScreen() {
     autoLockMinutes: number;
   }>({
     requireOpenShift: true,
-    receiptPrintMode: "preview",
+    receiptPrintMode: "silent_thermal",
     requirePinForVoid: true,
     requirePinForDiscount: false,
     maxCashierDiscountPercent: 15,
@@ -2427,6 +2427,7 @@ function PosScreen() {
       client_uuid: clientUuid,
       cash_tender_paise: cashTender,
       customer_id: customer?.id ?? null,
+      ...(activePriceListId ? { price_list_id: activePriceListId } : {}),
       loyalty_points: customer && loyaltyCalculation.appliedPoints > 0 ? loyaltyCalculation.appliedPoints : 0,
       discount_paise: discountPaise,
       discount_reason: discountPaise > 0 ? (discountReason.trim() || (discountMode === "percent" ? `${discountRupees}% POS Discount` : `₹${discountRupees} POS Discount`)) : discountReason,

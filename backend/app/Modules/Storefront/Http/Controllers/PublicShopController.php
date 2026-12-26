@@ -721,6 +721,7 @@ class PublicShopController
 
             $itemSelect = [
                 'si.id',
+                'si.tenant_id',
                 'si.store_id',
                 'si.sku',
                 'si.name_override',
@@ -750,7 +751,28 @@ class PublicShopController
                 ->get($itemSelect);
 
             $itemIds = $items->pluck('id')->map(static fn ($id): string => (string) $id)->values()->all();
-            $latestPrices = $itemIds === [] ? [] : ActiveItemPrice::forItems($itemIds);
+            $latestPrices = [];
+            if ($itemIds !== []) {
+                $customerAuth = app(StorefrontCustomerAuthService::class);
+                $itemsByTenant = $items->groupBy(static fn (object $it): string => (string) $it->tenant_id);
+                foreach ($itemsByTenant as $tid => $tenantItems) {
+                    $tenantIdStr = (string) $tid;
+                    $tenantItemIds = $tenantItems->pluck('id')->map(static fn ($id): string => (string) $id)->values()->all();
+                    $authCustomerId = null;
+                    try {
+                        $resolvedAuth = $customerAuth->resolveForTenant($request, $tenantIdStr, null);
+                        if (! empty($resolvedAuth['customer']?->id)) {
+                            $authCustomerId = (string) $resolvedAuth['customer']->id;
+                        }
+                    } catch (\Throwable) {
+                        $authCustomerId = null;
+                    }
+                    $onlinePriceListId = ActiveItemPrice::resolvePriceListId($tenantIdStr, $authCustomerId, 'online');
+                    foreach (ActiveItemPrice::forItems($tenantItemIds, null, $onlinePriceListId) as $iid => $pRow) {
+                        $latestPrices[$iid] = $pRow;
+                    }
+                }
+            }
 
             $balances = $itemIds === []
                 ? collect()
@@ -2023,14 +2045,32 @@ class PublicShopController
                 }
             }
 
-            $latestPrices = ! empty($itemIds)
-                ? DB::table('store_item_prices')
-                    ->whereIn('store_item_id', $itemIds)
-                    ->orderByDesc('starts_at')
-                    ->get()
-                    ->unique('store_item_id')
-                    ->keyBy('store_item_id')
-                : collect();
+            $latestPricesMap = [];
+            if (! empty($itemIds)) {
+                $customerAuth = app(StorefrontCustomerAuthService::class);
+                $itemsByTenant = $items->groupBy(static fn (object $it): string => (string) ($it->merchant_tenant_id ?? $it->tenant_id ?? ''));
+                foreach ($itemsByTenant as $tid => $tenantItems) {
+                    $tenantIdStr = (string) $tid;
+                    $tenantItemIds = $tenantItems->pluck('id')->map(static fn ($id): string => (string) $id)->values()->all();
+                    $onlinePriceListId = null;
+                    if ($tenantIdStr !== '') {
+                        $authCustomerId = null;
+                        try {
+                            $resolvedAuth = $customerAuth->resolveForTenant($request, $tenantIdStr, null);
+                            if (! empty($resolvedAuth['customer']?->id)) {
+                                $authCustomerId = (string) $resolvedAuth['customer']->id;
+                            }
+                        } catch (\Throwable) {
+                            $authCustomerId = null;
+                        }
+                        $onlinePriceListId = ActiveItemPrice::resolvePriceListId($tenantIdStr, $authCustomerId, 'online');
+                    }
+                    foreach (ActiveItemPrice::forItems($tenantItemIds, null, $onlinePriceListId) as $iid => $pRow) {
+                        $latestPricesMap[$iid] = $pRow;
+                    }
+                }
+            }
+            $latestPrices = collect($latestPricesMap);
 
             $rows = $items
                 ->filter(function ($item) use ($visibility) {

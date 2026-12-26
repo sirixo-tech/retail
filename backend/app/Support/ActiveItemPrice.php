@@ -156,57 +156,181 @@ class ActiveItemPrice
     /**
      * Resolve effective price_list_id for a customer & sales channel
      * (strictly Channel & B2B/Bulk pricing — NO VIP / Loyalty Tiers).
+     *
+     * Precedence:
+     *  1. $explicitPriceListId (belongs to tenant, active, and in-schedule)
+     *  2. Direct customer B2B/Wholesale customers.price_list_id (active & in-schedule)
+     *  3. Active & in-schedule channel-specific price list (priority ASC, is_default DESC)
+     *  4. Tenant default price list (is_default = true)
      */
-    public static function resolvePriceListId(string $tenantId, ?string $customerId = null, ?string $channel = null): ?string
-    {
-        if (! Schema::hasTable('price_lists')) {
-            return null;
-        }
+    public static function resolvePriceListId(
+        string $tenantId,
+        ?string $customerId = null,
+        ?string $channel = null,
+        ?string $explicitPriceListId = null,
+        ?Carbon $at = null,
+    ): ?string {
+        $resolved = self::resolvePriceListWithMeta($tenantId, $customerId, $channel, $explicitPriceListId, $at);
 
-        $hasActiveCol = Schema::hasColumn('price_lists', 'is_active');
-        $hasChannelCol = Schema::hasColumn('price_lists', 'channel');
-        $hasPriorityCol = Schema::hasColumn('price_lists', 'priority');
+        return $resolved['price_list'] ? (string) $resolved['price_list']->id : null;
+    }
 
-        // 1. Direct customer B2B/Wholesale price list assignment
-        if ($customerId !== null && $customerId !== '' && Schema::hasColumn('customers', 'price_list_id')) {
-            $custListId = DB::table('customers')
+    /**
+     * Simulate live price resolution for a tenant store item across channel, quantity, customer, and optional explicit price list.
+     *
+     * @return array{
+     *     resolved_price_list_id: ?string,
+     *     resolved_price_list_name: ?string,
+     *     resolved_price_list_channel: ?string,
+     *     matched_on: string,
+     *     selling_price_paise: int,
+     *     mrp_paise: int,
+     *     min_qty: float,
+     *     line_total_paise: int,
+     *     base_selling_price_paise: int,
+     *     base_mrp_paise: int,
+     *     cost_paise: int,
+     *     savings_paise: int,
+     *     delta_pct: float,
+     *     margin_pct: ?float,
+     *     below_cost: bool
+     * }
+     */
+    public static function simulate(
+        string $tenantId,
+        string $storeItemId,
+        string $channel = 'pos',
+        float $qty = 1.0,
+        ?string $customerId = null,
+        ?string $explicitPriceListId = null,
+        ?Carbon $at = null,
+    ): array {
+        $moment = $at ?? now();
+        $safeQty = max(0.001, $qty);
+
+        $resolution = self::resolvePriceListWithMeta($tenantId, $customerId, $channel, $explicitPriceListId, $moment);
+        $candidatePl = $resolution['price_list'];
+        $initialMatchedOn = $resolution['matched_on'];
+
+        $priceRow = self::forItem(
+            $storeItemId,
+            $moment,
+            $candidatePl ? (string) $candidatePl->id : null,
+            $safeQty,
+        );
+
+        $defaultPl = Schema::hasTable('price_lists')
+            ? DB::table('price_lists')
                 ->where('tenant_id', $tenantId)
-                ->where('id', $customerId)
-                ->value('price_list_id');
-            if ($custListId) {
-                $valid = DB::table('price_lists')
+                ->where('is_default', true)
+                ->first()
+            : null;
+
+        $baseRow = $defaultPl
+            ? self::forItem($storeItemId, $moment, (string) $defaultPl->id, 1.0)
+            : self::forItem($storeItemId, $moment, null, 1.0);
+
+        $actualPlId = ($priceRow && ! empty($priceRow->price_list_id))
+            ? (string) $priceRow->price_list_id
+            : null;
+
+        if ($priceRow === null) {
+            $matchedOn = 'fallback';
+            $effectivePl = null;
+        } elseif ($candidatePl !== null && $actualPlId === (string) $candidatePl->id) {
+            $matchedOn = $initialMatchedOn;
+            $effectivePl = $candidatePl;
+        } else {
+            $matchedOn = 'fallback';
+            if ($defaultPl !== null && $actualPlId === (string) $defaultPl->id) {
+                $effectivePl = $defaultPl;
+            } elseif ($actualPlId !== null && Schema::hasTable('price_lists')) {
+                $effectivePl = DB::table('price_lists')
                     ->where('tenant_id', $tenantId)
-                    ->where('id', $custListId)
-                    ->when($hasActiveCol, fn ($q) => $q->where('is_active', true))
-                    ->exists();
-                if ($valid) {
-                    return (string) $custListId;
-                }
+                    ->where('id', $actualPlId)
+                    ->first();
+            } else {
+                $effectivePl = null;
             }
         }
 
-        // 2. Channel-specific active price list (pos | online | wholesale | b2b)
-        if ($channel !== null && $channel !== '' && $channel !== 'all' && $hasChannelCol) {
-            $q = DB::table('price_lists')
+        $sellingPaise = $priceRow ? (int) $priceRow->selling_price_paise : 0;
+        $mrpPaise = $priceRow ? (int) $priceRow->mrp_paise : 0;
+        $minQty = ($priceRow && property_exists($priceRow, 'min_qty') && $priceRow->min_qty !== null)
+            ? (float) $priceRow->min_qty
+            : 1.0;
+        $lineTotalPaise = (int) round($sellingPaise * $safeQty);
+
+        $baseSellingPaise = $baseRow ? (int) $baseRow->selling_price_paise : $sellingPaise;
+        $baseMrpPaise = $baseRow ? (int) $baseRow->mrp_paise : $mrpPaise;
+
+        $costPaise = 0;
+        if (Schema::hasTable('store_items') && Schema::hasColumn('store_items', 'cost_paise')) {
+            $rawCost = DB::table('store_items')
                 ->where('tenant_id', $tenantId)
-                ->where('channel', $channel)
-                ->when($hasActiveCol, fn ($q) => $q->where('is_active', true));
-            if ($hasPriorityCol) {
-                $q->orderBy('priority');
-            }
-            $channelListId = $q->orderByDesc('is_default')->value('id');
-            if ($channelListId) {
-                return (string) $channelListId;
+                ->where('id', $storeItemId)
+                ->value('cost_paise');
+            $costPaise = $rawCost !== null ? max(0, (int) $rawCost) : 0;
+        }
+
+        $savingsPaise = $baseSellingPaise - $sellingPaise;
+        $deltaPct = $baseSellingPaise > 0
+            ? round((($sellingPaise - $baseSellingPaise) / $baseSellingPaise) * 100.0, 2)
+            : 0.0;
+        $marginPct = ($costPaise > 0 && $sellingPaise > 0)
+            ? round((($sellingPaise - $costPaise) / $sellingPaise) * 100.0, 2)
+            : null;
+        $belowCost = $priceRow !== null && $costPaise > 0 && $sellingPaise < $costPaise;
+
+        return [
+            'resolved_price_list_id' => $effectivePl ? (string) $effectivePl->id : null,
+            'resolved_price_list_name' => $effectivePl ? (string) $effectivePl->name : null,
+            'resolved_price_list_channel' => $effectivePl ? (string) ($effectivePl->channel ?? 'all') : null,
+            'matched_on' => $matchedOn,
+            'selling_price_paise' => $sellingPaise,
+            'mrp_paise' => $mrpPaise,
+            'min_qty' => $minQty,
+            'line_total_paise' => $lineTotalPaise,
+            'base_selling_price_paise' => $baseSellingPaise,
+            'base_mrp_paise' => $baseMrpPaise,
+            'cost_paise' => $costPaise,
+            'savings_paise' => $savingsPaise,
+            'delta_pct' => $deltaPct,
+            'margin_pct' => $marginPct,
+            'below_cost' => $belowCost,
+        ];
+    }
+
+    /**
+     * Compute human-readable schedule status for a price list row: paused | scheduled | expired | active.
+     */
+    public static function scheduleStatus(object $priceList, ?Carbon $at = null): string
+    {
+        $moment = $at ?? now();
+        $isActive = property_exists($priceList, 'is_active') ? (bool) $priceList->is_active : true;
+        if (! $isActive) {
+            return 'paused';
+        }
+
+        if (property_exists($priceList, 'starts_at') && $priceList->starts_at !== null && trim((string) $priceList->starts_at) !== '') {
+            try {
+                if (Carbon::parse((string) $priceList->starts_at)->gt($moment)) {
+                    return 'scheduled';
+                }
+            } catch (\Throwable) {
             }
         }
 
-        // 3. Tenant default price list
-        $defaultId = DB::table('price_lists')
-            ->where('tenant_id', $tenantId)
-            ->where('is_default', true)
-            ->value('id');
+        if (property_exists($priceList, 'ends_at') && $priceList->ends_at !== null && trim((string) $priceList->ends_at) !== '') {
+            try {
+                if (Carbon::parse((string) $priceList->ends_at)->lte($moment)) {
+                    return 'expired';
+                }
+            } catch (\Throwable) {
+            }
+        }
 
-        return $defaultId ? (string) $defaultId : null;
+        return 'active';
     }
 
     /**
@@ -220,6 +344,16 @@ class ActiveItemPrice
         }
         $moment = $at ?? now();
         $hasActiveCol = Schema::hasColumn('price_lists', 'is_active');
+        $hasPlStartsAt = Schema::hasColumn('price_lists', 'starts_at');
+        $hasPlEndsAt = Schema::hasColumn('price_lists', 'ends_at');
+
+        $selectCols = ['sip.starts_at', 'sip.ends_at'];
+        if ($hasPlStartsAt) {
+            $selectCols[] = 'pl.starts_at as pl_starts_at';
+        }
+        if ($hasPlEndsAt) {
+            $selectCols[] = 'pl.ends_at as pl_ends_at';
+        }
 
         $rows = DB::table('store_item_prices as sip')
             ->join('price_lists as pl', 'pl.id', '=', 'sip.price_list_id')
@@ -227,9 +361,26 @@ class ActiveItemPrice
             ->when($hasActiveCol, fn ($q) => $q->where('pl.is_active', true))
             ->where('sip.store_item_id', $storeItemId)
             ->where('sip.selling_price_paise', $submittedPricePaise)
-            ->get(['sip.starts_at', 'sip.ends_at']);
+            ->get($selectCols);
 
         foreach ($rows as $row) {
+            if ($hasPlStartsAt && isset($row->pl_starts_at) && trim((string) $row->pl_starts_at) !== '') {
+                try {
+                    if (Carbon::parse((string) $row->pl_starts_at)->gt($moment)) {
+                        continue;
+                    }
+                } catch (\Throwable) {
+                }
+            }
+            if ($hasPlEndsAt && isset($row->pl_ends_at) && trim((string) $row->pl_ends_at) !== '') {
+                try {
+                    if (Carbon::parse((string) $row->pl_ends_at)->lte($moment)) {
+                        continue;
+                    }
+                } catch (\Throwable) {
+                }
+            }
+
             try {
                 $start = $row->starts_at ? Carbon::parse((string) $row->starts_at) : Carbon::createFromTimestamp(0);
             } catch (\Throwable) {
@@ -251,6 +402,115 @@ class ActiveItemPrice
         }
 
         return false;
+    }
+
+    /**
+     * Shared internal resolver returning both the matched price list row and match reason (`explicit|customer|channel|default|fallback`).
+     *
+     * @return array{price_list: ?object, matched_on: string}
+     */
+    private static function resolvePriceListWithMeta(
+        string $tenantId,
+        ?string $customerId = null,
+        ?string $channel = null,
+        ?string $explicitPriceListId = null,
+        ?Carbon $at = null,
+    ): array {
+        if (! Schema::hasTable('price_lists')) {
+            return ['price_list' => null, 'matched_on' => 'fallback'];
+        }
+
+        $moment = $at ?? now();
+        $hasActiveCol = Schema::hasColumn('price_lists', 'is_active');
+        $hasChannelCol = Schema::hasColumn('price_lists', 'channel');
+        $hasPriorityCol = Schema::hasColumn('price_lists', 'priority');
+
+        // 1. Explicit price_list_id (e.g., POS cashier-selected Wholesale/B2B rate card)
+        if ($explicitPriceListId !== null && trim($explicitPriceListId) !== '') {
+            $explicitPl = DB::table('price_lists')
+                ->where('tenant_id', $tenantId)
+                ->where('id', trim($explicitPriceListId))
+                ->first();
+            if ($explicitPl && self::isPriceListEligible($explicitPl, $moment, $hasActiveCol)) {
+                return ['price_list' => $explicitPl, 'matched_on' => 'explicit'];
+            }
+        }
+
+        // 2. Direct customer B2B/Wholesale price list assignment
+        if ($customerId !== null && trim($customerId) !== '' && Schema::hasColumn('customers', 'price_list_id')) {
+            $custListId = DB::table('customers')
+                ->where('tenant_id', $tenantId)
+                ->where('id', trim($customerId))
+                ->value('price_list_id');
+            if ($custListId) {
+                $custPl = DB::table('price_lists')
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', (string) $custListId)
+                    ->first();
+                if ($custPl && self::isPriceListEligible($custPl, $moment, $hasActiveCol)) {
+                    return ['price_list' => $custPl, 'matched_on' => 'customer'];
+                }
+            }
+        }
+
+        // 3. Active & in-schedule channel-specific price list (pos | online | wholesale | b2b)
+        if ($channel !== null && trim($channel) !== '' && $channel !== 'all' && $hasChannelCol) {
+            $q = DB::table('price_lists')
+                ->where('tenant_id', $tenantId)
+                ->where('channel', trim($channel))
+                ->when($hasActiveCol, fn ($q) => $q->where('is_active', true));
+            if ($hasPriorityCol) {
+                $q->orderBy('priority');
+            }
+            $candidates = $q->orderByDesc('is_default')->get();
+            foreach ($candidates as $candPl) {
+                if (self::isPriceListEligible($candPl, $moment, $hasActiveCol)) {
+                    return ['price_list' => $candPl, 'matched_on' => 'channel'];
+                }
+            }
+        }
+
+        // 4. Tenant default price list
+        $defaultPl = DB::table('price_lists')
+            ->where('tenant_id', $tenantId)
+            ->where('is_default', true)
+            ->first();
+
+        if ($defaultPl) {
+            return ['price_list' => $defaultPl, 'matched_on' => 'default'];
+        }
+
+        return ['price_list' => null, 'matched_on' => 'fallback'];
+    }
+
+    /**
+     * Check whether a price list row is active and currently within its [starts_at, ends_at) schedule window.
+     */
+    private static function isPriceListEligible(object $priceList, Carbon $moment, bool $hasActiveCol): bool
+    {
+        if ($hasActiveCol && property_exists($priceList, 'is_active') && ! (bool) $priceList->is_active) {
+            return false;
+        }
+
+        if (property_exists($priceList, 'starts_at') && $priceList->starts_at !== null && trim((string) $priceList->starts_at) !== '') {
+            try {
+                if (Carbon::parse((string) $priceList->starts_at)->gt($moment)) {
+                    return false;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        if (property_exists($priceList, 'ends_at') && $priceList->ends_at !== null && trim((string) $priceList->ends_at) !== '') {
+            try {
+                if (Carbon::parse((string) $priceList->ends_at)->lte($moment)) {
+                    return false;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        return true;
     }
 
     /**

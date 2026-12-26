@@ -1564,10 +1564,14 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::middleware(['module:products,pos,online_store', 'feature:products.price_lists'])->group(function () {
         Route::get('price-lists', [PriceListController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
         Route::post('price-lists', [PriceListController::class, 'store'])->middleware('perm:catalog.manage');
+        Route::post('price-lists/simulate', [PriceListController::class, 'simulate'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
         Route::match(['put', 'patch'], 'price-lists/{priceList}', [PriceListController::class, 'update'])->whereUuid('priceList')->middleware('perm:catalog.manage');
         Route::delete('price-lists/{priceList}', [PriceListController::class, 'destroy'])->whereUuid('priceList')->middleware('perm:catalog.manage');
         Route::get('price-lists/{priceList}/items', [PriceListController::class, 'items'])->whereUuid('priceList')->middleware('perm:catalog.view,catalog.manage,pos.sell');
         Route::post('price-lists/{priceList}/items', [PriceListController::class, 'upsertItems'])->whereUuid('priceList')->middleware('perm:catalog.manage');
+        Route::delete('price-lists/{priceList}/items/{itemPrice}', [PriceListController::class, 'destroyItem'])->whereUuid(['priceList', 'itemPrice'])->middleware('perm:catalog.manage');
+        Route::post('price-lists/{priceList}/bulk-generate', [PriceListController::class, 'bulkGenerate'])->whereUuid('priceList')->middleware('perm:catalog.manage');
+        Route::get('price-lists/{priceList}/export', [PriceListController::class, 'exportCsv'])->whereUuid('priceList')->middleware('perm:catalog.view,catalog.manage');
     });
 
     // Pack 2: Verified Product Reviews & Order/Delivery Ratings Moderation
