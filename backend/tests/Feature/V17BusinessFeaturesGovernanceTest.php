@@ -97,7 +97,7 @@ class V17BusinessFeaturesGovernanceTest extends TestCase
             'online_store.collections', 'online_store.banners', 'online_store.coupons',
             'online_store.promotions', 'online_store.gift_cards', 'online_store.reviews',
             'online_store.faqs', 'online_store.subscribers', 'online_store.voice_assistant',
-            'products.shared_catalog', 'products.price_lists', 'products.size_guides',
+            'products.shared_catalog', 'products.size_guides',
             'products.time_slots', 'products.popular_items', 'products.barcode_labels',
             'products.bulk_import', 'products.combos', 'products.ai_upload', 'products.ai_bulk',
             'inventory.warehouses', 'inventory.transfers', 'inventory.cycle_counts',
@@ -208,46 +208,46 @@ class V17BusinessFeaturesGovernanceTest extends TestCase
 
         $this->actingAs($env['admin']);
 
-        // Force OFF products.price_lists for Tenant A only
+        // Force OFF products.barcode_labels for Tenant A only
         $resOff = $this->putJson("/api/v1/platform/tenants/{$tenantAId}/business-features", [
             'overrides' => [
-                'products.price_lists' => 'disabled',
+                'products.barcode_labels' => 'disabled',
             ],
         ])->assertOk();
 
-        $this->assertFalse($resOff->json('data.effective_map')['products.price_lists']);
-        $this->assertFalse(BusinessFeatures::isEnabledForTenant($tenantAId, 'products.price_lists'));
-        $this->assertTrue(BusinessFeatures::isEnabledForTenant($tenantBId, 'products.price_lists'));
+        $this->assertFalse($resOff->json('data.effective_map')['products.barcode_labels']);
+        $this->assertFalse(BusinessFeatures::isEnabledForTenant($tenantAId, 'products.barcode_labels'));
+        $this->assertTrue(BusinessFeatures::isEnabledForTenant($tenantBId, 'products.barcode_labels'));
 
-        $featureRow = collect($resOff->json('data.features'))->firstWhere('key', 'products.price_lists');
+        $featureRow = collect($resOff->json('data.features'))->firstWhere('key', 'products.barcode_labels');
         $this->assertSame('disabled', $featureRow['override']);
         $this->assertSame('tenant_override', $featureRow['source']);
         $this->assertFalse((bool) $featureRow['effective_enabled']);
 
-        // Force ON products.price_lists for Tenant A while global is OFF
+        // Force ON products.barcode_labels for Tenant A while global is OFF
         $this->putJson('/api/v1/platform/features/global', [
-            'features' => ['products.price_lists' => false],
+            'features' => ['products.barcode_labels' => false],
         ])->assertOk();
 
         $resOn = $this->putJson("/api/v1/platform/tenants/{$tenantAId}/business-features", [
             'overrides' => [
-                'products.price_lists' => 'enabled',
+                'products.barcode_labels' => 'enabled',
             ],
         ])->assertOk();
 
-        $this->assertTrue($resOn->json('data.effective_map')['products.price_lists']);
-        $this->assertTrue(BusinessFeatures::isEnabledForTenant($tenantAId, 'products.price_lists'));
-        $this->assertFalse(BusinessFeatures::isEnabledForTenant($tenantBId, 'products.price_lists'));
+        $this->assertTrue($resOn->json('data.effective_map')['products.barcode_labels']);
+        $this->assertTrue(BusinessFeatures::isEnabledForTenant($tenantAId, 'products.barcode_labels'));
+        $this->assertFalse(BusinessFeatures::isEnabledForTenant($tenantBId, 'products.barcode_labels'));
 
         // Reset back to inherit -> now inherits global OFF
         $resInherit = $this->putJson("/api/v1/platform/tenants/{$tenantAId}/business-features", [
             'overrides' => [
-                'products.price_lists' => 'inherit',
+                'products.barcode_labels' => 'inherit',
             ],
         ])->assertOk();
 
-        $this->assertFalse($resInherit->json('data.effective_map')['products.price_lists']);
-        $featureRowAfter = collect($resInherit->json('data.features'))->firstWhere('key', 'products.price_lists');
+        $this->assertFalse($resInherit->json('data.effective_map')['products.barcode_labels']);
+        $featureRowAfter = collect($resInherit->json('data.features'))->firstWhere('key', 'products.barcode_labels');
         $this->assertSame('inherit', $featureRowAfter['override']);
         $this->assertSame('global_default', $featureRowAfter['source']);
     }
@@ -312,7 +312,6 @@ class V17BusinessFeaturesGovernanceTest extends TestCase
         ]);
 
         $this->getJson('/api/v1/catalog/own/size-guides')->assertOk();
-        $this->getJson('/api/v1/price-lists')->assertOk();
         $this->getJson('/api/v1/gift-cards')->assertOk();
 
         // 2. Super Admin turns products.size_guides OFF globally
@@ -320,7 +319,6 @@ class V17BusinessFeaturesGovernanceTest extends TestCase
         $this->putJson('/api/v1/platform/features/global', [
             'features' => [
                 'products.size_guides' => false,
-                'products.price_lists' => false,
             ],
         ])->assertOk();
 
@@ -331,10 +329,6 @@ class V17BusinessFeaturesGovernanceTest extends TestCase
         ]);
 
         $this->getJson('/api/v1/catalog/own/size-guides')
-            ->assertStatus(403)
-            ->assertJsonPath('error.code', 'feature.disabled');
-
-        $this->getJson('/api/v1/price-lists')
             ->assertStatus(403)
             ->assertJsonPath('error.code', 'feature.disabled');
 

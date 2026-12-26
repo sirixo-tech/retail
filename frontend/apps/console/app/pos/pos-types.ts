@@ -95,23 +95,6 @@ export type ItemBatch = {
   status?: string;
 };
 
-export type PosPriceList = {
-  id: string;
-  name: string;
-  channel: string;
-  priority?: number;
-  is_default?: boolean;
-  is_active?: boolean;
-};
-
-export type PosPriceListItem = {
-  id?: string;
-  store_item_id: string;
-  min_qty: number;
-  mrp_paise?: number | null;
-  selling_price_paise: number;
-};
-
 export type PosQuoteAppliedPromo = {
   id: string;
   name: string;

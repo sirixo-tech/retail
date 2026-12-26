@@ -96,22 +96,7 @@ class PlaceOrder
                 static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
                 $lines
             ))));
-            $qtyByItemId = [];
-            foreach ($lines as $l) {
-                $iid = (string) ($l['store_item_id'] ?? '');
-                if ($iid !== '') {
-                    $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) ($l['qty'] ?? 0));
-                }
-            }
-            $preAuthCustomerId = ! empty($addressData['authenticated_customer_id'])
-                ? (string) $addressData['authenticated_customer_id']
-                : null;
-            $resolvedPriceListId = ActiveItemPrice::resolvePriceListId(
-                (string) $store->tenant_id,
-                $preAuthCustomerId,
-                $isKiosk ? 'pos' : 'online',
-            );
-            $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
+            $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
 
             foreach ($lines as $line) {
                 $itemQuery = StoreItem::query()->where('store_id', $store->id);

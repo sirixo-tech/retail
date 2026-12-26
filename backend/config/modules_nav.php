@@ -469,14 +469,6 @@ return [
             'routes' => ['/products/shared-catalog'],
         ],
         [
-            'key' => 'products.price_lists',
-            'module' => 'products',
-            'label' => 'Wholesale & B2B Price Lists',
-            'description' => 'Maintain channel-specific pricing tiers and bulk quantity price breaks for wholesale, VIP, and retail buyers.',
-            'default_enabled' => true,
-            'routes' => ['/products/price-lists'],
-        ],
-        [
             'key' => 'products.size_guides',
             'module' => 'products',
             'label' => 'Fashion Size Guides',

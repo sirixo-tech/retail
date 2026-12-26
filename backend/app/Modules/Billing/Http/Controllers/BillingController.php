@@ -47,7 +47,7 @@ class BillingController
             'module.customers', 'module.loyalty', 'module.delivery',
             'module.offline_pos', 'module.ai_reports', 'module.ai_assistant',
             'module.ai_product_create', 'module.reports_advanced', 'module.accounting_export',
-            'module.storefront', 'module.pos', 'module.inventory', 'module.price_lists',
+            'module.storefront', 'module.pos', 'module.inventory',
             'module.webhooks', 'module.api_keys', 'module.kiosk', 'module.multi_store',
             'module.custom_domain', 'module.whatsapp', 'module.white_label',
         ];

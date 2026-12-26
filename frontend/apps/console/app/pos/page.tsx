@@ -145,8 +145,6 @@ import {
   type LastCreditNote,
   type LastVoidSlip,
   type ParkedSale,
-  type PosPriceList,
-  type PosPriceListItem,
   type PosQuoteData,
   type PosSettings,
   type PrinterLifecycleState,
@@ -279,11 +277,6 @@ function PosScreen() {
   const [linePrices, setLinePrices] = useState<Record<string, { paise: number; label: string }>>({});
   const [lineBatches, setLineBatches] = useState<Record<string, string>>({});
   const [openBatchPickerId, setOpenBatchPickerId] = useState<string | null>(null);
-  // Multi-Tier Channel & B2B/Bulk Price Lists (strictly no VIP/Loyalty tiers)
-  const [priceLists, setPriceLists] = useState<PosPriceList[]>([]);
-  const [activePriceListId, setActivePriceListId] = useState<string>("");
-  const [autoSwitchedPriceList, setAutoSwitchedPriceList] = useState<boolean>(false);
-  const [priceListItems, setPriceListItems] = useState<PosPriceListItem[]>([]);
   // Live POS Quote (auto-applied BOGO / Slab / Happy-Hour promotions)
   const [liveQuote, setLiveQuote] = useState<PosQuoteData | null>(null);
   const [quoteLoading, setQuoteLoading] = useState<boolean>(false);
@@ -324,30 +317,8 @@ function PosScreen() {
     return {};
   });
 
-  const activePriceList = useMemo(
-    () => priceLists.find((pl) => pl.id === activePriceListId) ?? null,
-    [priceLists, activePriceListId],
-  );
-
-  const resolvePriceListTier = (itemId: string, qty: number): PosPriceListItem | null => {
-    if (!activePriceListId || priceListItems.length === 0) return null;
-    const effectiveQty = Math.max(1, qty || 1);
-    let best: PosPriceListItem | null = null;
-    for (const row of priceListItems) {
-      if (row.store_item_id !== itemId) continue;
-      if (Number(row.min_qty) <= effectiveQty) {
-        if (!best || Number(row.min_qty) > Number(best.min_qty)) {
-          best = row;
-        }
-      }
-    }
-    return best;
-  };
-
   const effectivePricePaise = (item: Item) => {
     if (linePrices[item.id]) return linePrices[item.id].paise;
-    const tier = resolvePriceListTier(item.id, lines[item.id] ?? 1);
-    if (tier && tier.selling_price_paise > 0) return tier.selling_price_paise;
     return item.paise;
   };
 
@@ -479,7 +450,6 @@ function PosScreen() {
     email?: string | null;
     gstin?: string | null;
     loyalty_points?: number;
-    price_list_id?: string | null;
   } | null>(null);
   const [quickIds, setQuickIds] = useState<string[]>([]);
   const [customerQuery, setCustomerQuery] = useState("");
@@ -518,7 +488,6 @@ function PosScreen() {
     email?: string | null;
     gstin?: string | null;
     loyalty_points?: number;
-    price_list_id?: string | null;
   }[]>([]);
   const [todayPaise, setTodayPaise] = useState(0);
   const [tenderRupees, setTenderRupees] = useState("");
@@ -2112,86 +2081,6 @@ function PosScreen() {
     };
   }, [storeId, posPolicy.autoLockMinutes, posLocked]);
 
-  // Load active Channel & B2B/Bulk Price Lists (no VIP/Loyalty tiers)
-  useEffect(() => {
-    if (!storeId) return;
-    let active = true;
-    void fetch("/api/v1/price-lists", {
-      credentials: "include",
-      headers: { Accept: "application/json" },
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { data?: PosPriceList[] | { data?: PosPriceList[] } } | null) => {
-        if (!active || !body?.data) return;
-        const raw = Array.isArray(body.data)
-          ? body.data
-          : Array.isArray(body.data?.data)
-            ? body.data.data
-            : [];
-        const usable = raw.filter((pl) => pl.is_active !== false);
-        setPriceLists(usable);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [storeId]);
-
-  // Load SKU/bulk qty tiers for selected Price List
-  useEffect(() => {
-    if (!storeId || !activePriceListId) {
-      setPriceListItems([]);
-      return;
-    }
-    let active = true;
-    void fetch(
-      `/api/v1/price-lists/${encodeURIComponent(activePriceListId)}/items?store_id=${encodeURIComponent(storeId)}`,
-      { credentials: "include", headers: { Accept: "application/json" } },
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { data?: { items?: PosPriceListItem[] } | PosPriceListItem[] } | null) => {
-        if (!active) return;
-        const raw = Array.isArray(body?.data)
-          ? body.data
-          : Array.isArray(body?.data?.items)
-            ? body.data.items
-            : [];
-        setPriceListItems(
-          raw.map((row) => ({
-            id: row.id,
-            store_item_id: row.store_item_id,
-            min_qty: Number(row.min_qty ?? 1),
-            mrp_paise: row.mrp_paise ?? null,
-            selling_price_paise: Number(row.selling_price_paise ?? 0),
-          })),
-        );
-      })
-      .catch(() => {
-        if (active) setPriceListItems([]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [storeId, activePriceListId]);
-
-  // Auto-switch Price List when an attached customer has a custom rate card (price_list_id)
-  useEffect(() => {
-    const custListId = customer?.price_list_id;
-    if (custListId && priceLists.some((pl) => pl.id === custListId)) {
-      if (activePriceListId !== custListId) {
-        setActivePriceListId(custListId);
-        setAutoSwitchedPriceList(true);
-        const matched = priceLists.find((pl) => pl.id === custListId);
-        if (matched && customer?.name) {
-          showNotice(`Switched rate card to "${matched.name}" for ${customer.name}.`, "ok");
-        }
-      }
-    } else if (!customer && autoSwitchedPriceList) {
-      setActivePriceListId("");
-      setAutoSwitchedPriceList(false);
-    }
-  }, [customer?.id, customer?.price_list_id, priceLists]);
-
   async function lookupSingleGiftCard() {
     const cleanCode = giftCardCode.trim().toUpperCase();
     if (!cleanCode) {
@@ -2427,7 +2316,6 @@ function PosScreen() {
       client_uuid: clientUuid,
       cash_tender_paise: cashTender,
       customer_id: customer?.id ?? null,
-      ...(activePriceListId ? { price_list_id: activePriceListId } : {}),
       loyalty_points: customer && loyaltyCalculation.appliedPoints > 0 ? loyaltyCalculation.appliedPoints : 0,
       discount_paise: discountPaise,
       discount_reason: discountPaise > 0 ? (discountReason.trim() || (discountMode === "percent" ? `${discountRupees}% POS Discount` : `₹${discountRupees} POS Discount`)) : discountReason,
@@ -2435,7 +2323,6 @@ function PosScreen() {
       ...(appliedCoupon ? { coupon_code: appliedCoupon.code } : {}),
       lines: entries.map((item) => {
         const chosen = linePrices[item.id];
-        const tier = !chosen ? resolvePriceListTier(item.id, lines[item.id] ?? 1) : null;
         const unitPaise = effectivePricePaise(item);
         const explicitBatchId = lineBatches[item.id] || undefined;
         const activeBatch = getSelectedBatch(item);
@@ -2445,12 +2332,10 @@ function PosScreen() {
           batch_number: activeBatch?.batch_number ?? item.batchNumber ?? null,
           expires_on: activeBatch?.expiry_date ?? item.expiresOn ?? null,
           ...(explicitBatchId ? { batch_id: explicitBatchId } : {}),
-          ...(unitPaise !== item.paise
+          ...(chosen && unitPaise !== item.paise
             ? {
                 unit_price_paise: unitPaise,
-                price_reason: chosen
-                  ? `${chosen.label} price tier selected at POS`
-                  : `${activePriceList?.name ?? "Price List"} (min qty ${tier?.min_qty ?? 1})`,
+                price_reason: `${chosen.label} price tier selected at POS`,
               }
             : {}),
         };
@@ -3460,7 +3345,6 @@ function PosScreen() {
               email?: string | null;
               gstin?: string | null;
               loyalty_points?: number;
-              price_list_id?: string | null;
             }[];
           }
         ).data,
@@ -3937,8 +3821,6 @@ function PosScreen() {
     entries,
     lines,
     linePrices,
-    activePriceListId,
-    priceListItems,
     liveQuote,
     manualDiscountPaise,
     promoDiscountPaise,
@@ -3974,7 +3856,7 @@ function PosScreen() {
         .map((item) => `${item.id}:${lines[item.id] ?? 0}:${effectivePricePaise(item)}`)
         .join("|"),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entries, lines, linePrices, activePriceListId, priceListItems],
+    [entries, lines, linePrices],
   );
 
   useEffect(() => {
@@ -4734,49 +4616,6 @@ function PosScreen() {
             </div>
           </div>
 
-          {/* Live Multi-Tier Price List Selector (Channel & B2B/Bulk — NO VIP/Loyalty Tiers) */}
-          {priceLists.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 border-b border-[#f1f3f9] bg-[#f8fafc]/80 px-5 py-2 dark:border-slate-800 dark:bg-slate-900/60">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                <Tag size={12} className="text-[#6D28D9] dark:text-indigo-400" />
-                <span>Price List</span>
-                {autoSwitchedPriceList && customer ? (
-                  <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                    Customer Rate Card
-                  </span>
-                ) : null}
-              </div>
-              <select
-                aria-label="Active POS Price List"
-                value={activePriceListId}
-                onChange={(e) => {
-                  setActivePriceListId(e.target.value);
-                  setAutoSwitchedPriceList(false);
-                }}
-                className="h-7 max-w-[230px] cursor-pointer rounded-lg border border-slate-200 bg-white px-2 text-[11.5px] font-semibold text-slate-800 outline-none focus:border-[#6D28D9] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <option value="">Standard Retail (Base)</option>
-                {priceLists.map((pl) => {
-                  const chLabel =
-                    pl.channel === "wholesale"
-                      ? "Wholesale / Bulk"
-                      : pl.channel === "b2b"
-                        ? "B2B Rate Card"
-                        : pl.channel === "online"
-                          ? "Online Store"
-                          : pl.channel === "pos"
-                            ? "Retail Counter"
-                            : "All Channels";
-                  return (
-                    <option key={pl.id} value={pl.id}>
-                      {pl.name} ({chLabel})
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          ) : null}
-
           {/* Cart Items Scrollable Area */}
           <div className="min-h-0 flex-1 overflow-y-auto px-5">
             {entries.length === 0 ? (
@@ -4792,7 +4631,6 @@ function PosScreen() {
                 {entries.map((item) => {
                   const imgUrl = resolveProductImage(item);
                   const qty = lines[item.id] ?? 0;
-                  const activeTier = !linePrices[item.id] ? resolvePriceListTier(item.id, qty) : null;
                   const activeBatches = (item.batches ?? []).filter(
                     (b) => (b.status ?? "active") === "active" && b.qty_remaining > 0,
                   );
@@ -4823,13 +4661,7 @@ function PosScreen() {
                           <span className="num text-[12px] font-semibold text-[#6D28D9]">
                             &times; {formatInr(effectivePricePaise(item))}
                           </span>
-                          {activeTier && activePriceList ? (
-                            <span className="inline-flex items-center rounded-md bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
-                              {activePriceList.name}
-                              {activeTier.min_qty > 1 ? ` · ${activeTier.min_qty}+` : ""}
-                            </span>
-                          ) : null}
-                          {(item.mrpPaise || item.minPricePaise) && !activePriceList ? (
+                          {item.mrpPaise || item.minPricePaise ? (
                             <select
                               aria-label={`Price tier for ${item.name}`}
                               value={linePrices[item.id]?.label ?? "Standard Price"}

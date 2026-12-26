@@ -166,7 +166,6 @@ class CustomerController
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:160'],
             'gstin' => ['nullable', 'string', 'max:20'],
-            'price_list_id' => ['nullable', 'uuid'],
             'portal_password' => ['nullable', 'string', 'min:6', 'max:120'],
         ]);
         $tenantId = $this->resolveTenantId($request);
@@ -199,9 +198,6 @@ class CustomerController
         if (! empty($data['portal_password']) && Schema::hasColumn('customers', 'portal_password_hash')) {
             $insert['portal_password_hash'] = Hash::make((string) $data['portal_password']);
         }
-        if (array_key_exists('price_list_id', $data) && Schema::hasColumn('customers', 'price_list_id')) {
-            $insert['price_list_id'] = $data['price_list_id'];
-        }
 
         $welcomeBonus = DB::transaction(function () use ($insert, $tenantId, $id): int {
             DB::table('customers')->insert($insert);
@@ -233,7 +229,6 @@ class CustomerController
             'phone' => ['required', 'string', 'max:20'],
             'email' => ['nullable', 'email', 'max:160'],
             'gstin' => ['nullable', 'string', 'max:20'],
-            'price_list_id' => ['nullable', 'uuid'],
             'portal_password' => ['nullable', 'string', 'min:6', 'max:120'],
         ]);
 
@@ -266,9 +261,6 @@ class CustomerController
             'gstin' => $data['gstin'] ?? null,
             'updated_at' => now(),
         ];
-        if (array_key_exists('price_list_id', $data) && Schema::hasColumn('customers', 'price_list_id')) {
-            $updates['price_list_id'] = $data['price_list_id'];
-        }
         if (! empty($data['portal_password']) && Schema::hasColumn('customers', 'portal_password_hash')) {
             $updates['portal_password_hash'] = Hash::make((string) $data['portal_password']);
         }

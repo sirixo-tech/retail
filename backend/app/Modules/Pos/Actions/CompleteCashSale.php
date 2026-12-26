@@ -43,7 +43,7 @@ class CompleteCashSale
      * @param  list<array{store_item_id: string, qty: float|int|string}>  $lines
      * @return array<string, mixed>
      */
-    public function handle(Store $store, string $userId, string $clientUuid, array $lines, int $cashTenderPaise, ?string $customerId = null, int $redeemPoints = 0, int $discountPaise = 0, ?array $payments = null, bool $oversell = false, ?string $counterId = null, bool $skipCloudCustomerReceipt = false, ?string $couponCode = null, int $shippingPaise = 0, ?string $priceListId = null): array
+    public function handle(Store $store, string $userId, string $clientUuid, array $lines, int $cashTenderPaise, ?string $customerId = null, int $redeemPoints = 0, int $discountPaise = 0, ?array $payments = null, bool $oversell = false, ?string $counterId = null, bool $skipCloudCustomerReceipt = false, ?string $couponCode = null, int $shippingPaise = 0): array
     {
         if ($shippingPaise < 0) {
             throw new RuntimeException('Shipping charge cannot be negative.');
@@ -84,7 +84,7 @@ class CompleteCashSale
             }
         }
 
-        $result = DB::transaction(function () use ($store, $userId, $clientUuid, $lines, $cashTenderPaise, $shift, $resolvedCounterId, $customerId, $redeemPoints, $discountPaise, $payments, $oversell, $couponCode, $shippingPaise, $priceListId) {
+        $result = DB::transaction(function () use ($store, $userId, $clientUuid, $lines, $cashTenderPaise, $shift, $resolvedCounterId, $customerId, $redeemPoints, $discountPaise, $payments, $oversell, $couponCode, $shippingPaise) {
             $again = DB::table('sales')->where('tenant_id', $store->tenant_id)->where('client_uuid', $clientUuid)->first();
             if ($again) {
                 return $this->present($again);
@@ -123,15 +123,7 @@ class CompleteCashSale
                 static fn (array $l): string => (string) ($l['store_item_id'] ?? ''),
                 $lines
             ))));
-            $qtyByItemId = [];
-            foreach ($lines as $l) {
-                $iid = (string) ($l['store_item_id'] ?? '');
-                if ($iid !== '') {
-                    $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) ($l['qty'] ?? 0));
-                }
-            }
-            $resolvedPriceListId = ActiveItemPrice::resolvePriceListId((string) $store->tenant_id, $customerId, 'pos', $priceListId);
-            $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
+            $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
             $slotRestrictions = TimeSlot::evaluateRestrictions(
                 (string) $store->tenant_id,
                 (string) $store->id,

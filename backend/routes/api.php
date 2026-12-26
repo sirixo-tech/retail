@@ -43,7 +43,6 @@ use App\Modules\Inventory\Http\Controllers\BarcodeAndScaleController;
 use App\Modules\Inventory\Http\Controllers\BatchController;
 use App\Modules\Inventory\Http\Controllers\OpeningStockController;
 use App\Modules\Inventory\Http\Controllers\OpeningStockImportController;
-use App\Modules\Inventory\Http\Controllers\PriceListController;
 use App\Modules\Inventory\Http\Controllers\ProcurementPipelineController;
 use App\Modules\Inventory\Http\Controllers\ProcurementThreeWayMatchController;
 use App\Modules\Inventory\Http\Controllers\PurchaseController;
@@ -1558,20 +1557,6 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
             Route::post('gift-cards/{card}/cancel', [GiftCardController::class, 'cancel'])->whereUuid('card')->middleware('perm:storefront.manage,coupons.manage');
             Route::get('gift-cards/{card}/ledger', [GiftCardController::class, 'ledger'])->whereUuid('card')->middleware('perm:storefront.manage,pos.sell,coupons.manage,orders.view');
         });
-    });
-
-    // Pack 2: Multi-Tier Price Lists & Bulk Quantity Pricing (Channel & B2B/Bulk only)
-    Route::middleware(['module:products,pos,online_store', 'feature:products.price_lists'])->group(function () {
-        Route::get('price-lists', [PriceListController::class, 'index'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
-        Route::post('price-lists', [PriceListController::class, 'store'])->middleware('perm:catalog.manage');
-        Route::post('price-lists/simulate', [PriceListController::class, 'simulate'])->middleware('perm:catalog.view,catalog.manage,pos.sell');
-        Route::match(['put', 'patch'], 'price-lists/{priceList}', [PriceListController::class, 'update'])->whereUuid('priceList')->middleware('perm:catalog.manage');
-        Route::delete('price-lists/{priceList}', [PriceListController::class, 'destroy'])->whereUuid('priceList')->middleware('perm:catalog.manage');
-        Route::get('price-lists/{priceList}/items', [PriceListController::class, 'items'])->whereUuid('priceList')->middleware('perm:catalog.view,catalog.manage,pos.sell');
-        Route::post('price-lists/{priceList}/items', [PriceListController::class, 'upsertItems'])->whereUuid('priceList')->middleware('perm:catalog.manage');
-        Route::delete('price-lists/{priceList}/items/{itemPrice}', [PriceListController::class, 'destroyItem'])->whereUuid(['priceList', 'itemPrice'])->middleware('perm:catalog.manage');
-        Route::post('price-lists/{priceList}/bulk-generate', [PriceListController::class, 'bulkGenerate'])->whereUuid('priceList')->middleware('perm:catalog.manage');
-        Route::get('price-lists/{priceList}/export', [PriceListController::class, 'exportCsv'])->whereUuid('priceList')->middleware('perm:catalog.view,catalog.manage');
     });
 
     // Pack 2: Verified Product Reviews & Order/Delivery Ratings Moderation

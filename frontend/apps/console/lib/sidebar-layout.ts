@@ -109,11 +109,11 @@ export const CANONICAL_SIDEBAR_ITEMS: readonly CanonicalSidebarItemMeta[] = [
   {
     href: "/products",
     label: "Products",
-    description: "Catalog, categories, price lists, labels, and AI tools",
+    description: "Catalog, categories, brands, labels, and AI tools",
     icon: Boxes,
     defaultGroupId: "catalog",
     moduleKey: "products",
-    childCount: 17,
+    childCount: 16,
     isCore: false,
   },
   {
@@ -294,7 +294,6 @@ export const SIDEBAR_FEATURE_BY_HREF: Readonly<Record<string, string>> = {
 
   // Products
   "/products/catalog": "products.shared_catalog",
-  "/products/price-lists": "products.price_lists",
   "/products/size-guides": "products.size_guides",
   "/time-slots": "products.time_slots",
   "/popular-items": "products.popular_items",

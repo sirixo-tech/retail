@@ -53,7 +53,6 @@ const FEATURE_LABELS: Record<string, { label: string; group: string }> = {
   "module.offline_pos": { label: "Offline POS mode", group: "Core Retail" },
   "module.kiosk": { label: "Self-ordering kiosk", group: "Core Retail" },
   "module.inventory": { label: "Inventory & batch stock", group: "Core Retail" },
-  "module.price_lists": { label: "Multi-tier price lists", group: "Core Retail" },
   "module.multi_store": { label: "Multi-store organization hub", group: "Core Retail" },
   "module.storefront": { label: "Online storefront", group: "Online Commerce" },
   "module.delivery": { label: "Local delivery & zones", group: "Online Commerce" },

@@ -193,12 +193,7 @@ class StorefrontCartQuoteAction
                 ->whereIn('id', $requestedItemIds)
                 ->get()
                 ->keyBy('id');
-        $resolvedPriceListId = ActiveItemPrice::resolvePriceListId(
-            (string) $store->tenant_id,
-            $authenticatedCustomer ? (string) $authenticatedCustomer->id : null,
-            'online',
-        );
-        $activePricesByItem = ActiveItemPrice::forItems($requestedItemIds, null, $resolvedPriceListId, $qtyByItemId);
+        $activePricesByItem = ActiveItemPrice::forItems($requestedItemIds);
 
         foreach ($lines as $line) {
             $itemId = (string) ($line['store_item_id'] ?? '');

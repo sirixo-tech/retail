@@ -489,7 +489,6 @@ const FEATURE_LABELS: Record<string, string> = {
   "module.reports_advanced": "11 live retail & GST reports",
   "module.accounting_export": "GSTR-1, GSTR-3B & Tally export",
   "module.multi_store": "Multi-branch organization governance",
-  "module.price_lists": "Wholesale & multi-tier price lists",
   "module.ai_product_create": "AI catalog product extraction",
   "module.ai_reports": "AI conversational store reports",
   "module.ai_assistant": "Online store AI shopping assistant",

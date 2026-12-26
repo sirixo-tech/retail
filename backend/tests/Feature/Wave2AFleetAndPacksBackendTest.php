@@ -23,7 +23,6 @@ use App\Modules\Tenancy\Actions\CreateTenant;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Services\EInvoiceService;
-use App\Support\ActiveItemPrice;
 use App\Support\Tenancy\RlsHelper;
 use App\Support\TenantSettings;
 use Database\Seeders\DatabaseSeeder;
@@ -888,39 +887,7 @@ class Wave2AFleetAndPacksBackendTest extends TestCase
             ->assertJsonPath('data.valid', true)
             ->assertJsonPath('data.discount_paise', 10000);
 
-        // --- B. Multi-Tier Price Lists & Bulk Quantity Pricing (STRICTLY NO VIP/LOYALTY TIERS!) ---
-        $this->actAsOwner($ws)->postJson('/api/v1/price-lists', [
-            'name' => 'Invalid VIP List',
-            'channel' => 'vip',
-        ])->assertStatus(422);
-
-        $b2bListId = (string) $this->actAsOwner($ws)->postJson('/api/v1/price-lists', [
-            'name' => 'Wholesale B2B Rate Card',
-            'channel' => 'wholesale',
-            'priority' => 5,
-            'is_active' => true,
-        ])->assertCreated()->json('data.id');
-
-        // Upsert bulk quantity tiers: qty 1+ = ₹95, qty 6+ = ₹85
-        $this->actAsOwner($ws)->postJson("/api/v1/price-lists/{$b2bListId}/items", [
-            'items' => [
-                ['store_item_id' => $cookies->id, 'min_qty' => 1, 'selling_price_paise' => 9500, 'mrp_paise' => 11000],
-                ['store_item_id' => $cookies->id, 'min_qty' => 6, 'selling_price_paise' => 8500, 'mrp_paise' => 11000],
-            ],
-        ])->assertOk()->assertJsonPath('data.applied', 2);
-
-        // Bulk CSV upload test
-        $this->actAsOwner($ws)->postJson("/api/v1/price-lists/{$b2bListId}/items", [
-            'store_id' => $storeId,
-            'csv_text' => "sku,min_qty,selling_price_rupees,mrp_rupees\nAPP-KG,5,160,180",
-        ])->assertOk()->assertJsonPath('data.applied', 1);
-
-        // ActiveItemPrice resolves qty 2 -> ₹95 and qty 6 -> ₹85 on B2B price list!
-        $this->assertSame(9500, (int) ActiveItemPrice::forItem($cookies->id, null, $b2bListId, 2)->selling_price_paise);
-        $this->assertSame(8500, (int) ActiveItemPrice::forItem($cookies->id, null, $b2bListId, 6)->selling_price_paise);
-        $this->assertTrue(ActiveItemPrice::matchesActivePriceListRate($tenantId, $cookies->id, 8500));
-
-        // --- C. Persistent Verified Product Reviews & Moderation ---
+        // --- B. Persistent Verified Product Reviews & Moderation ---
         $custAuth = $this->createAuthenticatedStorefrontCustomer($ws, '+919822334455', 'Neha Reviewer');
         $delivOrderId = (string) Str::uuid7();
         DB::table('orders')->insert([

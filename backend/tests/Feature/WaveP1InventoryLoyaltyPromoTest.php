@@ -470,24 +470,7 @@ class WaveP1InventoryLoyaltyPromoTest extends TestCase
             ->assertJsonPath('data.product.id', $itemRow->id)
             ->assertJsonPath('data.product.name', 'Master Darjeeling Tea 250g');
 
-        // 2. Create custom Wholesale Price List & assign ₹210 (21000 paise) tier
-        $wsListId = (string) $this->postJson('/api/v1/price-lists', [
-            'name' => 'Wholesale B2B',
-            'channel' => 'wholesale',
-            'priority' => 5,
-            'is_active' => true,
-        ])->assertCreated()->json('data.id');
-
-        $this->postJson("/api/v1/price-lists/{$wsListId}/items", [
-            'items' => [[
-                'store_item_id' => $itemRow->id,
-                'min_qty' => 5,
-                'selling_price_paise' => 21000,
-                'mrp_paise' => 25000,
-            ]],
-        ])->assertOk()->assertJsonPath('data.applied', 1);
-
-        // Update base retail price via PUT /catalog/own/products/{id} -> MUST NOT wipe Wholesale price list!
+        // 2. Update base retail price via PUT /catalog/own/products/{id} and verify ActiveItemPrice resolves it cleanly
         $this->putJson("/api/v1/catalog/own/products/{$itemRow->id}", [
             'name' => 'Master Darjeeling Tea 250g',
             'selling_price_paise' => 24000,
@@ -495,27 +478,9 @@ class WaveP1InventoryLoyaltyPromoTest extends TestCase
             'effective_from' => now()->toIso8601String(),
         ])->assertOk();
 
-        $wsRow = DB::table('store_item_prices')
-            ->where('store_item_id', $itemRow->id)
-            ->where('price_list_id', $wsListId)
-            ->first();
-        $this->assertNotNull($wsRow);
-        $this->assertNull($wsRow->ends_at, 'Base price edit MUST NOT expire custom Wholesale price list rows!');
-        $this->assertSame(21000, (int) ActiveItemPrice::forItem((string) $itemRow->id, null, $wsListId, 5)->selling_price_paise);
+        $this->assertSame(24000, (int) ActiveItemPrice::forItem((string) $itemRow->id)->selling_price_paise);
 
-        // 3. Price List CSV import with malformed ("abc") or negative ("-50") prices -> MUST reject 422, NEVER coerce to ₹0!
-        $badCsvRes = $this->postJson("/api/v1/price-lists/{$wsListId}/items", [
-            'store_id' => $this->storeId,
-            'csv_text' => "sku,min_qty,selling_price_rupees,mrp_rupees\n{$itemRow->sku},1,abc,250\n{$itemRow->sku},2,-50,250",
-        ])->assertStatus(422)
-            ->assertJsonPath('error.code', 'validation.invalid_price');
-        $this->assertCount(2, $badCsvRes->json('error.details.errors'));
-        $this->assertSame(
-            0,
-            DB::table('store_item_prices')->where('store_item_id', $itemRow->id)->where('selling_price_paise', 0)->count()
-        );
-
-        // 4. Bulk price update endpoint rejects non-numeric/negative prices with 422
+        // 3. Bulk price update endpoint rejects non-numeric/negative prices with 422
         $this->postJson('/api/v1/catalog/own/products/prices', [
             'csv' => "sku,price,mrp,effective_from\n{$itemRow->sku},-10,250,".now()->toIso8601String(),
         ])->assertStatus(422)

@@ -179,7 +179,6 @@ class SaleController
             'oversell' => ['nullable', 'boolean'],
             'terminal_id' => ['nullable', 'uuid'],
             'coupon_code' => ['nullable', 'string', 'max:64'],
-            'price_list_id' => ['nullable', 'uuid'],
             'skip_cloud_customer_receipt' => ['nullable', 'boolean'],
         ]);
 
@@ -188,16 +187,6 @@ class SaleController
                 $owns = DB::table('customers')->where('id', $data['customer_id'])->where('tenant_id', $model->tenant_id)->exists();
                 if (! $owns) {
                     return ApiResponse::error('resource.not_found', 'Customer not found.', 404);
-                }
-            }
-            $explicitPriceListId = ! empty($data['price_list_id']) ? (string) $data['price_list_id'] : null;
-            if ($explicitPriceListId !== null && Schema::hasTable('price_lists')) {
-                $ownsPriceList = DB::table('price_lists')
-                    ->where('id', $explicitPriceListId)
-                    ->where('tenant_id', $model->tenant_id)
-                    ->exists();
-                if (! $ownsPriceList) {
-                    return ApiResponse::error('resource.not_found', 'Price list not found.', 404);
                 }
             }
             if ((int) ($data['discount_paise'] ?? 0) > 0 && trim((string) ($data['discount_reason'] ?? '')) === '') {
@@ -232,19 +221,12 @@ class SaleController
 
             // FLOW-15: Guard manual unit_price_paise overrides with permission or verified supervisor PIN + AuditLog
             $priceOverrides = [];
-            $resolvedSellPriceListId = ActiveItemPrice::resolvePriceListId(
-                (string) $model->tenant_id,
-                ! empty($data['customer_id']) ? (string) $data['customer_id'] : null,
-                'pos',
-                $explicitPriceListId,
-            );
             foreach ($data['lines'] as $lineIn) {
                 if (! isset($lineIn['unit_price_paise']) || $lineIn['unit_price_paise'] === null) {
                     continue;
                 }
                 $submittedPrice = (int) $lineIn['unit_price_paise'];
-                $lineQty = (float) ($lineIn['qty'] ?? 1);
-                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id'], null, $resolvedSellPriceListId, $lineQty);
+                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id']);
                 $catalogPrice = $activePrice ? (int) $activePrice->selling_price_paise : null;
                 if ($catalogPrice !== null && $submittedPrice !== $catalogPrice) {
                     $matchesTier = false;
@@ -255,19 +237,6 @@ class SaleController
                     $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
                     if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
                         $matchesTier = true;
-                    }
-                    if (! $matchesTier) {
-                        $matchesTier = ActiveItemPrice::matchesActivePriceListRate(
-                            (string) $model->tenant_id,
-                            (string) $lineIn['store_item_id'],
-                            $submittedPrice,
-                        );
-                    }
-                    if (! $matchesTier && Schema::hasTable('price_list_items')) {
-                        $matchesTier = DB::table('price_list_items')
-                            ->where('store_item_id', $lineIn['store_item_id'])
-                            ->where('price_paise', $submittedPrice)
-                            ->exists();
                     }
                     if (! $matchesTier) {
                         $priceOverrides[] = [
@@ -333,7 +302,6 @@ class SaleController
                 (bool) ($data['skip_cloud_customer_receipt'] ?? false),
                 $data['coupon_code'] ?? null,
                 (int) ($data['shipping_paise'] ?? 0),
-                $explicitPriceListId,
             );
         } catch (RuntimeException $e) {
             if ($e->getMessage() === 'gift_card.code_required') {
@@ -469,7 +437,6 @@ class SaleController
             'lines.*.unit_price_override_paise' => ['nullable', 'integer', 'min:0'],
             'lines.*.unit_price_paise' => ['nullable', 'integer', 'min:0'],
             'customer_id' => ['nullable', 'uuid'],
-            'price_list_id' => ['nullable', 'uuid'],
             'discount_paise' => ['nullable', 'integer', 'min:0'],
             'discount_percent' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'coupon_code' => ['nullable', 'string', 'max:64'],
@@ -511,11 +478,6 @@ class SaleController
             static fn (array $l): string => (string) $l['store_item_id'],
             $data['lines']
         )));
-        $qtyByItemId = [];
-        foreach ($data['lines'] as $l) {
-            $iid = (string) $l['store_item_id'];
-            $qtyByItemId[$iid] = ($qtyByItemId[$iid] ?? 0.0) + max(0.0, (float) $l['qty']);
-        }
 
         $itemsById = StoreItem::query()
             ->where('store_id', $model->id)
@@ -523,19 +485,7 @@ class SaleController
             ->get()
             ->keyBy('id');
 
-        $explicitPriceListId = ! empty($data['price_list_id']) ? (string) $data['price_list_id'] : null;
-        if ($explicitPriceListId !== null && Schema::hasTable('price_lists')) {
-            $ownsPriceList = DB::table('price_lists')
-                ->where('id', $explicitPriceListId)
-                ->where('tenant_id', $model->tenant_id)
-                ->exists();
-            if (! $ownsPriceList) {
-                return ApiResponse::error('resource.not_found', 'Price list not found.', 404);
-            }
-        }
-
-        $resolvedPriceListId = ActiveItemPrice::resolvePriceListId((string) $model->tenant_id, $customerId, 'pos', $explicitPriceListId);
-        $pricesByItem = ActiveItemPrice::forItems($lineItemIds, null, $resolvedPriceListId, $qtyByItemId);
+        $pricesByItem = ActiveItemPrice::forItems($lineItemIds);
 
         $masterIds = $itemsById->pluck('master_product_id')->filter()->unique()->values()->all();
         $mastersById = $masterIds !== []
@@ -1039,7 +989,6 @@ class SaleController
             'sales.*.cash_tender_paise' => ['required', 'integer', 'min:0'],
             'sales.*.total_paise' => ['nullable', 'integer', 'min:0'],
             'sales.*.customer_id' => ['nullable', 'uuid'],
-            'sales.*.price_list_id' => ['nullable', 'uuid'],
             'sales.*.customer_name' => ['nullable', 'string', 'max:160'],
             'sales.*.loyalty_points' => ['nullable', 'integer', 'min:0'],
             'sales.*.discount_paise' => ['nullable', 'integer', 'min:0'],
@@ -1155,41 +1104,14 @@ class SaleController
                 }
             }
 
-            $salePriceListId = ! empty($sale['price_list_id']) ? (string) $sale['price_list_id'] : null;
-            if ($salePriceListId !== null && Schema::hasTable('price_lists')) {
-                $plExists = DB::table('price_lists')
-                    ->where('id', $salePriceListId)
-                    ->where('tenant_id', $model->tenant_id)
-                    ->exists();
-                if (! $plExists) {
-                    $rejectedCount++;
-                    $this->upsertOfflineSale($model, $user, $sale, $provisional, $rungUpAt, 'rejected', null, 'invalid.price_list', 'Price list does not belong to this tenant.');
-                    $results[] = [
-                        'client_uuid' => $clientUuid,
-                        'status' => 'rejected',
-                        'rejection_code' => 'invalid.price_list',
-                        'rejection_reason' => 'Price list does not belong to this tenant.',
-                    ];
-
-                    continue;
-                }
-            }
-
             // SEC (F-03): Enforce pos.price_override / catalog.manage or verified supervisor PIN on offline synced lines
             $priceOverrides = [];
-            $resolvedSyncPriceListId = ActiveItemPrice::resolvePriceListId(
-                (string) $model->tenant_id,
-                ! empty($sale['customer_id']) ? (string) $sale['customer_id'] : null,
-                'pos',
-                $salePriceListId,
-            );
             foreach ($sale['lines'] as $lineIn) {
                 if (! isset($lineIn['unit_price_paise']) || $lineIn['unit_price_paise'] === null) {
                     continue;
                 }
                 $submittedPrice = (int) $lineIn['unit_price_paise'];
-                $lineQty = (float) ($lineIn['qty'] ?? 1);
-                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id'], null, $resolvedSyncPriceListId, $lineQty);
+                $activePrice = ActiveItemPrice::forItem((string) $lineIn['store_item_id']);
                 $catalogPrice = $activePrice ? (int) $activePrice->selling_price_paise : null;
                 if ($catalogPrice !== null && $submittedPrice !== $catalogPrice) {
                     $matchesTier = false;
@@ -1200,19 +1122,6 @@ class SaleController
                     $wholesalePaise = (int) ($activePrice->wholesale_price_paise ?? $itemDetails['wholesale_price_paise'] ?? $itemDetails['wholesale_paise'] ?? 0);
                     if ($wholesalePaise > 0 && $submittedPrice === $wholesalePaise) {
                         $matchesTier = true;
-                    }
-                    if (! $matchesTier) {
-                        $matchesTier = ActiveItemPrice::matchesActivePriceListRate(
-                            (string) $model->tenant_id,
-                            (string) $lineIn['store_item_id'],
-                            $submittedPrice,
-                        );
-                    }
-                    if (! $matchesTier && Schema::hasTable('price_list_items')) {
-                        $matchesTier = DB::table('price_list_items')
-                            ->where('store_item_id', $lineIn['store_item_id'])
-                            ->where('price_paise', $submittedPrice)
-                            ->exists();
                     }
                     if (! $matchesTier) {
                         $priceOverrides[] = [
@@ -1305,7 +1214,6 @@ class SaleController
                     skipCloudCustomerReceipt: (bool) ($sale['skip_cloud_customer_receipt'] ?? $data['skip_cloud_customer_receipt'] ?? false),
                     couponCode: $sale['coupon_code'] ?? null,
                     shippingPaise: (int) ($sale['shipping_paise'] ?? 0),
-                    priceListId: $salePriceListId,
                 );
 
                 $syncedCount++;

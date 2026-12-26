@@ -489,7 +489,7 @@ final class OpenApiGenerator
      */
     private function pathParamSchema(string $name): array
     {
-        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'stop', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule', 'device', 'geofence', 'alert', 'promotion', 'priceList', 'review', 'card', 'subscription', 'transfer'], true)) {
+        if (in_array($name, ['store', 'warehouse', 'order', 'sale', 'vehicle', 'trip', 'stop', 'driver', 'job', 'po', 'quotation', 'customer', 'storeItemId', 'rule', 'device', 'geofence', 'alert', 'promotion', 'review', 'card', 'subscription', 'transfer'], true)) {
             return ['type' => 'string', 'format' => 'uuid'];
         }
 
