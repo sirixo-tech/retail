@@ -166,6 +166,8 @@ class PosWorkspaceController extends ChangeNotifier {
   Timer? _autoLockTimer;
   bool _lockScreenOpen = false;
   PosSecurityConfig _securityConfig = const PosSecurityConfig();
+  String? _lastCompletedSaleId;
+  List<ServerPrintJob> _lastCompletedPrintJobs = const [];
   List<int>? _lastCompletedReceiptBytes;
 
   // Filters & Pagination (shared between Mobile & Desktop shells)
@@ -280,7 +282,13 @@ class PosWorkspaceController extends ChangeNotifier {
 
   PosSecurityConfig get securityConfig => _securityConfig;
   bool get lockScreenOpen => _lockScreenOpen;
+  String? get lastCompletedSaleId => _lastCompletedSaleId;
+  List<ServerPrintJob> get lastCompletedPrintJobs => _lastCompletedPrintJobs;
   List<int>? get lastCompletedReceiptBytes => _lastCompletedReceiptBytes;
+  bool get hasLastReceiptToReprint =>
+      (_lastCompletedSaleId != null && _lastCompletedSaleId!.isNotEmpty) ||
+      _lastCompletedPrintJobs.isNotEmpty ||
+      (_lastCompletedReceiptBytes != null && _lastCompletedReceiptBytes!.isNotEmpty);
 
   String? get selectedCategoryId => _selectedCategoryId;
   String? get selectedBrandId => _selectedBrandId;
@@ -330,6 +338,7 @@ class PosWorkspaceController extends ChangeNotifier {
   bool get isPrinterReady {
     if (!_printerConfig.printingEnabled) return false;
     final driver = PosPrinterService.resolveDirectDriver(_printerConfig);
+    if (driver == 'cloud_agent') return _isOnline;
     if (driver == 'lan_tcp') return _printerConfig.host.trim().isNotEmpty;
     if (driver == 'usb') {
       return _printerConfig.usbDeviceId.trim().isNotEmpty ||
@@ -595,6 +604,24 @@ class PosWorkspaceController extends ChangeNotifier {
   void setShopOpenLocal(bool isOpen) {
     if (_shopOpen == isOpen) return;
     _shopOpen = isOpen;
+    _notify();
+  }
+
+  void setLastCompletedReceipt({
+    String? saleId,
+    List<ServerPrintJob> printJobs = const [],
+    List<int>? fallbackBytes,
+  }) {
+    _lastCompletedSaleId = (saleId != null && saleId.trim().isNotEmpty)
+        ? saleId.trim()
+        : null;
+    _lastCompletedPrintJobs = List<ServerPrintJob>.unmodifiable(printJobs);
+    if (fallbackBytes != null && fallbackBytes.isNotEmpty) {
+      _lastCompletedReceiptBytes = fallbackBytes;
+    } else {
+      final firstWithBytes = printJobs.where((j) => j.hasCommandData).firstOrNull;
+      _lastCompletedReceiptBytes = firstWithBytes?.escPosBytes?.toList();
+    }
     _notify();
   }
 

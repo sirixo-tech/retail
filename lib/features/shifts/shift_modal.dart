@@ -183,6 +183,9 @@ class _ShiftManagementModalState extends State<ShiftManagementModal> {
         widget.session.storeId,
         actualCashPaise: actualPaise,
         denominations: denoms,
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
       );
       widget.onShiftChanged();
 
@@ -191,25 +194,37 @@ class _ShiftManagementModalState extends State<ShiftManagementModal> {
       final autoPrintZ = widget.printerConfig.autoPrintZReport && !storeZOff;
       String closeNotice = 'Register shift closed cleanly.';
 
-      if (autoPrintZ && widget.printerConfig.isConfigured) {
+      if (autoPrintZ &&
+          widget.printerConfig.printingEnabled &&
+          widget.printerConfig.isConfigured) {
         try {
           final diffPaise = (res['difference_paise'] as num?)?.round() ??
               (actualPaise - s.expectedCashPaise);
-          final zBytes = PosPrinterService.buildShiftSummaryEscPos(
-            storeName: widget.session.storeName,
-            shift: s,
-            paperMm: widget.printerConfig.paperMm,
-            isClosed: true,
-            actualCashPaise: actualPaise,
-            differencePaise: diffPaise,
+          var jobs = ServerPrintJob.listFromResponse(
+            res['print_jobs'] ?? res['jobs'],
           );
-          final printMsg = await PosPrinterService.printRawBytes(
+          if (jobs.isEmpty && !widget.printerConfig.isCloudAgentDriver) {
+            jobs = await widget.api.compilePrintJobs(
+              storeId: widget.session.storeId,
+              kind: 'receipt',
+              purpose: 'shift_report',
+              payload: {
+                'shift_id': s.id,
+                'report_kind': 'Z',
+                'shift': s.toJson(),
+                'actual_cash_paise': actualPaise,
+                'difference_paise': diffPaise,
+              },
+              clientPrintMode: widget.printerConfig.clientPrintMode,
+              agentId: PosPrinterService.defaultAgentId,
+              paperWidthMm: widget.printerConfig.paperMm,
+            );
+          }
+          final printMsg = await PosPrinterService.executeServerPrintJobs(
             config: widget.printerConfig,
-            escPosBytes: zBytes,
+            jobs: jobs,
             api: widget.api,
             storeId: widget.session.storeId,
-            copiesOverride: 1,
-            purpose: 'raw_escpos',
           );
           closeNotice = 'Shift closed & Z-Report printed ($printMsg).';
         } catch (printErr) {
@@ -231,19 +246,32 @@ class _ShiftManagementModalState extends State<ShiftManagementModal> {
   Future<void> _printShiftReport() async {
     final s = _shift;
     if (s == null) return;
+    if (!widget.printerConfig.printingEnabled) {
+      if (mounted) {
+        setState(() => _error = 'Printing is disabled on this device.');
+      }
+      return;
+    }
     try {
-      final bytes = PosPrinterService.buildShiftSummaryEscPos(
-        storeName: widget.session.storeName,
-        shift: s,
-        paperMm: widget.printerConfig.paperMm,
+      final reportKind = s.status.toLowerCase() == 'closed' ? 'Z' : 'X';
+      final jobs = await widget.api.compilePrintJobs(
+        storeId: widget.session.storeId,
+        kind: 'receipt',
+        purpose: 'shift_report',
+        payload: {
+          'shift_id': s.id,
+          'report_kind': reportKind,
+          'shift': s.toJson(),
+        },
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
       );
-      final msg = await PosPrinterService.printRawBytes(
+      final msg = await PosPrinterService.executeServerPrintJobs(
         config: widget.printerConfig,
-        escPosBytes: bytes,
+        jobs: jobs,
         api: widget.api,
         storeId: widget.session.storeId,
-        copiesOverride: 1,
-        purpose: 'raw_escpos',
       );
       if (mounted) {
         PosToast.success(msg);

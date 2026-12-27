@@ -28,6 +28,7 @@ class PosHardwareTelemetry extends ChangeNotifier {
 
   int _pendingPrintJobsCount = 0;
   bool _isRefreshing = false;
+  String? _lastUsbError;
   String? _lastHardwareEvent;
   DateTime? _lastHardwareEventAt;
 
@@ -53,6 +54,7 @@ class PosHardwareTelemetry extends ChangeNotifier {
   bool get hasSecondaryDisplay => _externalDisplays.any((d) => d.connected);
   int get pendingPrintJobsCount => _pendingPrintJobsCount;
   bool get isRefreshing => _isRefreshing;
+  String? get lastUsbError => _lastUsbError;
   String? get lastHardwareEvent => _lastHardwareEvent;
   DateTime? get lastHardwareEventAt => _lastHardwareEventAt;
   bool get isMonitoring => _hardwareEventSub != null;
@@ -76,6 +78,12 @@ class PosHardwareTelemetry extends ChangeNotifier {
   @visibleForTesting
   void setUsbPrintersForTesting(List<DiscoveredHardwareDevice> devices) {
     _usbPrinters = List<DiscoveredHardwareDevice>.unmodifiable(devices);
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setLastUsbErrorForTesting(String? error) {
+    _lastUsbError = error;
     notifyListeners();
   }
 
@@ -171,10 +179,25 @@ class PosHardwareTelemetry extends ChangeNotifier {
     _isRefreshing = true;
     notifyListeners();
     try {
+      Future<List<DiscoveredHardwareDevice>> scanUsb() async {
+        if (!supportsNativeUsb) {
+          _lastUsbError = null;
+          return const <DiscoveredHardwareDevice>[];
+        }
+        try {
+          final found = await discoverUsbPrinters();
+          _lastUsbError = null;
+          return found;
+        } catch (err) {
+          final cleaned =
+              err.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+          _lastUsbError = cleaned.isNotEmpty ? cleaned : err.toString();
+          return const <DiscoveredHardwareDevice>[];
+        }
+      }
+
       final results = await Future.wait<List<DiscoveredHardwareDevice>>([
-        supportsNativeUsb
-            ? discoverUsbPrinters().catchError((_) => const <DiscoveredHardwareDevice>[])
-            : Future.value(const <DiscoveredHardwareDevice>[]),
+        scanUsb(),
         supportsNativeBluetooth
             ? discoverBluetoothPrinters(discoverUnpaired: includeBluetoothDiscovery)
                 .catchError((_) => const <DiscoveredHardwareDevice>[])

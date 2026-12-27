@@ -1799,6 +1799,131 @@ class PrintJobDto {
   }
 }
 
+/// Server-compiled ESC/POS print job returned in `data.print_jobs[]` or `data.jobs[]`
+/// by Laravel `ReceiptDispatch` across sales, orders, reprints, test prints,
+/// kiosk handovers, returns, voids, shift X/Z reports, estimates, and POS reports.
+class ServerPrintJob {
+  final String id;
+  final String kind;
+  final String purpose;
+  final int sequence;
+  final String status;
+  final String cut;
+  final bool drawer;
+  final String? printerId;
+  final String commandPlanFormat;
+  final String? commandPlanData;
+  final Map<String, dynamic> metadata;
+
+  const ServerPrintJob({
+    required this.id,
+    this.kind = 'receipt',
+    this.purpose = 'customer_receipt',
+    this.sequence = 1,
+    this.status = 'queued',
+    this.cut = 'partial',
+    this.drawer = false,
+    this.printerId,
+    this.commandPlanFormat = 'escpos',
+    this.commandPlanData,
+    this.metadata = const {},
+  });
+
+  /// Decodes base64 `command_plan.data` into raw ESC/POS bytes, or `null` if empty/invalid.
+  Uint8List? get escPosBytes {
+    final raw = commandPlanData?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return base64Decode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool get hasCommandData {
+    final bytes = escPosBytes;
+    return bytes != null && bytes.isNotEmpty;
+  }
+
+  factory ServerPrintJob.fromJson(Map<String, dynamic> j) {
+    final cp = j['command_plan'] is Map
+        ? Map<String, dynamic>.from(j['command_plan'] as Map)
+        : const <String, dynamic>{};
+    final meta = cp['metadata'] is Map
+        ? Map<String, dynamic>.from(cp['metadata'] as Map)
+        : const <String, dynamic>{};
+
+    final rawData = (cp['data'] ?? j['escpos_base64'] ?? j['data'])
+        ?.toString()
+        .trim();
+    final rawPrinter = (j['printer_id'] ?? cp['printer_id'] ?? meta['printer_id'])
+        ?.toString()
+        .trim();
+    final rawCut = (j['cut'] ?? cp['cut'] ?? meta['cut'] ?? 'partial')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    return ServerPrintJob(
+      id: (j['id'] ?? '').toString().trim(),
+      kind: (j['kind'] ?? 'receipt').toString().trim(),
+      purpose: (j['purpose'] ?? meta['purpose'] ?? 'customer_receipt')
+          .toString()
+          .trim(),
+      sequence: _toInt(j['sequence'] ?? meta['sequence'], fallback: 1),
+      status: (j['status'] ?? 'queued').toString().trim().toLowerCase(),
+      cut: rawCut.isEmpty ? 'partial' : rawCut,
+      drawer: _toBool(j['drawer'] ?? cp['drawer'] ?? meta['drawer'], fallback: false),
+      printerId: (rawPrinter != null && rawPrinter.isNotEmpty) ? rawPrinter : null,
+      commandPlanFormat: (cp['format'] ?? 'escpos').toString().trim().toLowerCase(),
+      commandPlanData: (rawData != null && rawData.isNotEmpty) ? rawData : null,
+      metadata: meta,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'kind': kind,
+        'purpose': purpose,
+        'sequence': sequence,
+        'status': status,
+        'cut': cut,
+        'drawer': drawer,
+        if (printerId != null) 'printer_id': printerId,
+        'command_plan': {
+          'format': commandPlanFormat,
+          if (commandPlanData != null) 'data': commandPlanData,
+          'metadata': metadata,
+        },
+      };
+
+  /// Parses `print_jobs[]` or `jobs[]` from any backend API response map or list.
+  static List<ServerPrintJob> listFromResponse(dynamic raw) {
+    List<dynamic>? list;
+    if (raw is List) {
+      list = raw;
+    } else if (raw is Map) {
+      final pj = raw['print_jobs'];
+      final jobs = raw['jobs'];
+      final job = raw['job'];
+      if (pj is List) {
+        list = pj;
+      } else if (jobs is List) {
+        list = jobs;
+      } else if (job is Map) {
+        list = [job];
+      } else if (raw['command_plan'] is Map || raw['escpos_base64'] != null) {
+        list = [raw];
+      }
+    }
+    if (list == null || list.isEmpty) return const [];
+    return list
+        .whereType<Map>()
+        .map((e) => ServerPrintJob.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+}
+
 class DeliveryDriverDto {
   final String id;
   final String? userId;
@@ -1929,6 +2054,14 @@ class PosShiftPaymentRow {
         count: _toInt(j['count']),
         totalPaise: _toInt(j['total_paise'] ?? j['amount_paise']),
       );
+
+  Map<String, dynamic> toJson() => {
+        'method': method,
+        'label': method,
+        'count': count,
+        'total_paise': totalPaise,
+        'amount_paise': totalPaise,
+      };
 }
 
 class PosShift {
@@ -2011,6 +2144,51 @@ class PosShift {
       byPaymentMethod: methods,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        if (counterId != null) 'counter_id': counterId,
+        'opened_at': openedAt,
+        'opened_by_name': openedByName,
+        'opening_cash_paise': openingCashPaise,
+        'cash_sales_paise': cashSalesPaise,
+        'total_sales_paise': totalSalesPaise,
+        'sales_this_shift_paise': totalSalesPaise,
+        'sales_count': salesCount,
+        'paid_orders_count': salesCount,
+        'unpaid_orders_count': unpaidOrdersCount,
+        'unpaid_orders_paise': unpaidOrdersPaise,
+        'discount_paise': discountPaise,
+        'tax_paise': taxPaise,
+        'service_charge_paise': serviceChargePaise,
+        'delivery_count': deliveryCount,
+        'delivery_paise': deliveryPaise,
+        'refunds_count': refundsCount,
+        'refunds_paise': refundsPaise,
+        'cash_in_paise': cashInPaise,
+        'cash_out_paise': cashOutPaise,
+        'expected_cash_paise': expectedCashPaise,
+        'status': status,
+        'by_payment_method': byPaymentMethod.map((m) => m.toJson()).toList(),
+        'breakdown': {
+          'discount_paise': discountPaise,
+          'tax_paise': taxPaise,
+          'service_charge_paise': serviceChargePaise,
+          'delivery_count': deliveryCount,
+          'delivery_paise': deliveryPaise,
+          'refunds_count': refundsCount,
+          'refunds_paise': refundsPaise,
+        },
+        'cash_drawer': {
+          'opening_paise': openingCashPaise,
+          'opening_balance_paise': openingCashPaise,
+          'cash_sales_paise': cashSalesPaise,
+          'paid_in_paise': cashInPaise,
+          'paid_out_paise': cashOutPaise,
+          'expected_paise': expectedCashPaise,
+          'expected_in_drawer_paise': expectedCashPaise,
+        },
+      };
 }
 
 class PosAppliedPromotion {
@@ -2321,10 +2499,10 @@ class OfflineSaleRecord {
 }
 
 /// Complete Android & Windows Hardware Configuration:
-/// Thermal Printer (USB / LAN TCP / Bluetooth / Local Print Agent / Cloud Queue),
+/// Thermal Printer (USB / LAN TCP / Bluetooth / Store Print Agent Cloud Queue),
 /// Barcode Scanner (HID Wedge), Weighing Scale (EAN-13 20/21/22), Cash Drawer (RJ11), Audio Feedback.
 class PosPrinterConfig {
-  final String driver; // usb | lan_tcp | bluetooth | print_agent | cloud_queue | browser_print
+  final String driver; // usb | lan_tcp | bluetooth | cloud_agent (legacy: print_agent | cloud_queue | browser_print)
   final String name;
   final String usbDeviceId;
   final String usbDeviceName;
@@ -2401,10 +2579,19 @@ class PosPrinterConfig {
   /// Canonical alias for [paperMm] (`56`, `58`, `80`, or `112`).
   int get paperWidthMm => paperMm;
 
-  /// Whether this terminal uses direct local ESC/POS printing (so backend cloud
-  /// dispatch should skip duplicate customer receipts).
+  /// Whether this terminal prints directly to a locally attached thermal printer
+  /// (`usb` | `lan_tcp` | `bluetooth`).
   bool get isLocalDirectDriver =>
       driver == 'usb' || driver == 'lan_tcp' || driver == 'bluetooth';
+
+  /// Whether this terminal dispatches compiled print jobs to the store's paired
+  /// cloud Print Agent (`cloud_agent`).
+  bool get isCloudAgentDriver => driver == 'cloud_agent';
+
+  /// Backend API `client_print_mode` sent to Laravel `ReceiptDispatch`:
+  /// `'cloud_agent'` when routing via Store Print Agent, otherwise `'direct_local'`.
+  String get clientPrintMode =>
+      isCloudAgentDriver ? 'cloud_agent' : 'direct_local';
 
   /// Whether the selected printer transport has a concrete target configured.
   bool get isConfigured {
@@ -2415,6 +2602,8 @@ class PosPrinterConfig {
         return bluetoothAddress.trim().isNotEmpty || bluetoothName.trim().isNotEmpty;
       case 'lan_tcp':
         return host.trim().isNotEmpty;
+      case 'cloud_agent':
+        return true;
       case 'print_agent':
         return name.trim().isNotEmpty ||
             usbDeviceName.trim().isNotEmpty ||
@@ -2436,6 +2625,8 @@ class PosPrinterConfig {
         return bluetoothName.isNotEmpty ? 'Bluetooth · $bluetoothName' : 'Bluetooth ESC/POS';
       case 'lan_tcp':
         return 'LAN · $host:$port';
+      case 'cloud_agent':
+        return 'Store Print Agent (Cloud Queue)';
       case 'print_agent':
         return 'Print Agent · 127.0.0.1:27182';
       case 'browser_print':
@@ -2693,6 +2884,9 @@ class PosPrinterConfig {
               .trim();
           if (btAddr.isNotEmpty) nextBtAddr = btAddr;
           if (pName.isNotEmpty) nextBtName = pName;
+          break;
+        case 'cloud_agent':
+          nextDriver = 'cloud_agent';
           break;
         case 'agent':
         case 'print_agent':

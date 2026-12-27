@@ -154,58 +154,97 @@ void main() {
     expect(totals.grandTotalPaise, 26000);
   });
 
-  test('PosPrinterService builds ESC/POS receipts and retail reports cleanly', () {
-    final reportBytes = PosPrinterService.buildPosReportEscPos(
-      reportType: 'sales-summary',
-      title: 'Sales summary',
-      storeName: 'Metro Mart',
-      periodLabel: '2026-12-14 00:00 -> 2026-12-14 23:59',
-      data: {
-        'bills_count': 12,
-        'items_sold_qty': 34,
-        'avg_ticket_paise': 45000,
-        'subtotal_paise': 540000,
-        'discount_paise': 10000,
-        'tax_paise': 26500,
-        'returns_paise': 0,
-        'net_sales_paise': 530000,
-      },
-      paperMm: 80,
-    );
-    expect(reportBytes.sublist(0, 2), PosPrinterService.escInit);
+  test('ServerPrintJob parses data.print_jobs[], data.jobs[], command_plan.data, sequence, cut & drawer cleanly', () {
+    final slip1Bytes = [...PosPrinterService.escInit, ...ascii.encode('SLIP 1\n'), ...PosPrinterService.feedAndCut];
+    final slip2Bytes = [...PosPrinterService.escInit, ...ascii.encode('SLIP 2\n'), ...PosPrinterService.feedAndFullCut];
+    final b64One = base64Encode(slip1Bytes);
+    final b64Two = base64Encode(slip2Bytes);
 
-    const item = PosItem(
-      id: 'item-1',
-      sku: 'RICE-5K',
-      name: 'Basmati Rice 5kg',
-      sellingPricePaise: 50000,
-      mrpPaise: 55000,
-      wholesalePaise: 45000,
-      gstBps: 500,
-      onHand: 20,
-      trackStock: true,
-      isAvailable: true,
-    );
-    final receiptBytes = PosPrinterService.buildReceiptEscPos(
-      storeName: 'Metro Mart',
-      invoiceNumber: 'POS-001',
-      dateTimeLabel: '14 Dec',
-      cashierName: 'Riya',
-      lines: const [PosCartLine(item: item, qty: 2, unitPricePaise: 50000)],
-      totals: const CartTotals(
-        subtotalPaise: 100000,
-        manualDiscountPaise: 0,
-        couponDiscountPaise: 0,
-        loyaltyDiscountPaise: 0,
-        taxablePaise: 95238,
-        taxPaise: 4762,
-        roundOffPaise: 0,
-        grandTotalPaise: 100000,
-      ),
-      paymentSummary: 'CASH',
-      kickDrawer: true,
-    );
-    expect(receiptBytes.sublist(receiptBytes.length - 5), PosPrinterService.cashDrawerKick);
+    final fromPrintJobs = ServerPrintJob.listFromResponse({
+      'print_jobs': [
+        {
+          'id': 'job-2',
+          'kind': 'receipt',
+          'purpose': 'store_copy',
+          'sequence': 2,
+          'status': 'claimed',
+          'cut': 'full',
+          'drawer': false,
+          'printer_id': 'pr-main',
+          'command_plan': {
+            'format': 'escpos',
+            'data': b64Two,
+            'metadata': {'copy_type': 'store_copy'},
+          },
+        },
+        {
+          'id': 'job-1',
+          'kind': 'receipt',
+          'purpose': 'customer_receipt',
+          'sequence': 1,
+          'status': 'claimed',
+          'cut': 'partial',
+          'drawer': true,
+          'command_plan': {
+            'format': 'escpos',
+            'data': b64One,
+            'printer_id': 'pr-counter',
+            'metadata': {'copy_type': 'customer_receipt'},
+          },
+        },
+      ],
+    });
+
+    expect(fromPrintJobs.length, 2);
+    expect(fromPrintJobs[0].id, 'job-2');
+    expect(fromPrintJobs[0].sequence, 2);
+    expect(fromPrintJobs[0].cut, 'full');
+    expect(fromPrintJobs[0].drawer, isFalse);
+    expect(fromPrintJobs[0].printerId, 'pr-main');
+    expect(fromPrintJobs[0].hasCommandData, isTrue);
+    expect(fromPrintJobs[0].escPosBytes, slip2Bytes);
+
+    expect(fromPrintJobs[1].id, 'job-1');
+    expect(fromPrintJobs[1].sequence, 1);
+    expect(fromPrintJobs[1].cut, 'partial');
+    expect(fromPrintJobs[1].drawer, isTrue);
+    expect(fromPrintJobs[1].printerId, 'pr-counter');
+    expect(fromPrintJobs[1].escPosBytes, slip1Bytes);
+
+    // Also parses `data.jobs[]` and single `job` wrapper shapes
+    final fromJobsKey = ServerPrintJob.listFromResponse({
+      'jobs': [
+        {
+          'id': 'job-single',
+          'kind': 'receipt',
+          'purpose': 'reprint',
+          'sequence': 3,
+          'cut': 'none',
+          'drawer': false,
+          'command_plan': {'format': 'escpos', 'data': b64One},
+        },
+      ],
+    });
+    expect(fromJobsKey.length, 1);
+    expect(fromJobsKey.single.id, 'job-single');
+    expect(fromJobsKey.single.sequence, 3);
+    expect(fromJobsKey.single.cut, 'none');
+    expect(fromJobsKey.single.escPosBytes, slip1Bytes);
+
+    // Round-trip via toJson() / fromJson()
+    final roundTripped = ServerPrintJob.fromJson(fromPrintJobs[1].toJson());
+    expect(roundTripped.id, 'job-1');
+    expect(roundTripped.sequence, 1);
+    expect(roundTripped.drawer, isTrue);
+    expect(roundTripped.escPosBytes, slip1Bytes);
+
+    // Invalid base64 degrades gracefully without throwing
+    final malformed = ServerPrintJob.fromJson(const {
+      'id': 'job-bad',
+      'command_plan': {'format': 'escpos', 'data': '%%%NOT_BASE64%%%'},
+    });
+    expect(malformed.escPosBytes, isNull);
+    expect(malformed.hasCommandData, isFalse);
   });
 
   testWidgets('PosAuthScreen renders split-screen Sign In & RBAC Workspace Selector cleanly', (tester) async {
@@ -266,7 +305,7 @@ void main() {
     expect(find.text('Products & Pricing'), findsNothing);
   });
 
-  test('PosPrinterService generates valid GS1 EAN-13 weight barcodes, labels & shift X/Z reports', () {
+  test('PosPrinterService generates valid GS1 EAN-13 weight barcodes and PosShift parses shift payload cleanly', () {
     final ean13 = PosPrinterService.buildWeightEan13(plu: '999', weightKg: 0.750);
     expect(ean13.length, 13);
     expect(ean13.startsWith('200099900750'), isTrue);
@@ -278,16 +317,6 @@ void main() {
     }
     final expectedCheck = (10 - (sum % 10)) % 10;
     expect(int.parse(ean13[12]), expectedCheck);
-
-    final labelBytes = PosPrinterService.buildWeightLabelEscPos(
-      storeName: 'Pachaari Store',
-      itemName: 'bread',
-      plu: '999',
-      weightKg: 0.750,
-      ratePerKgPaise: 10000,
-      totalPaise: 7500,
-    );
-    expect(labelBytes.sublist(0, 2), PosPrinterService.escInit);
 
     final shift = PosShift.fromJson({
       'id': 'sh-1',
@@ -320,12 +349,7 @@ void main() {
     expect(shift.openedByName, 'Surya');
     expect(shift.byPaymentMethod.length, 1);
     expect(shift.expectedCashPaise, 200000);
-
-    final shiftBytes = PosPrinterService.buildShiftSummaryEscPos(
-      storeName: 'Pachaari Store',
-      shift: shift,
-    );
-    expect(shiftBytes.sublist(0, 2), PosPrinterService.escInit);
+    expect(shift.toJson()['expected_cash_paise'], 200000);
   });
 
   test('PosPrinterConfig round-trips audio & serial scale settings cleanly', () {
@@ -945,145 +969,136 @@ void main() {
     expect(unpaired, isTrue);
   });
 
-  test('PosPrinterService builds Stage 2 Counter Handover, Credit Note, Void Slip & Estimate Slip ESC/POS bytes', () {
-    // 1. Stage 2 Kiosk Handover Receipt with serving checklist ON
-    final handoverBytes = PosPrinterService.buildCounterHandoverReceiptEscPos(
-      storeName: 'Metro Mart',
-      storeAddress: '12 MG Road',
-      tokenNumber: '42',
-      orderNumber: 'ORD-0042',
-      qrCode: 'KSK-0042-XYZ',
-      stampText: 'QR VERIFIED AT COUNTER — READY TO SERVE',
-      customerName: 'Aarav',
-      customerPhone: '+919876543210',
-      lines: const [
-        {'name': 'Filter Coffee 250g', 'qty': 2, 'total': 42000},
-        {'name': 'Organic Milk 1L', 'qty': 1, 'total': 9000},
-      ],
-      totalPaise: 51000,
-      cashierName: 'Riya',
-      dateTimeLabel: '14 Dec 26, 04:15 PM',
-      printServingChecklist: true,
-      isDuplicate: true,
-    );
-    final handoverText = utf8.decode(handoverBytes, allowMalformed: true);
-    expect(handoverBytes.sublist(0, 2), PosPrinterService.escInit);
+  test('PosPrinterService.executeServerPrintJobs sorts by sequence, decodes base64, pauses on raster, acks, skips cloud_agent & handles disconnect errors', () async {
+    final textJobBytes = [
+      ...PosPrinterService.escInit,
+      ...ascii.encode('STORE COPY #2\n'),
+      ...PosPrinterService.feedAndCut,
+    ];
+    final rasterJobBytes = [
+      ...PosPrinterService.escInit,
+      0x1D, 0x76, 0x30, 0x00, 0x01, 0x00, 0x01, 0x00, 0xFF, // GS v 0 raster logo
+      ...ascii.encode('CUSTOMER RECEIPT #1\n'),
+      ...PosPrinterService.feedAndCut,
+    ];
+    expect(PosPrinterService.containsRasterEscPos(rasterJobBytes), isTrue);
+    expect(PosPrinterService.containsRasterEscPos(textJobBytes), isFalse);
     expect(
-      handoverBytes.sublist(handoverBytes.length - PosPrinterService.feedAndCut.length),
-      PosPrinterService.feedAndCut,
-    );
-    expect(handoverText, contains('DUPLICATE / REPRINT'));
-    expect(handoverText, contains('QR VERIFIED AT COUNTER'));
-    expect(handoverText, contains('TOKEN #42'));
-    expect(handoverText, contains('ORDER #ORD-0042'));
-    expect(handoverText, contains('PAID & VERIFIED'));
-    expect(handoverText, contains('Customer: Aarav'));
-    expect(handoverText, contains('Phone: +919876543210'));
-    expect(handoverText, contains('[ ] 2 x Filter Coffee 250g'));
-    expect(handoverText, contains('[ ] 1 x Organic Milk 1L'));
-    expect(handoverText, contains('Rs.510.00'));
-    expect(handoverText, contains('Cashier: Riya'));
-
-    // Handover Receipt with serving checklist OFF omits `[ ]` checkboxes
-    final handoverNoChecklist = PosPrinterService.buildCounterHandoverReceiptEscPos(
-      storeName: 'Metro Mart',
-      tokenNumber: '42',
-      orderNumber: 'ORD-0042',
-      stampText: 'VERIFIED',
-      lines: const [
-        {'name': 'Filter Coffee 250g', 'qty': 2, 'total': 42000},
-      ],
-      totalPaise: 42000,
-      cashierName: 'Riya',
-      dateTimeLabel: '14 Dec 26',
-      printServingChecklist: false,
-    );
-    final handoverNoCheckText = utf8.decode(handoverNoChecklist, allowMalformed: true);
-    expect(handoverNoCheckText, isNot(contains('[ ]')));
-    expect(handoverNoCheckText, contains('2x Filter Coffee 250g'));
-
-    // 2. Credit Note / Refund Slip
-    final creditNoteBytes = PosPrinterService.buildCreditNoteEscPos(
-      storeName: 'Metro Mart',
-      gstin: '29ABCDE1234F1Z5',
-      creditNoteNumber: 'CN-000019',
-      originalBillNumber: 'INV-2026-0088',
-      dateTimeLabel: '14 Dec 26, 05:00 PM',
-      cashierName: 'Riya',
-      customerName: 'Neha',
-      reason: 'Damaged seal',
-      returnedLines: const [
-        {'name': 'Basmati Rice 5kg', 'qty': 1, 'refund_paise': 50000},
-      ],
-      taxReversalPaise: 2380,
-      refundAmountPaise: 50000,
-      refundMode: 'UPI',
-    );
-    final cnText = utf8.decode(creditNoteBytes, allowMalformed: true);
-    expect(cnText, contains('CREDIT NOTE / REFUND'));
-    expect(cnText, contains('CN-000019'));
-    expect(cnText, contains('INV-2026-0088'));
-    expect(cnText, contains('Basmati Rice 5kg'));
-    expect(cnText, contains('Tax Reversal'));
-    expect(cnText, contains('Rs.500.00'));
-    expect(cnText, contains('UPI'));
-    expect(
-      creditNoteBytes.sublist(creditNoteBytes.length - PosPrinterService.feedAndCut.length),
-      PosPrinterService.feedAndCut,
+      PosPrinterService.containsRasterEscPos([0x1B, 0x40, 0x1B, 0x2A, 0x21]),
+      isTrue,
     );
 
-    // 3. Void Bill Slip
-    final voidBytes = PosPrinterService.buildVoidSlipEscPos(
-      storeName: 'Metro Mart',
-      billNumber: 'INV-2026-0091',
-      reason: 'Wrong item scanned',
-      amountReversedPaise: 12500,
-      cashierName: 'Riya',
-      dateTimeLabel: '14 Dec 26, 05:12 PM',
-    );
-    final voidText = utf8.decode(voidBytes, allowMalformed: true);
-    expect(voidText, contains('*** VOID RECEIPT ***'));
-    expect(voidText, contains('INV-2026-0091'));
-    expect(voidText, contains('Wrong item scanned'));
-    expect(voidText, contains('Rs.125.00'));
-    expect(voidText, contains('Cashier: Riya'));
-    expect(
-      voidBytes.sublist(voidBytes.length - PosPrinterService.feedAndCut.length),
-      PosPrinterService.feedAndCut,
+    final outOfOrderJobs = [
+      ServerPrintJob(
+        id: 'job-seq-2',
+        kind: 'receipt',
+        purpose: 'store_copy',
+        sequence: 2,
+        drawer: false,
+        commandPlanData: base64Encode(textJobBytes),
+      ),
+      ServerPrintJob(
+        id: 'job-seq-1',
+        kind: 'receipt',
+        purpose: 'customer_receipt',
+        sequence: 1,
+        drawer: true,
+        commandPlanData: base64Encode(rasterJobBytes),
+      ),
+    ];
+
+    final ackApi = _FakeAckApiClient();
+    final dispatched = <({String driver, List<int> bytes})>[];
+    final recordedDelays = <Duration>[];
+
+    const usbConfig = PosPrinterConfig(
+      driver: 'usb',
+      usbDeviceId: 'USB-THERMAL-1',
+      usbDeviceName: 'TVS RP-3200',
     );
 
-    // 4. Held Cart Estimate Slip
-    const coffee = PosItem(
-      id: 'item-c',
-      sku: 'COF-1',
-      name: 'Filter Coffee',
-      sellingPricePaise: 25000,
-      mrpPaise: 26000,
-      wholesalePaise: 22000,
-      gstBps: 500,
-      onHand: 10,
-      trackStock: true,
-      isAvailable: true,
+    final msg = await PosPrinterService.executeServerPrintJobs(
+      config: usbConfig,
+      jobs: outOfOrderJobs,
+      api: ackApi,
+      storeId: 'store-1',
+      transportOverride: (driver, _, bytes) async {
+        dispatched.add((driver: driver, bytes: List<int>.from(bytes)));
+      },
+      delayOverride: (delay) async {
+        recordedDelays.add(delay);
+      },
     );
-    final estimateBytes = PosPrinterService.buildEstimateSlipEscPos(
-      storeName: 'Metro Mart',
-      cartReference: 'Held #3 · Walk-in',
-      lines: const [PosCartLine(item: coffee, qty: 2, unitPricePaise: 25000)],
-      estimatedTotalPaise: 50000,
-      customerName: 'Vikram',
-    );
-    final estText = utf8.decode(estimateBytes, allowMalformed: true);
-    expect(estText, contains('*** ESTIMATE / NOT A TAX INVOICE ***'));
-    expect(estText, contains('Held #3'));
-    expect(estText, contains('Filter Coffee'));
-    expect(estText, contains('Rs.500.00'));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(msg, contains('(2 slips)'));
+    expect(dispatched.length, 2);
+    expect(dispatched[0].driver, 'usb');
+    expect(dispatched[1].driver, 'usb');
+    // Sequence 1 (raster + drawer) must be dispatched before sequence 2 (text only)
     expect(
-      estimateBytes.sublist(estimateBytes.length - PosPrinterService.feedAndCut.length),
-      PosPrinterService.feedAndCut,
+      dispatched[0].bytes,
+      [...rasterJobBytes, ...PosPrinterService.cashDrawerKick],
+    );
+    expect(dispatched[1].bytes, textJobBytes);
+    // 250ms raster settle pause fired EXACTLY ONCE (for job-seq-1 only)
+    expect(recordedDelays, [const Duration(milliseconds: 250)]);
+    // Both jobs acknowledged as printed in sequence order
+    expect(ackApi.acks, [
+      (jobId: 'job-seq-1', status: 'printed', failureReason: null),
+      (jobId: 'job-seq-2', status: 'printed', failureReason: null),
+    ]);
+
+    // Cloud Print Agent mode skips ALL local writes and returns clean cloud message
+    var cloudLocalWrites = 0;
+    const cloudConfig = PosPrinterConfig(
+      driver: 'cloud_agent',
+      cloudPrinterId: 'pr-cloud-1',
+    );
+    final cloudMsg = await PosPrinterService.executeServerPrintJobs(
+      config: cloudConfig,
+      jobs: outOfOrderJobs,
+      api: ackApi,
+      storeId: 'store-1',
+      transportOverride: (_, _, _) async {
+        cloudLocalWrites++;
+      },
+    );
+    expect(cloudLocalWrites, 0);
+    expect(cloudMsg, 'Sent 2 slip(s) to Store Print Agent');
+
+    // Printer disconnected error -> acks job as failed and rethrows cleanly when enqueueOnFailure=false
+    final errAckApi = _FakeAckApiClient();
+    await expectLater(
+      PosPrinterService.executeServerPrintJobs(
+        config: usbConfig,
+        jobs: [outOfOrderJobs[1]],
+        api: errAckApi,
+        storeId: 'store-1',
+        enqueueOnFailure: false,
+        transportOverride: (_, _, _) async {
+          throw Exception('USB thermal printer disconnected');
+        },
+      ),
+      throwsA(
+        isA<Exception>().having(
+          (e) => e.toString(),
+          'message',
+          contains('USB thermal printer disconnected'),
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(errAckApi.acks.length, 1);
+    expect(errAckApi.acks.single.jobId, 'job-seq-1');
+    expect(errAckApi.acks.single.status, 'failed');
+    expect(
+      errAckApi.acks.single.failureReason,
+      contains('USB thermal printer disconnected'),
     );
   });
 
-  test('PosPrinterService multi-copy appends cashDrawerKick EXACTLY ONCE and maps legacy drivers to direct USB/LAN/BT', () {
+  test('PosPrinterService offline provisional slip, single drawer kick multi-copy, and PosPrinterConfig cloud_agent serialization', () {
     int countOccurrences(List<int> haystack, List<int> needle) {
       var count = 0;
       for (var i = 0; i <= haystack.length - needle.length; i++) {
@@ -1111,49 +1126,44 @@ void main() {
       trackStock: true,
       isAvailable: true,
     );
-    // Even if single-copy bytes already include a trailing cashDrawerKick,
-    // repeating 3 copies must fire the drawer pulse EXACTLY ONCE at the end!
-    final singleWithKick = PosPrinterService.buildReceiptEscPos(
-      storeName: 'Default Mart',
-      invoiceNumber: 'INV-100',
-      dateTimeLabel: '14 Dec',
+    // Offline-only provisional slip clearly labels OFFLINE PROVISIONAL SLIP, uses ASCII Rs., and cuts cleanly
+    final singleWithKick = PosPrinterService.buildOfflineProvisionalSlipEscPos(
+      storeName: 'Annapurna Fresh',
+      provisionalNumber: 'OFF-C1-0001',
+      dateTimeLabel: '14 Dec 10:30',
       cashierName: 'Riya',
-      lines: const [PosCartLine(item: item, qty: 1, unitPricePaise: 6000)],
+      customerName: 'Aarav',
+      lines: const [PosCartLine(item: item, qty: 2, unitPricePaise: 6000)],
       totals: const CartTotals(
-        subtotalPaise: 6000,
-        manualDiscountPaise: 0,
+        subtotalPaise: 12000,
+        manualDiscountPaise: 1000,
         couponDiscountPaise: 0,
         loyaltyDiscountPaise: 0,
-        taxablePaise: 6000,
+        taxablePaise: 11000,
         taxPaise: 0,
         roundOffPaise: 0,
-        grandTotalPaise: 6000,
+        grandTotalPaise: 11000,
       ),
       paymentSummary: 'CASH',
-      printerSettings: const {
-        'headerStoreName': 'Annapurna Fresh',
-        'headerTagline': 'Farm Fresh Daily',
-        'headerAddress': '88 Jubilee Hills',
-        'headerPhone': '+919900112233',
-        'headerGstin': '36AAACF1234K1Z2',
-        'headerFssai': '10020030040050',
-        'headerDrugLic': 'DL-TS-2026-09',
-        'returnPolicyText': 'Exchange within 7 days with bill.',
-        'footerThankYou': 'See you soon!',
-      },
       kickDrawer: true,
     );
 
-    final receiptText = utf8.decode(singleWithKick, allowMalformed: true);
-    expect(receiptText, contains('ANNAPURNA FRESH'));
-    expect(receiptText, contains('Farm Fresh Daily'));
-    expect(receiptText, contains('88 Jubilee Hills'));
-    expect(receiptText, contains('Ph: +919900112233'));
-    expect(receiptText, contains('GSTIN: 36AAACF1234K1Z2'));
-    expect(receiptText, contains('FSSAI: 10020030040050'));
-    expect(receiptText, contains('Drug Lic: DL-TS-2026-09'));
-    expect(receiptText, contains('Exchange within 7 days with bill.'));
-    expect(receiptText, contains('See you soon!'));
+    final slipText = ascii.decode(singleWithKick, allowInvalid: true);
+    expect(singleWithKick.sublist(0, 2), PosPrinterService.escInit);
+    expect(slipText, contains('ANNAPURNA FRESH'));
+    expect(slipText, contains('OFFLINE PROVISIONAL SLIP'));
+    expect(slipText, contains('PROVISIONAL - NOT A TAX INVOICE'));
+    expect(slipText, contains('Ref: OFF-C1-0001'));
+    expect(slipText, contains('Rs.110.00'));
+    expect(slipText.contains('₹'), isFalse);
+    final withoutKick = singleWithKick.sublist(
+      0,
+      singleWithKick.length - PosPrinterService.cashDrawerKick.length,
+    );
+    expect(
+      withoutKick.sublist(withoutKick.length - PosPrinterService.feedAndCut.length),
+      PosPrinterService.feedAndCut,
+    );
 
     final multi3 = PosPrinterService.assembleMultiCopyPayload(
       escPosBytes: singleWithKick,
@@ -1167,6 +1177,34 @@ void main() {
       multi3.bytes.sublist(multi3.bytes.length - PosPrinterService.cashDrawerKick.length),
       PosPrinterService.cashDrawerKick,
     );
+
+    // PosPrinterConfig cloud_agent serialization & clientPrintMode parity
+    const cloudCfg = PosPrinterConfig(
+      driver: 'cloud_agent',
+      cloudPrinterId: 'pr-counter-99',
+      paperMm: 80,
+      manualDriverOverride: true,
+    );
+    expect(cloudCfg.isCloudAgentDriver, isTrue);
+    expect(cloudCfg.isLocalDirectDriver, isFalse);
+    expect(cloudCfg.isConfigured, isTrue);
+    expect(cloudCfg.clientPrintMode, 'cloud_agent');
+    expect(PosPrinterService.resolveDirectDriver(cloudCfg), 'cloud_agent');
+
+    final restoredCloud = PosPrinterConfig.fromJson(cloudCfg.toJson());
+    expect(restoredCloud.driver, 'cloud_agent');
+    expect(restoredCloud.cloudPrinterId, 'pr-counter-99');
+    expect(restoredCloud.clientPrintMode, 'cloud_agent');
+    expect(restoredCloud.isCloudAgentDriver, isTrue);
+
+    const directUsb = PosPrinterConfig(
+      driver: 'usb',
+      usbDeviceId: 'USB-1',
+      usbDeviceName: 'TVS RP-3200',
+    );
+    expect(directUsb.isLocalDirectDriver, isTrue);
+    expect(directUsb.isCloudAgentDriver, isFalse);
+    expect(directUsb.clientPrintMode, 'direct_local');
 
     // Legacy Print Agent / Cloud Queue / Browser Print configs map cleanly to direct physical transports
     const legacyUsbConfig = PosPrinterConfig(
@@ -1192,27 +1230,6 @@ void main() {
       bluetoothAddress: 'AA:BB:CC:DD:EE:FF',
     );
     expect(PosPrinterService.resolveDirectDriver(legacyBtConfig), 'bluetooth');
-
-    // Z-Report closed shift header check
-    final closedShift = PosShift.fromJson({
-      'id': 'sh-z',
-      'status': 'open',
-      'opened_at': '2026-12-14T08:00:00Z',
-      'opened_by_name': 'Riya',
-      'opening_cash_paise': 100000,
-      'expected_cash_paise': 150000,
-    });
-    final zBytes = PosPrinterService.buildShiftSummaryEscPos(
-      storeName: 'Annapurna Fresh',
-      shift: closedShift,
-      isClosed: true,
-      actualCashPaise: 149500,
-      differencePaise: -500,
-    );
-    final zText = utf8.decode(zBytes, allowMalformed: true);
-    expect(zText, contains('Z-REPORT (SHIFT CLOSED)'));
-    expect(zText, contains('ACTUAL COUNTED'));
-    expect(zText, contains('VARIANCE'));
   });
 
   test('allowedWorkspacesFor never falls back to posCounter and filters billing on warehouses', () {
@@ -1432,7 +1449,7 @@ void main() {
     expect(syncedManual.receiptOverrides['headerTagline'], 'Fresh Daily');
   });
 
-  test('PosPrinterService uses dynamic 32/48/64 columns, word-boundary wrap, and print_queue_token gating', () {
+  test('PosPrinterService uses dynamic 32/48/64 columns and word-boundary wrap on offline provisional slips', () {
     expect(PosPrinterService.columnsForPaperMm(56), 32);
     expect(PosPrinterService.columnsForPaperMm(58), 32);
     expect(PosPrinterService.columnsForPaperMm(80), 48);
@@ -1466,44 +1483,41 @@ void main() {
       grandTotalPaise: 50000,
     );
 
-    // 56mm (32 cols) with printQueueToken = true & long return policy
-    final bytes56 = PosPrinterService.buildReceiptEscPos(
+    // 56mm (32 cols) provisional slip uses 32-char separators
+    final bytes56 = PosPrinterService.buildOfflineProvisionalSlipEscPos(
       storeName: 'Metro Mart',
-      invoiceNumber: 'INV-56',
+      provisionalNumber: 'OFF-56',
       dateTimeLabel: '15 Dec',
       cashierName: 'Riya',
       lines: const [PosCartLine(item: item, qty: 1, unitPricePaise: 50000)],
       totals: totals,
       paymentSummary: 'UPI',
-      printerSettings: const {
-        'returnPolicyText': 'Exchange within 7 days with bill.',
-      },
-      tokenNumber: '42',
-      printQueueToken: true,
       paperMm: 56,
     );
     final text56 = utf8.decode(bytes56, allowMalformed: true);
     expect(text56, contains('-' * 32));
     expect(text56, isNot(contains('-' * 33)));
-    expect(text56, contains('TOKEN #42'));
-    expect(text56, contains('Exchange within 7 days with\nbill.'));
+    expect(text56, contains('OFFLINE PROVISIONAL SLIP'));
+    expect(text56, contains('Rs.500.00'));
 
-    // 112mm (64 cols) with printQueueToken = false omits TOKEN line completely
-    final bytes112 = PosPrinterService.buildReceiptEscPos(
+    // 112mm (64 cols) provisional slip uses 64-char separators
+    final bytes112 = PosPrinterService.buildOfflineProvisionalSlipEscPos(
       storeName: 'Metro Mart',
-      invoiceNumber: 'INV-112',
+      provisionalNumber: 'OFF-112',
       dateTimeLabel: '15 Dec',
       cashierName: 'Riya',
       lines: const [PosCartLine(item: item, qty: 1, unitPricePaise: 50000)],
       totals: totals,
       paymentSummary: 'CASH',
-      tokenNumber: '42',
-      printQueueToken: false,
       paperMm: 112,
     );
     final text112 = utf8.decode(bytes112, allowMalformed: true);
     expect(text112, contains('-' * 64));
-    expect(text112, isNot(contains('TOKEN #42')));
+    expect(text112, contains('PROVISIONAL - NOT A TAX INVOICE'));
+    expect(
+      bytes112.sublist(bytes112.length - PosPrinterService.feedAndCut.length),
+      PosPrinterService.feedAndCut,
+    );
   });
 
   test('Store Display DTOs parse extended PosOrderLine, PosUnifiedOrder, CloudPrinterDto, PrintJobDto & DeliveryDriverDto', () {
@@ -2374,6 +2388,21 @@ class _FakeStoreDisplayApiClient extends PosApiClient {
 
   @override
   Future<List<CloudPrinterDto>> fetchPrinters(String storeId) async => List.of(printers);
+}
+
+class _FakeAckApiClient extends PosApiClient {
+  _FakeAckApiClient() : super(baseUrl: 'http://127.0.0.1:8000', token: 'tok');
+
+  final List<({String jobId, String status, String? failureReason})> acks = [];
+
+  @override
+  Future<void> ackPrintJob(
+    String jobId, {
+    String status = 'printed',
+    String? failureReason,
+  }) async {
+    acks.add((jobId: jobId, status: status, failureReason: failureReason));
+  }
 }
 
 class _FakePinApiClient extends PosApiClient {

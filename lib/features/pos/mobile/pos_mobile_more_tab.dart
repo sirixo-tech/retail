@@ -208,7 +208,7 @@ class PosMobileMoreTab extends StatelessWidget {
               icon: Icons.receipt_outlined,
               iconColor: PosTheme.accentViolet,
               title: 'Reprint Last Receipt',
-              subtitle: controller.lastCompletedReceiptBytes != null
+              subtitle: controller.hasLastReceiptToReprint
                   ? 'Reprint last completed bill from this register'
                   : 'Available after completing a bill',
               onTap: actions.onReprintLastReceipt,

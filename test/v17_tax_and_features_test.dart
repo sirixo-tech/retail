@@ -351,84 +351,156 @@ void main() {
     });
   });
 
-  group('v17 Gap 1 — Receipt ESC/POS tax printing', () {
-    test('buildReceiptEscPos skips GST when taxEnabled=false, prints itemized breakdown when present, and keeps CGST+SGST fallback', () {
+  group('v17 Gap 1 — Server-compiled ESC/POS & offline provisional slip printing', () {
+    test('buildOfflineProvisionalSlipEscPos produces valid ASCII Rs. provisional slip with cut', () {
       final line = PosCartLine(item: _item(pricePaise: 10000), qty: 1, unitPricePaise: 10000);
 
-      // 1. taxEnabled = false -> no GST lines
-      final noTaxBytes = PosPrinterService.buildReceiptEscPos(
-        storeName: 'SelfX',
-        invoiceNumber: 'INV-1',
-        dateTimeLabel: '25 Dec',
+      final slipBytes = PosPrinterService.buildOfflineProvisionalSlipEscPos(
+        storeName: 'SelfX Retail',
+        provisionalNumber: 'OFF-C1-0042',
+        dateTimeLabel: '25 Dec 10:15',
         cashierName: 'Riya',
+        customerName: 'Aarav',
         lines: [line],
         totals: const CartTotals(
           subtotalPaise: 10000,
-          manualDiscountPaise: 0,
+          manualDiscountPaise: 500,
           couponDiscountPaise: 0,
           loyaltyDiscountPaise: 0,
-          taxablePaise: 10000,
+          taxablePaise: 9500,
           taxPaise: 0,
           roundOffPaise: 0,
-          grandTotalPaise: 10000,
+          grandTotalPaise: 9500,
           taxEnabled: false,
         ),
         paymentSummary: 'CASH',
+        paperMm: 80,
       );
-      final noTaxText = ascii.decode(noTaxBytes, allowInvalid: true);
-      expect(noTaxText.contains('CGST'), isFalse);
-      expect(noTaxText.contains('SGST'), isFalse);
+      final slipText = ascii.decode(slipBytes, allowInvalid: true);
+      expect(slipBytes.sublist(0, 2), PosPrinterService.escInit);
+      expect(
+        slipBytes.sublist(slipBytes.length - PosPrinterService.feedAndCut.length),
+        PosPrinterService.feedAndCut,
+      );
+      expect(slipText, contains('OFFLINE PROVISIONAL SLIP'));
+      expect(slipText, contains('PROVISIONAL - NOT A TAX INVOICE'));
+      expect(slipText, contains('Ref: OFF-C1-0042'));
+      expect(slipText, contains('Discount'));
+      expect(slipText, contains('-Rs.5.00'));
+      expect(slipText, contains('Rs.95.00'));
+      expect(slipText.contains('₹'), isFalse);
+    });
 
-      // 2. Itemized global taxBreakdown
-      final globalTotals = PosCalculator.compute(
-        lines: [line],
-        manualDiscountPaise: 0,
-        couponDiscountPaise: 0,
-        loyaltyDiscountPaise: 0,
-        taxInclusive: false,
-        roundToRupee: false,
-        taxEnabled: true,
-        taxScope: 'global',
-        globalTaxRates: const [
-          GlobalTaxRate(name: 'CGST', rateBps: 250, mode: 'exclusive'),
-          GlobalTaxRate(name: 'SGST', rateBps: 250, mode: 'exclusive'),
-        ],
-      );
-      final globalBytes = PosPrinterService.buildReceiptEscPos(
-        storeName: 'SelfX',
-        invoiceNumber: 'INV-2',
-        dateTimeLabel: '25 Dec',
-        cashierName: 'Riya',
-        lines: [line],
-        totals: globalTotals,
-        paymentSummary: 'CASH',
-      );
-      final globalText = ascii.decode(globalBytes, allowInvalid: true);
-      expect(globalText.contains('CGST (2.5%)'), isTrue);
-      expect(globalText.contains('SGST (2.5%)'), isTrue);
-      expect(globalText.contains('Rs.2.50'), isTrue);
+    test('completeSale, compilePrintJobs & ackPrintJob use unified client_print_mode without legacy skip flag', () async {
+      final captured = <({String path, Map<String, dynamic> body})>[];
+      final sampleSlipB64 = base64Encode([
+        ...PosPrinterService.escInit,
+        ...ascii.encode('TAX INVOICE\n'),
+        ...PosPrinterService.feedAndCut,
+      ]);
 
-      // 3. Per-product 50/50 fallback
-      final fallbackBytes = PosPrinterService.buildReceiptEscPos(
-        storeName: 'SelfX',
-        invoiceNumber: 'INV-3',
-        dateTimeLabel: '25 Dec',
-        cashierName: 'Riya',
-        lines: [line],
-        totals: const CartTotals(
-          subtotalPaise: 10000,
-          manualDiscountPaise: 0,
-          couponDiscountPaise: 0,
-          loyaltyDiscountPaise: 0,
-          taxablePaise: 9524,
-          taxPaise: 476,
-          roundOffPaise: 0,
-          grandTotalPaise: 10000,
-        ),
-        paymentSummary: 'CASH',
+      final api = _mockApi((opts) {
+        final body = opts.data is Map
+            ? Map<String, dynamic>.from(opts.data as Map)
+            : <String, dynamic>{};
+        captured.add((path: opts.path, body: body));
+        if (opts.path.endsWith('/sales')) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'data': {
+                'id': 'sale-99',
+                'number': 'INV-99',
+                'print_jobs': [
+                  {
+                    'id': 'pj-1',
+                    'kind': 'receipt',
+                    'purpose': 'customer_receipt',
+                    'sequence': 1,
+                    'status': 'claimed',
+                    'cut': 'partial',
+                    'drawer': true,
+                    'command_plan': {
+                      'format': 'escpos',
+                      'data': sampleSlipB64,
+                    },
+                  },
+                ],
+              },
+            }),
+            201,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        }
+        if (opts.path.endsWith('/print-jobs')) {
+          return ResponseBody.fromString(
+            jsonEncode({
+              'data': {
+                'jobs': [
+                  {
+                    'id': 'pj-2',
+                    'kind': 'receipt',
+                    'purpose': 'reprint',
+                    'sequence': 1,
+                    'cut': 'partial',
+                    'drawer': false,
+                    'command_plan': {
+                      'format': 'escpos',
+                      'data': sampleSlipB64,
+                    },
+                  },
+                ],
+              },
+            }),
+            201,
+            headers: {
+              Headers.contentTypeHeader: ['application/json'],
+            },
+          );
+        }
+        return ResponseBody.fromString(
+          jsonEncode({'data': {'id': 'pj-1', 'status': 'printed'}}),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+      });
+
+      final saleRes = await api.completeSale(
+        'store-1',
+        {'client_uuid': 'uuid-99'},
+        clientPrintMode: 'direct_local',
+        agentId: 'pos-app-android',
+        paperWidthMm: 80,
       );
-      final fallbackText = ascii.decode(fallbackBytes, allowInvalid: true);
-      expect(fallbackText.contains('CGST + SGST'), isTrue);
+      final saleJobs = ServerPrintJob.listFromResponse(saleRes['print_jobs']);
+      expect(saleJobs.length, 1);
+      expect(saleJobs.single.id, 'pj-1');
+      expect(saleJobs.single.drawer, isTrue);
+      expect(captured[0].body['client_print_mode'], 'direct_local');
+      expect(captured[0].body['agent_id'], 'pos-app-android');
+      expect(captured[0].body['paper_width_mm'], 80);
+      expect(captured[0].body.containsKey('skip_cloud_customer_receipt'), isFalse);
+
+      final compiled = await api.compilePrintJobs(
+        storeId: 'store-1',
+        saleId: 'sale-99',
+        copyType: 'all',
+        purpose: 'reprint',
+        clientPrintMode: 'cloud_agent',
+        agentId: 'pos-app-android',
+        paperWidthMm: 58,
+      );
+      expect(compiled.length, 1);
+      expect(compiled.single.id, 'pj-2');
+      expect(captured[1].body['client_print_mode'], 'cloud_agent');
+      expect(captured[1].body['paper_width_mm'], 58);
+
+      await api.ackPrintJob('pj-1', status: 'printed');
+      expect(captured[2].path, '/print-jobs/pj-1/ack');
+      expect(captured[2].body['status'], 'printed');
     });
   });
 

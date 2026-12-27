@@ -216,6 +216,34 @@ class _PrintReportModalState extends State<PrintReportModal> {
   String get _fromStr => DateFormat('yyyy-MM-dd').format(_fromDate);
   String get _toStr => DateFormat('yyyy-MM-dd').format(_toDate);
 
+  Future<String> _compileAndPrintReport(
+    _PosReportSpec spec,
+    String periodLabel,
+    Map<String, dynamic> data,
+  ) async {
+    final cfg = widget.printerConfig.copyWith(paperMm: _paperMm);
+    final jobs = await widget.api.compilePrintJobs(
+      storeId: widget.session.storeId,
+      kind: 'receipt',
+      purpose: 'report',
+      payload: {
+        'report_type': spec.id,
+        'title': spec.title,
+        'period_label': periodLabel,
+        'data': data,
+      },
+      clientPrintMode: cfg.clientPrintMode,
+      agentId: PosPrinterService.defaultAgentId,
+      paperWidthMm: _paperMm,
+    );
+    return PosPrinterService.executeServerPrintJobs(
+      config: cfg,
+      jobs: jobs,
+      api: widget.api,
+      storeId: widget.session.storeId,
+    );
+  }
+
   Future<void> _runReport(_PosReportSpec spec) async {
     setState(() {
       _printingId = spec.id;
@@ -232,29 +260,14 @@ class _PrintReportModalState extends State<PrintReportModal> {
       );
 
       final periodLabel = '$_fromStr 00:00 -> $_toStr 23:59';
-      final bytes = PosPrinterService.buildPosReportEscPos(
-        reportType: spec.id,
-        title: spec.title,
-        storeName: widget.session.storeName,
-        periodLabel: periodLabel,
-        data: data,
-        paperMm: _paperMm,
-      );
 
       if (_printMode == 'preview') {
         if (mounted) {
-          await _showThermalPreview(spec, periodLabel, data, bytes);
+          await _showThermalPreview(spec, periodLabel, data);
         }
       } else {
         try {
-          final msg = await PosPrinterService.printRawBytes(
-            config: widget.printerConfig.copyWith(paperMm: _paperMm),
-            escPosBytes: bytes,
-            api: widget.api,
-            storeId: widget.session.storeId,
-            copiesOverride: 1,
-            purpose: 'raw_escpos',
-          );
+          final msg = await _compileAndPrintReport(spec, periodLabel, data);
           if (mounted) {
             PosToast.success('${spec.title}: $msg');
           }
@@ -265,7 +278,6 @@ class _PrintReportModalState extends State<PrintReportModal> {
               spec,
               periodLabel,
               data,
-              bytes,
               fallbackNote: 'Direct print unavailable ($printErr) — showing live thermal slip preview.',
             );
           }
@@ -281,8 +293,7 @@ class _PrintReportModalState extends State<PrintReportModal> {
   Future<void> _showThermalPreview(
     _PosReportSpec spec,
     String periodLabel,
-    Map<String, dynamic> data,
-    List<int> escBytes, {
+    Map<String, dynamic> data, {
     String? fallbackNote,
   }) {
     final rows = _extractPreviewRows(spec.id, data);
@@ -389,13 +400,10 @@ class _PrintReportModalState extends State<PrintReportModal> {
             ElevatedButton.icon(
               onPressed: () async {
                 try {
-                  final msg = await PosPrinterService.printRawBytes(
-                    config: widget.printerConfig.copyWith(paperMm: _paperMm),
-                    escPosBytes: escBytes,
-                    api: widget.api,
-                    storeId: widget.session.storeId,
-                    copiesOverride: 1,
-                    purpose: 'raw_escpos',
+                  final msg = await _compileAndPrintReport(
+                    spec,
+                    periodLabel,
+                    data,
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
                   if (mounted) {

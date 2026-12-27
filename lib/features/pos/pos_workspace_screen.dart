@@ -381,8 +381,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
   }
 
   Future<void> _reprintLastReceipt() async {
-    final bytes = _controller.lastCompletedReceiptBytes;
-    if (bytes == null || bytes.isEmpty) {
+    if (!_controller.hasLastReceiptToReprint) {
       _toast('No completed receipt from this session to reprint yet.');
       return;
     }
@@ -391,16 +390,56 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       return;
     }
     try {
-      final msg = await PosPrinterService.printRawBytes(
-        config: widget.printerConfig,
-        escPosBytes: bytes,
-        api: _api,
-        storeId: _session.storeId,
-        kind: 'receipt',
-        localStore: _local,
-        purpose: 'reprint',
-      );
-      _toast('Reprinted last receipt ($msg)');
+      final lastSaleId = _controller.lastCompletedSaleId;
+      if (lastSaleId != null && lastSaleId.isNotEmpty && _isOnline) {
+        final jobs = await _api.compilePrintJobs(
+          storeId: _session.storeId,
+          saleId: lastSaleId,
+          copyType: 'all',
+          kind: 'receipt',
+          purpose: 'reprint',
+          clientPrintMode: widget.printerConfig.clientPrintMode,
+          agentId: PosPrinterService.defaultAgentId,
+          paperWidthMm: widget.printerConfig.paperMm,
+        );
+        final msg = await PosPrinterService.executeServerPrintJobs(
+          config: widget.printerConfig,
+          jobs: jobs,
+          api: _api,
+          storeId: _session.storeId,
+          localStore: _local,
+        );
+        _toast('Reprinted last receipt ($msg)');
+        return;
+      }
+
+      final cachedJobs = _controller.lastCompletedPrintJobs;
+      if (cachedJobs.isNotEmpty && !widget.printerConfig.isCloudAgentDriver) {
+        final msg = await PosPrinterService.executeServerPrintJobs(
+          config: widget.printerConfig,
+          jobs: cachedJobs,
+          storeId: _session.storeId,
+          localStore: _local,
+        );
+        _toast('Reprinted last receipt ($msg)');
+        return;
+      }
+
+      final bytes = _controller.lastCompletedReceiptBytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        final msg = await PosPrinterService.printRawBytes(
+          config: widget.printerConfig,
+          escPosBytes: bytes,
+          api: _api,
+          storeId: _session.storeId,
+          kind: 'receipt',
+          localStore: _local,
+          purpose: 'reprint',
+        );
+        _toast('Reprinted last receipt ($msg)');
+        return;
+      }
+      _toast('Reconnect to the server to reprint this receipt.', error: true);
     } on PrintQueuedOfflineException catch (qErr) {
       _toast(qErr.toString());
     } catch (e) {
@@ -822,14 +861,16 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     final qrCode = rawCode.trim();
     if (qrCode.isEmpty) return;
 
-    final localPrintHandled = widget.printerConfig.isLocalDirectDriver;
     try {
       final res = await _api.validateKioskQr(
         storeId: _session.storeId,
         qrCode: qrCode,
         reprint: reprint,
-        localPrintHandled: localPrintHandled,
+        localPrintHandled: false,
         collectPayment: collectPayment,
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
       );
       if (!mounted) return;
       _playEffect(PosSoundEffect.paymentSuccess);
@@ -840,6 +881,10 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       final receipt = res['receipt'] is Map
           ? Map<String, dynamic>.from(res['receipt'] as Map)
           : const <String, dynamic>{};
+      final orderId = (order['id'] ?? receipt['order_id'])?.toString().trim();
+      var serverJobs = ServerPrintJob.listFromResponse(
+        res['print_jobs'] ?? res['jobs'],
+      );
 
       final tokenRaw = (receipt['token_number'] ??
               order['token_number'] ??
@@ -858,16 +903,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
               .toString();
       final customerPhone =
           (receipt['customer_phone'] ?? order['customer_phone'])?.toString();
-      final paymentMethod =
-          (receipt['payment_method'] ?? order['payment_method'] ?? 'PREPAID')
-              .toString();
       final paymentBadge =
           (receipt['payment_status'] ?? 'PAID & VERIFIED').toString();
-      final cashierName =
-          (receipt['validated_by'] ?? _session.user.name).toString();
-      final dateLabel = (receipt['date'] ??
-              DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()))
-          .toString();
       final totalPaise =
           (receipt['total_paise'] as num? ?? order['total_paise'] as num? ?? 0)
               .round();
@@ -877,52 +914,41 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
           .toList();
       final printChecklist = receipt['print_serving_checklist'] != false;
       final autoPrint = receipt['auto_print'] != false;
-      final copies = (receipt['copies'] as num? ?? widget.printerConfig.copies)
-          .round()
-          .clamp(1, 3);
       final openDrawer = receipt['open_drawer'] == true;
-
-      List<int> buildHandoverBytes() =>
-          PosPrinterService.buildCounterHandoverReceiptEscPos(
-            storeName: (receipt['store_name'] ?? _store?.name ?? _session.storeName)
-                .toString(),
-            storeAddress: receipt['store_address']?.toString() ?? _store?.addressLine,
-            tokenNumber: tokenDisplay,
-            orderNumber: orderNumber,
-            qrCode: (receipt['qr_code'] ?? qrCode).toString(),
-            stampText: stampText,
-            paymentBadge: paymentBadge,
-            paymentMethod: paymentMethod,
-            customerName: customerName,
-            customerPhone: customerPhone,
-            lines: lines,
-            totalPaise: totalPaise,
-            cashierName: cashierName,
-            dateTimeLabel: dateLabel,
-            printServingChecklist: printChecklist,
-            isDuplicate: reprint,
-            paperMm: widget.printerConfig.paperMm,
-          );
 
       String? printStatus;
       bool printFailed = false;
       final canAutoScanPrint =
           widget.printerConfig.printingEnabled && widget.printerConfig.scanToPrint;
-      if (localPrintHandled && autoPrint && canAutoScanPrint) {
+      if (autoPrint && canAutoScanPrint) {
         try {
-          final bytes = buildHandoverBytes();
-          printStatus = await PosPrinterService.printRawBytes(
-            config: widget.printerConfig,
-            escPosBytes: bytes,
-            api: _api,
-            storeId: _session.storeId,
-            copiesOverride: copies,
-            kickDrawer: openDrawer,
-            purpose: reprint ? 'reprint' : 'store_copy',
-            kind: 'handover',
-            localStore: _local,
-            referenceId: orderNumber,
-          );
+          if (serverJobs.isEmpty &&
+              !widget.printerConfig.isCloudAgentDriver &&
+              orderId != null &&
+              orderId.isNotEmpty) {
+            serverJobs = await _api.compilePrintJobs(
+              storeId: _session.storeId,
+              orderId: orderId,
+              copyType: 'all',
+              kind: 'receipt',
+              purpose: reprint ? 'reprint' : 'store_copy',
+              clientPrintMode: widget.printerConfig.clientPrintMode,
+              agentId: PosPrinterService.defaultAgentId,
+              paperWidthMm: widget.printerConfig.paperMm,
+            );
+          }
+          if (serverJobs.isNotEmpty || widget.printerConfig.isCloudAgentDriver) {
+            printStatus = await PosPrinterService.executeServerPrintJobs(
+              config: widget.printerConfig,
+              jobs: serverJobs,
+              api: _api,
+              storeId: _session.storeId,
+              localStore: _local,
+              kickDrawerOverride: openDrawer,
+            );
+          } else {
+            printStatus = 'No print slips returned by server.';
+          }
         } on PrintQueuedOfflineException catch (qErr) {
           printFailed = true;
           printStatus = qErr.toString();
@@ -932,8 +958,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
         }
       } else if (!widget.printerConfig.printingEnabled) {
         printStatus = 'Printing disabled on this register (enable in Printer Setup).';
-      } else if (!localPrintHandled && autoPrint) {
-        printStatus = 'Handover slip dispatched via store print queue.';
+      } else if (widget.printerConfig.isCloudAgentDriver && autoPrint) {
+        printStatus = 'Handover slip dispatched via Store Print Agent.';
       }
 
       if (!mounted) return;
@@ -1074,16 +1100,42 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
             children: [
               OutlinedButton.icon(
                 onPressed: () async {
+                  if (!widget.printerConfig.printingEnabled) {
+                    _toast(
+                      'Printing is disabled on this device. Enable it in Printer Setup.',
+                      error: true,
+                    );
+                    return;
+                  }
                   try {
-                    final msg = await PosPrinterService.printRawBytes(
+                    List<ServerPrintJob> reprintJobs = const [];
+                    if (orderId != null && orderId.isNotEmpty) {
+                      reprintJobs = await _api.compilePrintJobs(
+                        storeId: _session.storeId,
+                        orderId: orderId,
+                        copyType: 'all',
+                        kind: 'receipt',
+                        purpose: 'reprint',
+                        clientPrintMode: widget.printerConfig.clientPrintMode,
+                        agentId: PosPrinterService.defaultAgentId,
+                        paperWidthMm: widget.printerConfig.paperMm,
+                      );
+                    }
+                    if (reprintJobs.isEmpty &&
+                        !widget.printerConfig.isCloudAgentDriver &&
+                        serverJobs.isNotEmpty) {
+                      reprintJobs = serverJobs;
+                    }
+                    final msg = await PosPrinterService.executeServerPrintJobs(
                       config: widget.printerConfig,
-                      escPosBytes: buildHandoverBytes(),
+                      jobs: reprintJobs,
                       api: _api,
                       storeId: _session.storeId,
-                      copiesOverride: 1,
-                      purpose: 'reprint',
+                      localStore: _local,
                     );
                     _toast(msg);
+                  } on PrintQueuedOfflineException catch (qErr) {
+                    _toast(qErr.toString());
                   } catch (e) {
                     _toast('Print failed: $e', error: true);
                   }
@@ -1341,8 +1393,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
 
     String invoiceNum = provisional;
     String? saleId;
-    String? tokenNumber;
     var queuedOffline = false;
+    List<ServerPrintJob> serverPrintJobs = const [];
 
     Future<void> saveOfflineFallback() async {
       queuedOffline = true;
@@ -1363,7 +1415,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
         res = await _api.completeSale(
           _session.storeId,
           payload,
-          skipCloudCustomerReceipt: widget.printerConfig.isLocalDirectDriver,
+          clientPrintMode: widget.printerConfig.clientPrintMode,
+          agentId: PosPrinterService.defaultAgentId,
+          paperWidthMm: widget.printerConfig.paperMm,
           idempotencyKey: clientUuid,
         );
       } on PosApiException catch (pinErr) {
@@ -1380,7 +1434,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
           res = await _api.completeSale(
             _session.storeId,
             payload,
-            skipCloudCustomerReceipt: widget.printerConfig.isLocalDirectDriver,
+            clientPrintMode: widget.printerConfig.clientPrintMode,
+            agentId: PosPrinterService.defaultAgentId,
+            paperWidthMm: widget.printerConfig.paperMm,
             cashierPin: pin,
             idempotencyKey: clientUuid,
           );
@@ -1390,11 +1446,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       }
       invoiceNum = (res['number'] ?? res['invoice_number'] ?? provisional).toString();
       saleId = res['id']?.toString();
-      final rawTok = (res['token_number'] ?? res['token_display'])?.toString().trim();
-      if (rawTok != null && rawTok.isNotEmpty) {
-        final stripped = rawTok.replaceFirst(RegExp(r'^0+'), '');
-        tokenNumber = stripped.isEmpty ? rawTok : stripped;
-      }
+      serverPrintJobs = ServerPrintJob.listFromResponse(
+        res['print_jobs'] ?? res['jobs'],
+      );
       _playEffect(PosSoundEffect.paymentSuccess);
       _toast('Sale $invoiceNum completed (${PosFormat.inr(totalsSnap.grandTotalPaise)})!');
     } on PosApiException catch (e) {
@@ -1428,63 +1482,106 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     );
     _controller.scheduleCfdResetAfterCompletion();
 
-    // Always generate & cache ESC/POS bytes so F9 (Reprint Last) works instantly
-    final mergedPrinterSettings = <String, dynamic>{
-      ...widget.printerConfig.receiptOverrides,
-      if (_store != null) ..._store!.printerSettings,
-    };
-    final receiptBytes = PosPrinterService.buildReceiptEscPos(
-      storeName: _store?.name ?? _session.storeName,
-      storeAddress: _store?.addressLine,
-      storePhone: _store?.phone,
-      gstin: _store?.gstin,
-      invoiceNumber: invoiceNum,
-      dateTimeLabel: DateFormat('dd MMM yy HH:mm').format(DateTime.now()),
-      cashierName: _session.user.name,
-      customerName: customerSnap?.name,
-      lines: linesSnap,
-      totals: totalsSnap,
-      paymentSummary: paySummary,
-      printerSettings: mergedPrinterSettings,
-      tokenNumber: tokenNumber,
-      printQueueToken: widget.printerConfig.printQueueToken,
-      paperMm: widget.printerConfig.paperMm,
-      kickDrawer: false,
-    );
-    _controller.setLastCompletedReceiptBytes(receiptBytes);
+    final shouldKickDrawer = paidCash && widget.printerConfig.openDrawerOnCash;
+    if (!queuedOffline) {
+      // Cache server saleId + print jobs so F9 (Reprint Last) replays server-compiled templates
+      _controller.setLastCompletedReceipt(
+        saleId: saleId,
+        printJobs: serverPrintJobs,
+      );
 
-    if (result.printReceipt && widget.printerConfig.printingEnabled) {
-      try {
-        final shouldKickDrawer = paidCash && widget.printerConfig.openDrawerOnCash;
-        final msg = await PosPrinterService.printRawBytes(
-          config: widget.printerConfig,
-          escPosBytes: receiptBytes,
-          api: _api,
-          storeId: _session.storeId,
-          saleId: saleId,
-          copiesOverride: widget.printerConfig.copies,
-          kickDrawer: shouldKickDrawer,
-          purpose: 'sale',
-          kind: 'receipt',
-          localStore: _local,
-          referenceId: saleId ?? invoiceNum,
-        );
-        _toast(msg);
-      } on PrintQueuedOfflineException catch (qErr) {
-        _toast(qErr.toString());
-      } catch (e) {
-        _toast('Sale saved, printer notice: $e', error: true);
+      if (result.printReceipt && widget.printerConfig.printingEnabled) {
+        try {
+          var jobsToPrint = serverPrintJobs;
+          if (jobsToPrint.isEmpty &&
+              !widget.printerConfig.isCloudAgentDriver &&
+              saleId != null &&
+              saleId.isNotEmpty) {
+            jobsToPrint = await _api.compilePrintJobs(
+              storeId: _session.storeId,
+              saleId: saleId,
+              copyType: 'all',
+              kind: 'receipt',
+              purpose: 'sale',
+              clientPrintMode: widget.printerConfig.clientPrintMode,
+              agentId: PosPrinterService.defaultAgentId,
+              paperWidthMm: widget.printerConfig.paperMm,
+            );
+            if (jobsToPrint.isNotEmpty) {
+              _controller.setLastCompletedReceipt(
+                saleId: saleId,
+                printJobs: jobsToPrint,
+              );
+            }
+          }
+          final msg = await PosPrinterService.executeServerPrintJobs(
+            config: widget.printerConfig,
+            jobs: jobsToPrint,
+            api: _api,
+            storeId: _session.storeId,
+            localStore: _local,
+            kickDrawerOverride: shouldKickDrawer,
+          );
+          _toast(msg);
+        } on PrintQueuedOfflineException catch (qErr) {
+          _toast(qErr.toString());
+        } catch (e) {
+          _toast('Sale saved, printer notice: $e', error: true);
+        }
+      } else if (shouldKickDrawer && widget.printerConfig.printingEnabled) {
+        try {
+          await PosPrinterService.kickCashDrawer(
+            config: widget.printerConfig,
+            api: _api,
+            storeId: _session.storeId,
+          );
+        } catch (_) {}
       }
-    } else if (paidCash &&
-        widget.printerConfig.openDrawerOnCash &&
-        widget.printerConfig.printingEnabled) {
-      try {
-        await PosPrinterService.kickCashDrawer(
-          config: widget.printerConfig,
-          api: _api,
-          storeId: _session.storeId,
-        );
-      } catch (_) {}
+    } else {
+      // True offline-queued sale (no internet): print clearly marked provisional slip only
+      final provisionalBytes = PosPrinterService.buildOfflineProvisionalSlipEscPos(
+        storeName: _store?.name ?? _session.storeName,
+        provisionalNumber: invoiceNum,
+        dateTimeLabel: DateFormat('dd MMM yy HH:mm').format(DateTime.now()),
+        cashierName: _session.user.name,
+        customerName: customerSnap?.name,
+        lines: linesSnap,
+        totals: totalsSnap,
+        paymentSummary: paySummary,
+        paperMm: widget.printerConfig.paperMm,
+        kickDrawer: false,
+      );
+      _controller.setLastCompletedReceipt(fallbackBytes: provisionalBytes);
+
+      if (result.printReceipt && widget.printerConfig.printingEnabled) {
+        try {
+          final msg = await PosPrinterService.printRawBytes(
+            config: widget.printerConfig,
+            escPosBytes: provisionalBytes,
+            api: _api,
+            storeId: _session.storeId,
+            copiesOverride: 1,
+            kickDrawer: shouldKickDrawer,
+            purpose: 'sale',
+            kind: 'receipt',
+            localStore: _local,
+            referenceId: invoiceNum,
+          );
+          _toast(msg);
+        } on PrintQueuedOfflineException catch (qErr) {
+          _toast(qErr.toString());
+        } catch (e) {
+          _toast('Sale saved offline, printer notice: $e', error: true);
+        }
+      } else if (shouldKickDrawer && widget.printerConfig.printingEnabled) {
+        try {
+          await PosPrinterService.kickCashDrawer(
+            config: widget.printerConfig,
+            api: _api,
+            storeId: _session.storeId,
+          );
+        } catch (_) {}
+      }
     }
 
     if (!queuedOffline) {

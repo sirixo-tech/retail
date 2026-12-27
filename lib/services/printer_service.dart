@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:uuid/uuid.dart';
@@ -42,13 +43,17 @@ class PrintQueueFlushResult {
   });
 }
 
-/// Production Direct-Only ESC/POS Thermal Printer & Cash Drawer Driver:
+/// Unified Server-Compiled ESC/POS Thermal Printer & Cash Drawer Driver:
 ///  1. Direct Native USB Thermal Printer (Windows Win32 `winspool.lib` + Android USB OTG + macOS/Linux CUPS)
 ///  2. Direct LAN / Wi-Fi Thermal Printer (`TCP 9100`)
 ///  3. Direct Native Bluetooth ESC/POS Printer (Android RFCOMM SPP + Windows BT SPP Virtual COM)
+///  4. Store Print Agent (`cloud_agent`) — server-queued jobs executed by the counter's paired Print Agent
 ///
-/// Failed physical prints automatically persist raw ESC/POS payloads to local
-/// SQLite `offline_print_queue` and auto-flush on hardware reconnect.
+/// Online sales, orders, reprints, reports, shifts, returns, voids, estimates,
+/// kiosk handovers, labels, and test prints ALWAYS execute server-compiled
+/// `ServerPrintJob` ESC/POS bytes from Laravel `ReceiptDispatch` via
+/// [executeServerPrintJobs] so templates, logos, GST, copies, and cut modes match
+/// Store Console `/printer-setup` 1:1.
 class PosPrinterService {
   static const List<int> escInit = [0x1B, 0x40];
   static const List<int> alignLeft = [0x1B, 0x61, 0x00];
@@ -62,8 +67,17 @@ class PosPrinterService {
   static const List<int> feedAndFullCut = [0x0A, 0x0A, 0x0A, 0x1D, 0x56, 0x00];
   static const List<int> cashDrawerKick = [0x1B, 0x70, 0x00, 0x19, 0xFA];
 
-  /// Supported direct physical thermal printer drivers.
-  static const List<String> directDrivers = ['usb', 'lan_tcp', 'bluetooth'];
+  /// Supported printer transport drivers (3 direct physical + Store Print Agent cloud queue).
+  static const List<String> directDrivers = [
+    'usb',
+    'lan_tcp',
+    'bluetooth',
+    'cloud_agent',
+  ];
+
+  /// Canonical `agent_id` sent on backend print compilation requests so `direct_local`
+  /// claims are distinguishable from paired desktop Print Agents.
+  static String get defaultAgentId => 'pos-app-$currentPlatformName';
 
   static const Uuid _uuid = Uuid();
   static PosLocalStore? _sharedLocalStore;
@@ -87,7 +101,10 @@ class PosPrinterService {
         .replaceAll('\u00A0', ' ');
     final buf = StringBuffer();
     for (final rune in replaced.runes) {
-      if (rune == 0x0A || rune == 0x0D || rune == 0x09 || (rune >= 0x20 && rune <= 0x7E)) {
+      if (rune == 0x0A ||
+          rune == 0x0D ||
+          rune == 0x09 ||
+          (rune >= 0x20 && rune <= 0x7E)) {
         buf.writeCharCode(rune);
       } else {
         buf.write('?');
@@ -98,6 +115,33 @@ class PosPrinterService {
 
   static List<int> _encodeEscPosLine(String s) =>
       ascii.encode('${sanitizeEscPosText(s)}\n');
+
+  /// Returns `true` when [bytes] contain a raster bitmap print command:
+  /// `GS v 0` (`0x1D 0x76 0x30`) or `ESC *` (`0x1B 0x2A`).
+  static bool containsRasterEscPos(List<int> bytes) {
+    for (var i = 0; i < bytes.length - 1; i++) {
+      final b = bytes[i];
+      if (b == 0x1D &&
+          i + 2 < bytes.length &&
+          bytes[i + 1] == 0x76 &&
+          bytes[i + 2] == 0x30) {
+        return true;
+      }
+      if (b == 0x1B && bytes[i + 1] == 0x2A) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _containsCashDrawerPulse(List<int> bytes) {
+    for (var i = 0; i < bytes.length - 1; i++) {
+      if (bytes[i] == 0x1B && bytes[i + 1] == 0x70) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// Adjusts trailing ESC/POS cutter command according to [cutMode] (`partial` | `full` | `none`).
   static List<int> applyCutMode(List<int> escPosBytes, String cutMode) {
@@ -133,13 +177,16 @@ class PosPrinterService {
     _sharedLocalStore = store;
   }
 
-  /// Resolves any saved [PosPrinterConfig.driver] to one of the 3 direct
-  /// physical transports (`usb`, `lan_tcp`, `bluetooth`). Legacy modes
+  /// Resolves any saved [PosPrinterConfig.driver] to one of the 4 supported
+  /// drivers (`usb`, `lan_tcp`, `bluetooth`, `cloud_agent`). Legacy modes
   /// (`print_agent`, `cloud_queue`, `browser_print`) map cleanly to the best
   /// configured physical transport without breaking older saved configs.
   static String resolveDirectDriver(PosPrinterConfig config) {
     final raw = config.driver.trim().toLowerCase();
-    if (raw == 'usb' || raw == 'lan_tcp' || raw == 'bluetooth') {
+    if (raw == 'usb' ||
+        raw == 'lan_tcp' ||
+        raw == 'bluetooth' ||
+        raw == 'cloud_agent') {
       return raw;
     }
     if (config.usbDeviceId.trim().isNotEmpty ||
@@ -167,8 +214,7 @@ class PosPrinterService {
     return 48;
   }
 
-  /// Word-boundary line wrapper for thermal receipts so long headers, addresses,
-  /// item names, and return-policy/footer strings never break mid-word.
+  /// Word-boundary line wrapper for thermal slips so long strings never break mid-word.
   static List<String> wrapText(String text, int maxCols) {
     final width = maxCols < 8 ? 8 : maxCols;
     final out = <String>[];
@@ -240,49 +286,6 @@ class PosPrinterService {
 
   static String _rs(int paise) => 'Rs.${(paise / 100.0).toStringAsFixed(2)}';
 
-  static bool _resolvePrintQueueToken(
-    bool? explicit,
-    Map<String, dynamic>? settings,
-  ) {
-    if (explicit != null) return explicit;
-    if (settings == null || settings.isEmpty) return true;
-    dynamic raw;
-    final channels = settings['channels'];
-    if (channels is Map) {
-      final pos = channels['pos'];
-      if (pos is Map && pos.containsKey('print_queue_token')) {
-        raw = pos['print_queue_token'];
-      }
-    }
-    raw ??= settings['print_queue_token'] ?? settings['printQueueToken'];
-    if (raw == null) return true;
-    if (raw is bool) return raw;
-    if (raw is num) return raw != 0;
-    final s = raw.toString().toLowerCase().trim();
-    if (s == 'false' || s == '0' || s == 'no') return false;
-    if (s == 'true' || s == '1' || s == 'yes') return true;
-    return true;
-  }
-
-  static String? _cleanToken(String? raw) {
-    final s = raw?.trim() ?? '';
-    if (s.isEmpty || s == '—' || s == '-' || s == '--') return null;
-    final stripped = s.replaceFirst(RegExp(r'^#'), '').trim();
-    if (stripped.isEmpty || stripped == '—' || stripped == '-') return null;
-    return stripped;
-  }
-
-  static String? _ps(
-    Map<String, dynamic>? settings,
-    String camelKey, [
-    String? snakeKey,
-  ]) {
-    if (settings == null || settings.isEmpty) return null;
-    final raw = settings[camelKey] ?? (snakeKey != null ? settings[snakeKey] : null);
-    final s = raw?.toString().trim() ?? '';
-    return s.isEmpty ? null : s;
-  }
-
   static bool _endsWithBytes(List<int> haystack, List<int> needle) {
     if (haystack.length < needle.length) return false;
     final start = haystack.length - needle.length;
@@ -340,698 +343,18 @@ class PosPrinterService {
     return (bytes: payload, hasDrawerKick: single.hasDrawerKick);
   }
 
-  /// Generates valid ESC/POS thermal receipt bytes for 56mm/58mm (32 cols),
-  /// 80mm (48 cols), or 112mm (64 cols), honoring optional `store.printer_settings`
-  /// header/footer overrides and `print_queue_token` / `token_number`.
-  static List<int> buildReceiptEscPos({
-    required String storeName,
-    String? storeAddress,
-    String? storePhone,
-    String? gstin,
-    required String invoiceNumber,
-    required String dateTimeLabel,
-    required String cashierName,
-    String? customerName,
-    required List<PosCartLine> lines,
-    required CartTotals totals,
-    required String paymentSummary,
-    Map<String, dynamic>? printerSettings,
-    String? tokenNumber,
-    bool? printQueueToken,
-    int paperMm = 80,
-    bool kickDrawer = false,
+  /// Generates GS1 restricted-circulation EAN-13 barcode string
+  /// (prefix 20 + 5-digit PLU + 5-digit grams + check digit).
+  static String buildWeightEan13({
+    required String plu,
+    required double weightKg,
+    String prefix = '20',
   }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    final effectiveName =
-        _ps(printerSettings, 'headerStoreName', 'header_store_name') ?? storeName;
-    final tagline = _ps(printerSettings, 'headerTagline', 'header_tagline');
-    final effectiveAddress =
-        _ps(printerSettings, 'headerAddress', 'header_address') ?? storeAddress;
-    final effectivePhone =
-        _ps(printerSettings, 'headerPhone', 'header_phone') ?? storePhone;
-    final effectiveGstin =
-        _ps(printerSettings, 'headerGstin', 'header_gstin') ?? gstin;
-    final fssai = _ps(printerSettings, 'headerFssai', 'header_fssai');
-    final drugLic = _ps(printerSettings, 'headerDrugLic', 'header_drug_lic');
-    final invoiceTitle =
-        _ps(printerSettings, 'invoiceTitle', 'invoice_title') ?? 'TAX INVOICE';
-    final returnPolicy =
-        _ps(printerSettings, 'returnPolicyText', 'return_policy_text');
-    final footerThankYou =
-        _ps(printerSettings, 'footerThankYou', 'footer_thank_you') ??
-            'Thank you for shopping with us!';
-    final shouldPrintToken = _resolvePrintQueueToken(printQueueToken, printerSettings);
-    final cleanToken = _cleanToken(tokenNumber);
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(effectiveName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    out.addAll(boldOff);
-    if (tagline != null) ww(tagline);
-    if (effectiveAddress != null && effectiveAddress.trim().isNotEmpty) {
-      ww(effectiveAddress.trim());
-    }
-    if (effectivePhone != null && effectivePhone.trim().isNotEmpty) {
-      ww('Ph: ${effectivePhone.trim()}');
-    }
-    if (effectiveGstin != null && effectiveGstin.trim().isNotEmpty) {
-      ww('GSTIN: ${effectiveGstin.trim()}');
-    }
-    if (fssai != null) ww('FSSAI: $fssai');
-    if (drugLic != null) ww('Drug Lic: $drugLic');
-    ww(invoiceTitle.toUpperCase());
-    if (shouldPrintToken && cleanToken != null) {
-      w(sep);
-      out.addAll(boldOn);
-      out.addAll(doubleSizeOn);
-      w('TOKEN #$cleanToken');
-      out.addAll(normalSize);
-      out.addAll(boldOff);
-    }
-    out.addAll(alignLeft);
-    w(sep);
-    w(_pair('Bill: $invoiceNumber', dateTimeLabel, cols));
-    ww('Cashier: $cashierName');
-    if (customerName != null && customerName.trim().isNotEmpty) {
-      ww('Customer: ${customerName.trim()}');
-    }
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('ITEM x QTY', 'AMOUNT', cols));
-    out.addAll(boldOff);
-    w(sep);
-
-    for (final line in lines) {
-      final qtyStr = PosFormat.qty(line.qty);
-      ww(line.item.name);
-      w(_pair('  $qtyStr x ${_rs(line.unitPricePaise)}', _rs(line.lineTotalPaise), cols));
-    }
-
-    w(sep);
-    w(_pair('Subtotal', _rs(totals.subtotalPaise), cols));
-    if (totals.totalDiscountPaise > 0) {
-      w(_pair('Discount', '-${_rs(totals.totalDiscountPaise)}', cols));
-    }
-    if (totals.taxEnabled) {
-      final visibleBreakdown =
-          totals.taxBreakdown.where((l) => l.amountPaise > 0).toList();
-      if (visibleBreakdown.isNotEmpty) {
-        for (final line in visibleBreakdown) {
-          w(_pair(
-            '${line.name} (${line.formattedRatePercent}%)',
-            _rs(line.amountPaise),
-            cols,
-          ));
-        }
-      } else if (totals.taxPaise > 0) {
-        final halfTax = (totals.taxPaise / 200.0).toStringAsFixed(2);
-        w(_pair('CGST + SGST', 'Rs.$halfTax + Rs.$halfTax', cols));
-        if (totals.cessPaise > 0) {
-          w(_pair('GST Cess', _rs(totals.cessPaise), cols));
-        }
-      } else if (totals.cessPaise > 0) {
-        w(_pair('GST Cess', _rs(totals.cessPaise), cols));
-      }
-    }
-    if (totals.roundOffPaise != 0) {
-      w(_pair('Round Off', _rs(totals.roundOffPaise), cols));
-    }
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('NET PAYABLE', _rs(totals.grandTotalPaise), cols));
-    out.addAll(boldOff);
-    ww('Paid via: $paymentSummary');
-    w(sep);
-    out.addAll(alignCenter);
-    if (returnPolicy != null) ww(returnPolicy);
-    ww(footerThankYou);
-    ww('Powered by SelfX Retail');
-    out.addAll(feedAndCut);
-    if (kickDrawer) out.addAll(cashDrawerKick);
-    return out;
-  }
-
-  /// Stage 2 Kiosk Handover Receipt printed at POS counter after QR validation (`KSK-*`).
-  static List<int> buildCounterHandoverReceiptEscPos({
-    required String storeName,
-    String? storeAddress,
-    required String tokenNumber,
-    required String orderNumber,
-    String? qrCode,
-    required String stampText,
-    String paymentBadge = 'PAID & VERIFIED',
-    String paymentMethod = 'PREPAID',
-    String customerName = 'Kiosk Guest',
-    String? customerPhone,
-    required List<Map<String, dynamic>> lines,
-    required int totalPaise,
-    required String cashierName,
-    required String dateTimeLabel,
-    bool printServingChecklist = true,
-    bool isDuplicate = false,
-    int paperMm = 80,
-    bool kickDrawer = false,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final eq = '=' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(storeName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    out.addAll(boldOff);
-    if (storeAddress != null && storeAddress.trim().isNotEmpty) {
-      ww(storeAddress.trim());
-    }
-    w(eq);
-    out.addAll(boldOn);
-    if (isDuplicate) {
-      ww('*** DUPLICATE / REPRINT ***');
-    }
-    if (stampText.trim().isNotEmpty) {
-      ww(stampText.trim().toUpperCase());
-    }
-    out.addAll(doubleSizeOn);
-    w('TOKEN #$tokenNumber');
-    out.addAll(normalSize);
-    ww('*** ${paymentBadge.toUpperCase()} ***');
-    out.addAll(boldOff);
-    w(eq);
-
-    out.addAll(alignLeft);
-    w(_pair('ORDER #$orderNumber', paymentMethod.toUpperCase(), cols));
-    if (qrCode != null && qrCode.trim().isNotEmpty) {
-      ww('QR: ${qrCode.trim()}');
-    }
-    ww('Customer: $customerName');
-    if (customerPhone != null && customerPhone.trim().isNotEmpty) {
-      ww('Phone: ${customerPhone.trim()}');
-    }
-    w(_pair('Cashier: $cashierName', dateTimeLabel, cols));
-    w(sep);
-
-    if (printServingChecklist) {
-      out.addAll(boldOn);
-      w('SERVING CHECKLIST');
-      out.addAll(boldOff);
-      for (final raw in lines) {
-        final name = (raw['name'] ?? raw['description_snapshot'] ?? 'Item').toString();
-        final qtyNum = raw['qty'] is num
-            ? (raw['qty'] as num).toDouble()
-            : double.tryParse(raw['qty']?.toString() ?? '') ?? 1.0;
-        ww('[ ] ${PosFormat.qty(qtyNum)} x $name');
-      }
-    } else {
-      out.addAll(boldOn);
-      w(_pair('ITEM x QTY', 'AMOUNT', cols));
-      out.addAll(boldOff);
-      for (final raw in lines) {
-        final name = (raw['name'] ?? raw['description_snapshot'] ?? 'Item').toString();
-        final qtyNum = raw['qty'] is num
-            ? (raw['qty'] as num).toDouble()
-            : double.tryParse(raw['qty']?.toString() ?? '') ?? 1.0;
-        final totalVal = raw['total'] ?? raw['total_paise'] ?? raw['line_total_paise'];
-        final linePaise = totalVal is num
-            ? totalVal.round()
-            : int.tryParse(totalVal?.toString() ?? '') ?? 0;
-        w(_pair('${PosFormat.qty(qtyNum)}x $name', _rs(linePaise), cols));
-      }
-    }
-
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('TOTAL PAID', _rs(totalPaise), cols));
-    out.addAll(boldOff);
-    w(sep);
-    out.addAll(alignCenter);
-    ww('Counter Handover · SelfX POS');
-    out.addAll(feedAndCut);
-    if (kickDrawer) out.addAll(cashDrawerKick);
-    return out;
-  }
-
-  /// Customer Return / Refund Credit Note thermal slip.
-  static List<int> buildCreditNoteEscPos({
-    required String storeName,
-    String? storeAddress,
-    String? gstin,
-    required String creditNoteNumber,
-    required String originalBillNumber,
-    required String dateTimeLabel,
-    required String cashierName,
-    String? customerName,
-    required String reason,
-    required List<Map<String, dynamic>> returnedLines,
-    int taxReversalPaise = 0,
-    required int refundAmountPaise,
-    String refundMode = 'ORIGINAL MODE',
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final eq = '=' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(storeName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    out.addAll(boldOff);
-    if (storeAddress != null && storeAddress.trim().isNotEmpty) {
-      ww(storeAddress.trim());
-    }
-    if (gstin != null && gstin.trim().isNotEmpty) {
-      ww('GSTIN: ${gstin.trim()}');
-    }
-    w(eq);
-    out.addAll(boldOn);
-    ww('CREDIT NOTE / REFUND');
-    out.addAll(boldOff);
-    w(eq);
-
-    out.addAll(alignLeft);
-    w(_pair('Credit Note #', creditNoteNumber, cols));
-    w(_pair('Original Bill #', originalBillNumber, cols));
-    w(_pair('Date', dateTimeLabel, cols));
-    ww('Cashier: $cashierName');
-    if (customerName != null && customerName.trim().isNotEmpty) {
-      ww('Customer: ${customerName.trim()}');
-    }
-    if (reason.trim().isNotEmpty) {
-      ww('Reason: ${reason.trim()}');
-    }
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('RETURNED ITEMS', 'REFUND', cols));
-    out.addAll(boldOff);
-    w(sep);
-
-    for (final raw in returnedLines) {
-      final name = (raw['name'] ?? 'Item').toString();
-      final qtyNum = raw['qty'] is num
-          ? (raw['qty'] as num).toDouble()
-          : double.tryParse(raw['qty']?.toString() ?? '') ?? 1.0;
-      final amtVal = raw['refund_paise'] ?? raw['total_paise'] ?? raw['total'] ?? 0;
-      final amtPaise = amtVal is num ? amtVal.round() : int.tryParse('$amtVal') ?? 0;
-      ww(name);
-      w(_pair('  Qty: ${PosFormat.qty(qtyNum)}', _rs(amtPaise), cols));
-    }
-
-    w(sep);
-    if (taxReversalPaise > 0) {
-      final halfTax = (taxReversalPaise / 200.0).toStringAsFixed(2);
-      w(_pair('Tax Reversal (CGST+SGST)', '-Rs.$halfTax - Rs.$halfTax', cols));
-    }
-    out.addAll(boldOn);
-    w(_pair('REFUND AMOUNT', _rs(refundAmountPaise), cols));
-    out.addAll(boldOff);
-    w(_pair('Refund Mode', refundMode.toUpperCase(), cols));
-    w(sep);
-    out.addAll(alignCenter);
-    ww('Customer Refund Copy · SelfX Retail');
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Void Bill audit confirmation thermal slip.
-  static List<int> buildVoidSlipEscPos({
-    required String storeName,
-    required String billNumber,
-    required String reason,
-    required int amountReversedPaise,
-    required String cashierName,
-    required String dateTimeLabel,
-    String? customerName,
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final eq = '=' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(storeName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    w(eq);
-    ww('*** VOID RECEIPT ***');
-    out.addAll(boldOff);
-    w(eq);
-
-    out.addAll(alignLeft);
-    w(_pair('Bill #', billNumber, cols));
-    w(_pair('Date', dateTimeLabel, cols));
-    ww('Cashier: $cashierName');
-    if (customerName != null && customerName.trim().isNotEmpty) {
-      ww('Customer: ${customerName.trim()}');
-    }
-    ww('Reason: ${reason.trim().isEmpty ? 'Voided at POS counter' : reason.trim()}');
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('AMOUNT REVERSED', _rs(amountReversedPaise), cols));
-    out.addAll(boldOff);
-    w(sep);
-    out.addAll(alignCenter);
-    ww('Audit Copy · Stock Restored');
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Held Cart Estimate slip (explicitly marked NOT a Tax Invoice).
-  static List<int> buildEstimateSlipEscPos({
-    required String storeName,
-    required String cartReference,
-    required List<PosCartLine> lines,
-    required int estimatedTotalPaise,
-    String? customerName,
-    String? dateTimeLabel,
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final eq = '=' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(storeName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    w(eq);
-    ww('*** ESTIMATE / NOT A TAX INVOICE ***');
-    out.addAll(boldOff);
-    w(eq);
-
-    out.addAll(alignLeft);
-    ww('Cart Ref: $cartReference');
-    if (customerName != null && customerName.trim().isNotEmpty) {
-      ww('Customer: ${customerName.trim()}');
-    }
-    if (dateTimeLabel != null && dateTimeLabel.trim().isNotEmpty) {
-      ww('Date: ${dateTimeLabel.trim()}');
-    }
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('ITEM x QTY', 'ESTIMATE', cols));
-    out.addAll(boldOff);
-    w(sep);
-
-    for (final line in lines) {
-      ww(line.item.name);
-      w(
-        _pair(
-          '  ${PosFormat.qty(line.qty)} x ${_rs(line.unitPricePaise)}',
-          _rs(line.lineTotalPaise),
-          cols,
-        ),
-      );
-    }
-
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('ESTIMATED TOTAL', _rs(estimatedTotalPaise), cols));
-    out.addAll(boldOff);
-    w(sep);
-    out.addAll(alignCenter);
-    ww('Estimate Only · Valid for Billing');
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Generates thermal receipt bytes for an existing Counter Bill or Online Order.
-  static List<int> buildOrderReceiptEscPos({
-    required String storeName,
-    required PosUnifiedOrder order,
-    Map<String, dynamic>? printerSettings,
-    bool? printQueueToken,
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    final effectiveName =
-        _ps(printerSettings, 'headerStoreName', 'header_store_name') ?? storeName;
-    final tagline = _ps(printerSettings, 'headerTagline', 'header_tagline');
-    final headerAddr = _ps(printerSettings, 'headerAddress', 'header_address');
-    final headerPhone = _ps(printerSettings, 'headerPhone', 'header_phone');
-    final headerGstin = _ps(printerSettings, 'headerGstin', 'header_gstin');
-    final returnPolicy = _ps(printerSettings, 'returnPolicyText', 'return_policy_text');
-    final footerThankYou =
-        _ps(printerSettings, 'footerThankYou', 'footer_thank_you') ?? 'Thank you!';
-    final shouldPrintToken = _resolvePrintQueueToken(printQueueToken, printerSettings);
-    final cleanToken = _cleanToken(order.tokenDisplay);
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    ww(effectiveName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
-    out.addAll(boldOff);
-    if (tagline != null) ww(tagline);
-    if (headerAddr != null) ww(headerAddr);
-    if (headerPhone != null) ww('Ph: $headerPhone');
-    if (headerGstin != null) ww('GSTIN: $headerGstin');
-    if (shouldPrintToken && cleanToken != null) {
-      out.addAll(boldOn);
-      out.addAll(doubleSizeOn);
-      w('TOKEN #$cleanToken');
-      out.addAll(normalSize);
-      out.addAll(boldOff);
-    }
-    ww(order.isCounter ? 'COUNTER RECEIPT' : 'ONLINE ORDER INVOICE');
-    out.addAll(alignLeft);
-    w(sep);
-    w(_pair('Order: ${order.number}', order.status.toUpperCase(), cols));
-    ww('Customer: ${order.customerName}');
-    if (order.customerPhone != null && order.customerPhone!.isNotEmpty) {
-      ww('Phone: ${order.customerPhone}');
-    }
-    if (order.fullAddress.isNotEmpty) ww('Addr: ${order.fullAddress}');
-    w(sep);
-    for (final l in order.lines) {
-      w(_pair('${PosFormat.qty(l.qty)}x ${l.name}', _rs(l.totalPaise), cols));
-    }
-    w(sep);
-    if (order.discountPaise > 0) w(_pair('Discount', '-${_rs(order.discountPaise)}', cols));
-    if (order.deliveryFeePaise > 0) w(_pair('Delivery', _rs(order.deliveryFeePaise), cols));
-    out.addAll(boldOn);
-    w(_pair('TOTAL', _rs(order.totalPaise), cols));
-    out.addAll(boldOff);
-    w(_pair('Payment', '${order.paymentMethod.toUpperCase()} (${order.paymentStatus.toUpperCase()})', cols));
-    if (order.duePaise > 0) w(_pair('AMOUNT DUE', _rs(order.duePaise), cols));
-    w(sep);
-    out.addAll(alignCenter);
-    if (returnPolicy != null) ww(returnPolicy);
-    ww(footerThankYou);
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Generates a compact Counter / Warehouse Packing Slip.
-  static List<int> buildPackingSlipEscPos({
-    required String storeName,
-    required PosUnifiedOrder order,
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '=' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s, [int? maxW]) {
-      for (final line in wrapText(s, maxW ?? cols)) {
-        w(line);
-      }
-    }
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    w('TOKEN #${order.tokenDisplay}');
-    out.addAll(normalSize);
-    ww('PACKING / PICK SLIP');
-    out.addAll(boldOff);
-    ww('$storeName · ${order.number}');
-    out.addAll(alignLeft);
-    w(sep);
-    ww('Channel: ${order.isCounter ? 'COUNTER' : 'ONLINE (${order.fulfillment.toUpperCase()})'}');
-    ww('Customer: ${order.customerName}');
-    w(sep);
-    out.addAll(boldOn);
-    for (final l in order.lines) {
-      ww('[ ] ${PosFormat.qty(l.qty)} x ${l.name}');
-    }
-    out.addAll(boldOff);
-    w(sep);
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Generates ESC/POS thermal bytes for any of the 8 retail POS reports.
-  static List<int> buildPosReportEscPos({
-    required String reportType,
-    required String title,
-    required String storeName,
-    required String periodLabel,
-    required Map<String, dynamic> data,
-    int paperMm = 80,
-  }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s) {
-      for (final line in wrapText(s, cols)) {
-        w(line);
-      }
-    }
-    int i(dynamic v) => v is num ? v.round() : int.tryParse(v?.toString() ?? '') ?? 0;
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    ww(storeName.toUpperCase());
-    ww(title.toUpperCase());
-    out.addAll(boldOff);
-    ww(periodLabel);
-    out.addAll(alignLeft);
-    w(sep);
-
-    if (reportType == 'sales-summary') {
-      w(_pair('Bills', '${i(data['bills_count'])}', cols));
-      w(_pair('Items Sold', '${data['items_sold_qty'] ?? 0}', cols));
-      w(_pair('Avg Ticket', _rs(i(data['avg_ticket_paise'])), cols));
-      w(_pair('Subtotal', _rs(i(data['subtotal_paise'])), cols));
-      w(_pair('Discounts', '-${_rs(i(data['discount_paise']))}', cols));
-      w(_pair('Tax (GST)', _rs(i(data['tax_paise'])), cols));
-      w(_pair('Returns', '-${_rs(i(data['returns_paise']))}', cols));
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('NET SALES', _rs(i(data['net_sales_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'terminal-consolidated') {
-      for (final m in (data['methods'] as List? ?? const [])) {
-        final row = Map<String, dynamic>.from(m as Map);
-        w(_pair('${row['method']} (${row['count']})', _rs(i(row['amount_paise'])), cols));
-      }
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('GRAND TOTAL', _rs(i(data['grand_total_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'item-wise') {
-      for (final it in (data['items'] as List? ?? const [])) {
-        final row = Map<String, dynamic>.from(it as Map);
-        w(_pair('${row['name']} x${row['qty']}', _rs(i(row['total_paise'])), cols));
-      }
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('TOTAL', _rs(i(data['total_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'category-wise') {
-      for (final c in (data['categories'] as List? ?? const [])) {
-        final row = Map<String, dynamic>.from(c as Map);
-        w(_pair('${row['category']} (${row['qty']})', _rs(i(row['total_paise'])), cols));
-      }
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('TOTAL', _rs(i(data['total_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'sales-channel') {
-      for (final c in (data['channels'] as List? ?? const [])) {
-        final row = Map<String, dynamic>.from(c as Map);
-        w(_pair('${row['channel']} (${row['orders']})', _rs(i(row['total_paise'])), cols));
-      }
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('TOTAL', _rs(i(data['grand_total_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'tax-summary') {
-      for (final s in (data['slabs'] as List? ?? const [])) {
-        final row = Map<String, dynamic>.from(s as Map);
-        w(_pair('GST ${row['rate_percent']}% ${row['hsn'] ?? ''}', _rs(i(row['total_tax_paise'])), cols));
-      }
-      w(sep);
-      out.addAll(boldOn);
-      w(_pair('TOTAL TAX', _rs(i(data['total_tax_paise'])), cols));
-      out.addAll(boldOff);
-    } else if (reportType == 'shift-report') {
-      final s = data['shift'] is Map ? Map<String, dynamic>.from(data['shift'] as Map) : null;
-      if (s == null) {
-        ww('No shift recorded for this period.');
-      } else {
-        w(_pair('Report Kind', '${data['report_kind'] ?? 'X'}-REPORT', cols));
-        w(_pair('Status', '${s['status'] ?? ''}', cols));
-        w(_pair('Opening Cash', _rs(i(s['opening_cash_paise'])), cols));
-        w(_pair('Bills', '${s['bills_count'] ?? 0}', cols));
-        w(_pair('Total Sales', _rs(i(s['total_sales_paise'])), cols));
-        for (final p in (s['payments'] as List? ?? const [])) {
-          final pm = Map<String, dynamic>.from(p as Map);
-          w(_pair('  ${pm['method']}', _rs(i(pm['amount_paise'])), cols));
-        }
-      }
-    } else {
-      w(_pair('Voided Bills (${i(data['voids_count'])})', _rs(i(data['voids_total_paise'])), cols));
-      w(_pair('Returns (${i(data['returns_count'])})', _rs(i(data['returns_total_paise'])), cols));
-    }
-
-    w(sep);
-    out.addAll(alignCenter);
-    ww('Printed via SelfX POS');
-    out.addAll(feedAndCut);
-    return out;
-  }
-
-  /// Generates GS1 restricted-circulation EAN-13 barcode (prefix 20 + 5-digit PLU + 5-digit grams + check digit).
-  static String buildWeightEan13({required String plu, required double weightKg, String prefix = '20'}) {
     final p2 = prefix.replaceAll(RegExp(r'\D'), '').padRight(2, '0').substring(0, 2);
     final plu5 = plu.replaceAll(RegExp(r'\D'), '').padLeft(5, '0');
     final pluTrim = plu5.length > 5 ? plu5.substring(plu5.length - 5) : plu5;
-    final grams = (weightKg * 1000).round().clamp(1, 99999).toString().padLeft(5, '0');
+    final grams =
+        (weightKg * 1000).round().clamp(1, 99999).toString().padLeft(5, '0');
     final body12 = '$p2$pluTrim$grams';
     var sum = 0;
     for (var idx = 0; idx < 12; idx++) {
@@ -1042,19 +365,27 @@ class PosPrinterService {
     return '$body12$check';
   }
 
-  /// Generates a Thermal Weighing Label with native ESC/POS EAN-13 barcode command.
-  static List<int> buildWeightLabelEscPos({
+  /// Minimal OFFLINE-ONLY provisional slip builder used STRICTLY when a POS sale
+  /// is saved to the local SQLite outbox with zero internet connectivity.
+  ///
+  /// Online sales, orders, reprints, reports, shifts, returns, voids, estimates,
+  /// kiosk handovers, labels, and test prints MUST ALWAYS use server-compiled
+  /// `ServerPrintJob` payloads via [executeServerPrintJobs].
+  static List<int> buildOfflineProvisionalSlipEscPos({
     required String storeName,
-    required String itemName,
-    required String plu,
-    required double weightKg,
-    required int ratePerKgPaise,
-    required int totalPaise,
-    int paperMm = 58,
+    required String provisionalNumber,
+    required String dateTimeLabel,
+    required String cashierName,
+    String? customerName,
+    required List<PosCartLine> lines,
+    required CartTotals totals,
+    required String paymentSummary,
+    int paperMm = 80,
+    bool kickDrawer = false,
   }) {
     final cols = columnsForPaperMm(paperMm);
     final sep = '-' * cols;
-    final ean13 = buildWeightEan13(plu: plu, weightKg: weightKg);
+    final eq = '=' * cols;
     final out = <int>[...escInit];
     void w(String s) => out.addAll(_encodeEscPosLine(s));
     void ww(String s, [int? maxW]) {
@@ -1066,122 +397,206 @@ class PosPrinterService {
     out.addAll(alignCenter);
     out.addAll(boldOn);
     ww(storeName.toUpperCase());
-    out.addAll(doubleSizeOn);
-    ww(itemName.toUpperCase(), cols ~/ 2);
-    out.addAll(normalSize);
+    w(eq);
+    ww('*** OFFLINE PROVISIONAL SLIP ***');
     out.addAll(boldOff);
+    ww('Official invoice syncs when online');
+    w(eq);
+
     out.addAll(alignLeft);
+    w(_pair('Ref: $provisionalNumber', dateTimeLabel, cols));
+    ww('Cashier: $cashierName');
+    if (customerName != null && customerName.trim().isNotEmpty) {
+      ww('Customer: ${customerName.trim()}');
+    }
     w(sep);
-    w(_pair('PLU: $plu', 'WT: ${weightKg.toStringAsFixed(3)} kg', cols));
-    w(_pair('RATE/KG: ${_rs(ratePerKgPaise)}', 'PRICE: ${_rs(totalPaise)}', cols));
+    for (final line in lines) {
+      final qtyStr = PosFormat.qty(line.qty);
+      ww(line.item.name);
+      w(_pair('  $qtyStr x ${_rs(line.unitPricePaise)}', _rs(line.lineTotalPaise), cols));
+    }
+    w(sep);
+    if (totals.totalDiscountPaise > 0) {
+      w(_pair('Discount', '-${_rs(totals.totalDiscountPaise)}', cols));
+    }
+    out.addAll(boldOn);
+    w(_pair('TOTAL', _rs(totals.grandTotalPaise), cols));
+    out.addAll(boldOff);
+    ww('Paid via: $paymentSummary');
     w(sep);
     out.addAll(alignCenter);
-    out.addAll([0x1D, 0x68, 0x40, 0x1D, 0x77, 0x02, 0x1D, 0x48, 0x02, 0x1D, 0x6B, 0x43, 13]);
-    out.addAll(utf8.encode(ean13));
-    out.addAll(utf8.encode('\n'));
-    ww('Scan at POS counter');
+    ww('PROVISIONAL - NOT A TAX INVOICE');
     out.addAll(feedAndCut);
+    if (kickDrawer) out.addAll(cashDrawerKick);
     return out;
   }
 
-  /// Generates thermal X/Z Shift Summary report.
-  static List<int> buildShiftSummaryEscPos({
-    required String storeName,
-    required PosShift shift,
-    int paperMm = 80,
-    bool isClosed = false,
-    int? actualCashPaise,
-    int? differencePaise,
+  static List<int> _prepareServerJobBytes(
+    ServerPrintJob job, {
+    required bool isLast,
+    required bool anyJobHasDrawer,
+    required bool kickDrawerOverride,
+    required bool drawerAlreadyKicked,
   }) {
-    final cols = columnsForPaperMm(paperMm);
-    final sep = '-' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s) {
-      for (final line in wrapText(s, cols)) {
-        w(line);
-      }
+    final raw = job.escPosBytes;
+    if (raw == null || raw.isEmpty) return const [];
+    final payload = List<int>.from(raw);
+    final wantsDrawer =
+        job.drawer || (kickDrawerOverride && !anyJobHasDrawer && isLast);
+    if (wantsDrawer &&
+        !drawerAlreadyKicked &&
+        !_containsCashDrawerPulse(payload)) {
+      payload.addAll(cashDrawerKick);
     }
-    final closed = isClosed || shift.status.toLowerCase() == 'closed';
-
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    ww(storeName.toUpperCase());
-    ww(closed ? 'Z-REPORT (SHIFT CLOSED)' : 'X-REPORT (SHIFT ${shift.status.toUpperCase()})');
-    out.addAll(boldOff);
-    ww('Opened by: ${shift.openedByName}');
-    out.addAll(alignLeft);
-    w(sep);
-    out.addAll(boldOn);
-    w(_pair('SALES THIS SHIFT', _rs(shift.totalSalesPaise), cols));
-    out.addAll(boldOff);
-    w(_pair('Paid orders', '${shift.salesCount}', cols));
-    w(_pair('Unpaid orders (${shift.unpaidOrdersCount})', _rs(shift.unpaidOrdersPaise), cols));
-    w(sep);
-    w('BY PAYMENT METHOD');
-    for (final m in shift.byPaymentMethod) {
-      w(_pair('  ${m.method} (${m.count})', _rs(m.totalPaise), cols));
-    }
-    w(sep);
-    w('BREAKDOWN');
-    w(_pair('  Discount', _rs(shift.discountPaise), cols));
-    w(_pair('  Tax', _rs(shift.taxPaise), cols));
-    w(_pair('  Refunds (${shift.refundsCount})', _rs(shift.refundsPaise), cols));
-    w(sep);
-    w('CASH DRAWER');
-    w(_pair('  Opening balance', _rs(shift.openingCashPaise), cols));
-    w(_pair('  + Cash sales', _rs(shift.cashSalesPaise), cols));
-    w(_pair('  + Paid in', _rs(shift.cashInPaise), cols));
-    w(_pair('  - Paid out', _rs(shift.cashOutPaise), cols));
-    out.addAll(boldOn);
-    w(_pair('EXPECTED IN DRAWER', _rs(shift.expectedCashPaise), cols));
-    if (actualCashPaise != null) {
-      w(_pair('ACTUAL COUNTED', _rs(actualCashPaise), cols));
-    }
-    if (differencePaise != null) {
-      w(_pair('VARIANCE', _rs(differencePaise), cols));
-    }
-    out.addAll(boldOff);
-    w(sep);
-    out.addAll(feedAndCut);
-    return out;
+    return payload;
   }
 
-  /// Generates a clean ESC/POS hardware test ticket.
-  static List<int> buildTestPrintEscPos({
-    required String storeName,
+  /// Executes server-compiled [ServerPrintJob] payloads returned by Laravel
+  /// `ReceiptDispatch`:
+  ///  - When [resolveDirectDriver] is `'cloud_agent'`, jobs are already queued
+  ///    on the backend for the store's paired Print Agent and returns immediately.
+  ///  - When direct local (`'usb'`, `'lan_tcp'`, `'bluetooth'`), sorts [jobs] by
+  ///    `sequence` ascending, decodes each job's `escPosBytes`, appends
+  ///    [cashDrawerKick] only if `job.drawer || kickDrawerOverride` and not
+  ///    already present, dispatches sequentially, pauses 250ms after any
+  ///    raster-bearing job (`containsRasterEscPos`), fires non-blocking
+  ///    `POST /print-jobs/{id}/ack`, and persists to SQLite `offline_print_queue`
+  ///    on physical transport failure.
+  static Future<String> executeServerPrintJobs({
     required PosPrinterConfig config,
-  }) {
-    final cols = columnsForPaperMm(config.paperMm);
-    final sep = '-' * cols;
-    final out = <int>[...escInit];
-    void w(String s) => out.addAll(_encodeEscPosLine(s));
-    void ww(String s) {
-      for (final line in wrapText(s, cols)) {
-        w(line);
+    required List<ServerPrintJob> jobs,
+    PosApiClient? api,
+    String storeId = '',
+    PosLocalStore? localStore,
+    bool kickDrawerOverride = false,
+    bool enqueueOnFailure = true,
+    Duration rasterSettleDelay = const Duration(milliseconds: 250),
+    Future<void> Function(String driver, PosPrinterConfig config, List<int> bytes)?
+        transportOverride,
+    Future<void> Function(Duration delay)? delayOverride,
+  }) async {
+    final driver = resolveDirectDriver(config);
+    if (driver == 'cloud_agent') {
+      if (jobs.isEmpty) {
+        return 'Queued on Store Print Agent';
+      }
+      return 'Sent ${jobs.length} slip(s) to Store Print Agent';
+    }
+
+    final sorted = List<ServerPrintJob>.from(jobs)
+      ..sort((a, b) => a.sequence.compareTo(b.sequence));
+    final printable = sorted.where((j) => j.hasCommandData).toList();
+    if (printable.isEmpty) {
+      return 'No print slips returned by server.';
+    }
+
+    final scopedStoreId = storeId.trim();
+    final anyJobHasDrawer = printable.any((j) => j.drawer);
+    var drawerKicked = false;
+    var printedCount = 0;
+    String lastMessage = 'Printed via ${driver.toUpperCase()}';
+
+    for (var i = 0; i < printable.length; i++) {
+      final job = printable[i];
+      final payload = _prepareServerJobBytes(
+        job,
+        isLast: i == printable.length - 1,
+        anyJobHasDrawer: anyJobHasDrawer,
+        kickDrawerOverride: kickDrawerOverride,
+        drawerAlreadyKicked: drawerKicked,
+      );
+      if (payload.isEmpty) continue;
+      if (_containsCashDrawerPulse(payload)) {
+        drawerKicked = true;
+      }
+
+      try {
+        lastMessage = await _dispatchDirectBytes(
+          driver: driver,
+          config: config,
+          payload: payload,
+          transportOverride: transportOverride,
+        );
+        printedCount++;
+
+        if (containsRasterEscPos(payload)) {
+          if (delayOverride != null) {
+            await delayOverride(rasterSettleDelay);
+          } else if (transportOverride == null) {
+            await Future<void>.delayed(rasterSettleDelay);
+          }
+        }
+
+        if (api != null && job.id.isNotEmpty) {
+          unawaited(
+            api.ackPrintJob(job.id, status: 'printed').catchError((_) {}),
+          );
+        }
+      } catch (err) {
+        final store = localStore ?? _sharedLocalStore;
+        if (enqueueOnFailure && store != null) {
+          String firstQueuedId = '';
+          var queuedDrawer = drawerKicked;
+          for (var rem = i; rem < printable.length; rem++) {
+            final remJob = printable[rem];
+            final remPayload = rem == i
+                ? payload
+                : _prepareServerJobBytes(
+                    remJob,
+                    isLast: rem == printable.length - 1,
+                    anyJobHasDrawer: anyJobHasDrawer,
+                    kickDrawerOverride: kickDrawerOverride,
+                    drawerAlreadyKicked: queuedDrawer,
+                  );
+            if (remPayload.isEmpty) continue;
+            if (_containsCashDrawerPulse(remPayload)) {
+              queuedDrawer = true;
+            }
+            final qId = _uuid.v4();
+            if (firstQueuedId.isEmpty) firstQueuedId = qId;
+            await store.enqueuePrintJob(
+              OfflinePrintJob(
+                id: qId,
+                storeId: scopedStoreId,
+                jobType: remJob.kind.isNotEmpty ? remJob.kind : 'receipt',
+                referenceId: remJob.id.isNotEmpty ? remJob.id : remJob.purpose,
+                payloadBase64: base64Encode(remPayload),
+                createdAt: DateTime.now().millisecondsSinceEpoch + rem,
+                attempts: 1,
+                lastError: err.toString(),
+              ),
+            );
+          }
+          final pendingCount = await store.pendingPrintJobCount(
+            storeId: scopedStoreId.isNotEmpty ? scopedStoreId : null,
+          );
+          PosHardwareTelemetry.instance.updatePendingPrintJobsCount(pendingCount);
+          throw PrintQueuedOfflineException(
+            jobId: firstQueuedId,
+            cause: err.toString(),
+            pendingCount: pendingCount,
+          );
+        }
+
+        if (api != null && job.id.isNotEmpty) {
+          unawaited(
+            api
+                .ackPrintJob(
+                  job.id,
+                  status: 'failed',
+                  failureReason: err.toString(),
+                )
+                .catchError((_) {}),
+          );
+        }
+        rethrow;
       }
     }
 
-    final activeDriver = resolveDirectDriver(config);
-    out.addAll(alignCenter);
-    out.addAll(boldOn);
-    out.addAll(doubleSizeOn);
-    w('SELFX POS');
-    out.addAll(normalSize);
-    ww('PRINTER HARDWARE TEST');
-    out.addAll(boldOff);
-    out.addAll(alignLeft);
-    w(sep);
-    w(_pair('Store', storeName, cols));
-    w(_pair('Driver', activeDriver.toUpperCase(), cols));
-    w(_pair('Target', config.transportLabel, cols));
-    w(_pair('Paper Width', '${config.paperMm}mm ($cols cols)', cols));
-    w(_pair('Platform', currentPlatformName.toUpperCase(), cols));
-    w(sep);
-    out.addAll(alignCenter);
-    ww('ESC/POS Thermal Link Verified OK');
-    out.addAll(feedAndCut);
-    return out;
+    if (printedCount > 1) {
+      return '$lastMessage ($printedCount slips)';
+    }
+    return lastMessage;
   }
 
   static Future<String> _dispatchDirectBytes({
@@ -1232,7 +647,8 @@ class PosPrinterService {
     return 'Printed via LAN ${config.host.trim()}:${config.port}';
   }
 
-  /// Prints raw ESC/POS bytes directly over USB, LAN TCP 9100, or Bluetooth SPP.
+  /// Prints raw ESC/POS bytes directly over USB, LAN TCP 9100, Bluetooth SPP,
+  /// or queues them to Store Print Agent when `driver == 'cloud_agent'`.
   ///
   /// When direct physical printing fails and [enqueueOnFailure] is true
   /// (default `true` for receipts/slips/reports, `false` for `kind == 'test'`),
@@ -1271,6 +687,25 @@ class PosPrinterService {
     final driver = resolveDirectDriver(config);
     final shouldQueue = enqueueOnFailure ?? (kind != 'test');
     final scopedStoreId = storeId.trim();
+
+    if (driver == 'cloud_agent' && transportOverride == null) {
+      if (api == null || scopedStoreId.isEmpty) {
+        throw Exception(
+          'Store Print Agent requires an active online store connection.',
+        );
+      }
+      await api.queueCloudPrintJob(
+        storeId: scopedStoreId,
+        saleId: saleId,
+        printerId: config.cloudPrinterId,
+        rawBase64: base64Encode(payload),
+        purpose: purpose ?? kind,
+        kind: kind,
+        cutMode: effectiveCutMode,
+        kickDrawer: prepared.hasDrawerKick,
+      );
+      return 'Sent to Store Print Agent';
+    }
 
     try {
       return await _dispatchDirectBytes(
@@ -1328,7 +763,8 @@ class PosPrinterService {
     }
 
     final scopedStore = storeId?.trim();
-    final filterStore = (scopedStore != null && scopedStore.isNotEmpty) ? scopedStore : null;
+    final filterStore =
+        (scopedStore != null && scopedStore.isNotEmpty) ? scopedStore : null;
 
     if (_isFlushingPrintQueue) {
       final remainingNow = await store.pendingPrintJobCount(storeId: filterStore);
@@ -1352,18 +788,32 @@ class PosPrinterService {
       }
 
       final driver = resolveDirectDriver(config);
+      if (driver == 'cloud_agent' && transportOverride == null) {
+        return PrintQueueFlushResult(
+          printedCount: 0,
+          failedCount: 0,
+          remainingCount: pending.length,
+          lastError:
+              'Switch to USB, LAN, or Bluetooth to flush locally queued offline receipts.',
+        );
+      }
+
       var printed = 0;
       var failed = 0;
       String? lastError;
 
       for (final job in pending) {
         try {
+          final bytes = job.payloadBytes;
           await _dispatchDirectBytes(
             driver: driver,
             config: config,
-            payload: job.payloadBytes,
+            payload: bytes,
             transportOverride: transportOverride,
           );
+          if (containsRasterEscPos(bytes) && transportOverride == null) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
           await store.markPrintJobDone(job.id);
           printed++;
         } catch (err) {
@@ -1429,13 +879,26 @@ class PosPrinterService {
     return buf.toString().trim();
   }
 
-  /// Kicks the RJ11 cash drawer directly over USB, LAN TCP 9100, or Bluetooth SPP.
+  /// Kicks the RJ11 cash drawer directly over USB, LAN TCP 9100, Bluetooth SPP,
+  /// or via Store Print Agent (`POST /stores/{store}/cash-drawer/kick`).
   static Future<String> kickCashDrawer({
     required PosPrinterConfig config,
     PosApiClient? api,
     String storeId = '',
   }) async {
     final driver = resolveDirectDriver(config);
+    if (driver == 'cloud_agent') {
+      if (api != null && storeId.trim().isNotEmpty) {
+        await api.kickCashDrawerCloud(
+          storeId: storeId.trim(),
+          printerId: config.cloudPrinterId,
+        );
+        return 'Cash drawer kick queued via Store Print Agent';
+      }
+      throw Exception(
+        'Store Print Agent cash drawer kick requires an online store connection.',
+      );
+    }
     if (driver == 'usb') {
       if (!supportsNativeUsb) {
         throw Exception('Direct USB cash drawer kick requires Android or Windows POS app.');
@@ -1495,22 +958,24 @@ class PosPrinterService {
     }
   }
 
-  /// Auto-prints Packing Slip + Online Order Invoice for a newly arrived online
-  /// order when `config.printingEnabled && config.autoPrintOnlineOrders` are ON.
+  /// Auto-prints server-compiled online order slips (`copy_type: 'all'`) via
+  /// `POST /api/v1/print-jobs` -> [executeServerPrintJobs] when
+  /// `config.printingEnabled && config.autoPrintOnlineOrders` are ON.
   ///
   /// Deduplicates globally per `(storeId, order.id)` across Store Display polling,
   /// POS Counter sync-pulse polling, and FCM push callbacks so an incoming order
-  /// is never double-printed. Swallows printer transport errors cleanly so
+  /// is never double-printed. Swallows transport/API errors cleanly so
   /// background order detection never throws uncaught exceptions.
   ///
-  /// Returns `true` if the order was printed (or queued for offline reprint),
-  /// `false` if skipped (toggle off, counter bill, already printed, or failed).
+  /// Returns `true` if the order was printed (or queued for offline/cloud reprint),
+  /// `false` if skipped (toggle off, counter bill, missing API, already printed, or failed).
   static Future<bool> autoPrintOnlineOrder({
     required PosPrinterConfig config,
     required String storeName,
     required PosUnifiedOrder order,
     PosApiClient? api,
     String storeId = '',
+    String? departmentId,
     Map<String, dynamic>? printerSettings,
     PosLocalStore? localStore,
     Future<void> Function(String driver, PosPrinterConfig config, List<int> bytes)?
@@ -1526,10 +991,11 @@ class PosPrinterService {
     final scopedStore = storeId.trim().isNotEmpty
         ? storeId.trim()
         : (order.storeId?.trim() ?? '');
-    final dedupKey = scopedStore.isNotEmpty
-        ? '$scopedStore:$cleanOrderId'
-        : cleanOrderId;
+    if (api == null || scopedStore.isEmpty) {
+      return false;
+    }
 
+    final dedupKey = '$scopedStore:$cleanOrderId';
     if (_autoPrintedOnlineOrderKeys.contains(dedupKey) ||
         _inFlightOnlineOrderKeys.contains(dedupKey)) {
       return false;
@@ -1537,34 +1003,20 @@ class PosPrinterService {
 
     _inFlightOnlineOrderKeys.add(dedupKey);
     try {
-      final mergedSettings = <String, dynamic>{
-        ...config.receiptOverrides,
-        ...?printerSettings,
-      };
-      final overrideCut =
-          (mergedSettings['cut_mode'] ?? '').toString().trim();
-      final effectiveCutMode =
-          overrideCut.isNotEmpty ? overrideCut : 'partial';
-
-      final slipBytes = applyCutMode(
-        buildPackingSlipEscPos(
-          storeName: storeName,
-          order: order,
-          paperMm: config.paperMm,
-        ),
-        effectiveCutMode,
+      final jobs = await api.compilePrintJobs(
+        storeId: scopedStore,
+        orderId: cleanOrderId,
+        copyType: 'all',
+        purpose: 'store_copy',
+        departmentId: departmentId,
+        clientPrintMode: config.clientPrintMode,
+        agentId: defaultAgentId,
+        paperWidthMm: config.paperMm,
       );
-      final invoiceBytes = applyCutMode(
-        buildOrderReceiptEscPos(
-          storeName: storeName,
-          order: order,
-          printerSettings: mergedSettings,
-          printQueueToken: config.printQueueToken,
-          paperMm: config.paperMm,
-        ),
-        effectiveCutMode,
-      );
-      final combinedBytes = <int>[...slipBytes, ...invoiceBytes];
+      if (jobs.isEmpty && !config.isCloudAgentDriver) {
+        _recordAutoPrintedOnlineOrderKey(dedupKey);
+        return false;
+      }
 
       final effectiveOverride =
           transportOverride ?? onlineOrderAutoPrintTransportOverride;
@@ -1572,18 +1024,12 @@ class PosPrinterService {
           config.isConfigured ||
           PosHardwareTelemetry.instance.usbPrinters.isNotEmpty;
 
-      await printRawBytes(
+      await executeServerPrintJobs(
         config: config,
-        escPosBytes: combinedBytes,
+        jobs: jobs,
         api: api,
         storeId: scopedStore,
-        saleId: order.saleId,
-        copiesOverride: 1,
-        cutMode: effectiveCutMode,
-        purpose: 'store_copy',
-        kind: 'online_order',
         localStore: localStore,
-        referenceId: order.number.isNotEmpty ? order.number : cleanOrderId,
         enqueueOnFailure: hasKnownPrinter,
         transportOverride: effectiveOverride,
       );
@@ -1601,10 +1047,4 @@ class PosPrinterService {
       _inFlightOnlineOrderKeys.remove(dedupKey);
     }
   }
-
-  /// Legacy no-op retained until Track P4-C removes Print Agent references from UI modals.
-  static Future<Map<String, dynamic>?> fetchPrintAgentInfo() async => null;
-
-  /// Legacy no-op retained until Track P4-C removes Print Agent references from UI modals.
-  static Future<bool> checkPrintAgentHealth() async => false;
 }

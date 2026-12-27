@@ -9,15 +9,14 @@ import '../../services/hardware_transport.dart';
 import '../../services/lan_discovery_service.dart';
 import '../../services/printer_service.dart';
 
-/// Clean Receipt Printer Setup Popup modeled on Reference Image 4 in Console Purple.
+/// Clean Receipt Printer Setup Popup in Console Purple.
 ///
-/// STRICTLY Direct Physical Transports ONLY:
-///  - Segmented Tabs: `USB / System` | `LAN` | `Bluetooth`
-///  - ZERO Print Agent, ZERO Cloud Queue, ZERO Browser Print,
-///    ZERO Copies selector, ZERO Hardware & Display bloat, ZERO Terminal Selection.
-///  - Real native USB/CUPS discovery, LAN `/24` subnet scan + live `DLE EOT` status,
-///    Bluetooth bonded/discovered device scan, instant `Test print`,
-///    offline queued print flush CTA, and 4 clean Retail Printing Option cards.
+/// Supports all 4 unified transports backed by live Store Console `/printer-setup` templates:
+///  - Segmented Tabs: `USB / System` | `LAN` | `Bluetooth` | `Print Agent`
+///  - Real native USB/CUPS discovery (with Android OTG diagnostics), LAN `/24` subnet scan
+///    + live `DLE EOT` status, Bluetooth bonded/discovered device scan, and live paired
+///    Store Print Agent status (`GET /printers`) for phones/tablets without USB OTG.
+///  - Instant `Test print` compiles the real `/printer-setup` template + logo via `POST /print-jobs`.
 class PrintersSettingsSheet extends StatefulWidget {
   final PosApiClient api;
   final PosSession session;
@@ -43,13 +42,14 @@ class PrintersSettingsSheet extends StatefulWidget {
 }
 
 class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
-  late String _driver; // strictly 'usb' | 'lan_tcp' | 'bluetooth'
+  late String _driver; // 'usb' | 'lan_tcp' | 'bluetooth' | 'cloud_agent'
   late TextEditingController _hostCtrl;
   late TextEditingController _portCtrl;
   late String _usbDeviceId;
   late String _usbDeviceName;
   late String _btAddress;
   late String _btName;
+  String? _cloudPrinterId;
   late int _paperMm;
   late bool _printingEnabled;
   late bool _autoPrint;
@@ -57,6 +57,9 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
   late bool _scanToPrint;
 
   bool _refreshing = false;
+  bool _loadingCloudPrinters = false;
+  List<CloudPrinterDto> _cloudPrinters = const [];
+  String? _cloudPrintersError;
   bool _scanningLan = false;
   int _lanScanned = 0;
   int _lanTotal = 254;
@@ -77,6 +80,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     _usbDeviceName = c.usbDeviceName;
     _btAddress = c.bluetoothAddress;
     _btName = c.bluetoothName;
+    _cloudPrinterId = c.cloudPrinterId;
     _paperMm = const [56, 58, 80, 112].contains(c.paperMm) ? c.paperMm : 80;
     _printingEnabled = c.printingEnabled;
     _autoPrint = c.autoPrint;
@@ -85,6 +89,9 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     _pendingPrintJobs = PosHardwareTelemetry.instance.pendingPrintJobsCount;
     _refreshDevices(silent: true);
     _refreshPendingPrintCount();
+    if (_driver == 'cloud_agent') {
+      _loadCloudPrinters(silent: true);
+    }
   }
 
   @override
@@ -103,6 +110,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
       usbDeviceName: _usbDeviceName,
       bluetoothAddress: _btAddress,
       bluetoothName: _btName,
+      cloudPrinterId: _cloudPrinterId,
       host: trimmedHost,
       port: int.tryParse(_portCtrl.text.trim()) ?? 9100,
       paperMm: _paperMm,
@@ -119,6 +127,14 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     if (_driver == 'bluetooth' && _btName.isNotEmpty) return _btName;
     if (_driver == 'lan_tcp' && _hostCtrl.text.trim().isNotEmpty) {
       return 'LAN Printer (${_hostCtrl.text.trim()})';
+    }
+    if (_driver == 'cloud_agent') {
+      for (final p in _cloudPrinters) {
+        if (_cloudPrinterId != null && p.id == _cloudPrinterId) {
+          return p.name;
+        }
+      }
+      return 'Store Print Agent';
     }
     return 'Receipt Printer';
   }
@@ -137,12 +153,47 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     } catch (_) {}
   }
 
+  Future<void> _loadCloudPrinters({bool silent = false}) async {
+    final storeId = widget.session.storeId.trim();
+    if (storeId.isEmpty) return;
+    if (mounted) {
+      setState(() {
+        _loadingCloudPrinters = true;
+        if (!silent) _cloudPrintersError = null;
+      });
+    }
+    try {
+      final list = await widget.api.fetchPrinters(storeId);
+      if (mounted) {
+        setState(() {
+          _cloudPrinters = list;
+          _cloudPrintersError = null;
+          _loadingCloudPrinters = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _loadingCloudPrinters = false;
+          if (!silent) {
+            _cloudPrintersError = e.toString();
+          }
+        });
+      }
+    }
+  }
+
   Future<void> _refreshDevices({bool silent = false}) async {
     setState(() {
       _refreshing = true;
       if (!silent) _statusBanner = null;
     });
     try {
+      if (_driver == 'cloud_agent') {
+        await _loadCloudPrinters(silent: silent);
+        await _refreshPendingPrintCount();
+        return;
+      }
       if (_driver == 'bluetooth') {
         await requestNativeHardwarePermissions();
       }
@@ -260,16 +311,26 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
       _statusBanner = null;
     });
     try {
-      final bytes = PosPrinterService.buildTestPrintEscPos(
-        storeName: widget.session.storeName,
-        config: cfg,
+      final jobs = await widget.api.compilePrintJobs(
+        storeId: widget.session.storeId,
+        printerId: cfg.isCloudAgentDriver ? cfg.cloudPrinterId : null,
+        kind: 'receipt',
+        purpose: 'test',
+        clientPrintMode: cfg.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: cfg.paperMm,
       );
-      final msg = await PosPrinterService.printRawBytes(
+      if (jobs.isEmpty && !cfg.isCloudAgentDriver) {
+        throw Exception(
+          'Server did not return a compiled test print payload. Check your connection and /printer-setup.',
+        );
+      }
+      final msg = await PosPrinterService.executeServerPrintJobs(
         config: cfg,
-        escPosBytes: bytes,
+        jobs: jobs,
         api: widget.api,
         storeId: widget.session.storeId,
-        kind: 'test',
+        localStore: widget.localStore,
         enqueueOnFailure: false,
       );
       if (mounted) {
@@ -337,7 +398,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Top Info Card (matching Image 4)
+              // Top Info Card
               Container(
                 padding: const EdgeInsets.all(13),
                 decoration: BoxDecoration(
@@ -375,7 +436,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            'Select a printer below, then use Test print to check it.',
+                            'Select a printer below, then use Test print to verify your /printer-setup template & logo.',
                             style: TextStyle(
                               fontSize: 11.8,
                               color: PosTheme.mutedInkOf(context),
@@ -389,7 +450,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
               ),
               const SizedBox(height: 14),
 
-              // Strict 3-Tab Segmented Transport Bar: USB / System | LAN | Bluetooth
+              // 4-Tab Segmented Transport Bar: USB / System | LAN | Bluetooth | Print Agent
               Container(
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
@@ -402,15 +463,18 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
                     _segmentTab('usb', Icons.usb_rounded, 'USB / System'),
                     _segmentTab('lan_tcp', Icons.wifi_rounded, 'LAN'),
                     _segmentTab('bluetooth', Icons.bluetooth_rounded, 'Bluetooth'),
+                    _segmentTab('cloud_agent', Icons.cloud_done_outlined, 'Print Agent'),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
 
               // Active Transport Panel
-              if (_driver == 'usb') _buildUsbTab(telemetry.usbPrinters),
+              if (_driver == 'usb')
+                _buildUsbTab(telemetry.usbPrinters, telemetry.lastUsbError),
               if (_driver == 'lan_tcp') _buildLanTab(telemetry.lanPrinters),
               if (_driver == 'bluetooth') _buildBluetoothTab(telemetry.bluetoothPrinters),
+              if (_driver == 'cloud_agent') _buildCloudAgentTab(),
 
               // Compact Paper Width Row
               const SizedBox(height: 12),
@@ -529,11 +593,12 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
               ),
               const SizedBox(height: 8),
 
-              // 4 Clean Retail Printing Option Cards (matching Reference Image 4)
+              // 4 Clean Retail Printing Option Cards
               _optionToggleCard(
                 title: 'Printing on this device',
-                subtitle:
-                    'Physical printing is active. Receipts will print directly from this register.',
+                subtitle: _driver == 'cloud_agent'
+                    ? 'Store Print Agent is active. Receipts queue to the counter Print Agent using /printer-setup.'
+                    : 'Physical printing is active. Receipts print server-compiled templates directly from this register.',
                 value: _printingEnabled,
                 onChanged: (v) {
                   setState(() => _printingEnabled = v);
@@ -544,7 +609,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
               _optionToggleCard(
                 title: 'Auto-print receipt on checkout',
                 subtitle:
-                    'Automatically print customer receipt when a POS sale completes.',
+                    'Automatically print configured copies when a POS sale completes.',
                 value: _autoPrint,
                 onChanged: (v) {
                   setState(() => _autoPrint = v);
@@ -620,7 +685,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
 
     if (!widget.asFullScreen) {
       return PosGradientModal(
-        eyebrow: 'DIRECT ESC/POS PRINTER',
+        eyebrow: 'RECEIPT PRINTER',
         title: 'Receipt printer',
         subtitle: _buildConfig().transportLabel,
         icon: Icons.print_rounded,
@@ -629,7 +694,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
           label: _refreshing ? 'Scanning...' : 'Refresh',
           onTap: () => _refreshDevices(),
         ),
-        maxWidth: 620,
+        maxWidth: 640,
         maxHeight: 740,
         body: content,
         footer: footer,
@@ -643,7 +708,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Container(
-              constraints: const BoxConstraints(maxWidth: 700),
+              constraints: const BoxConstraints(maxWidth: 720),
               decoration: BoxDecoration(
                 color: PosTheme.surfaceOf(context),
                 borderRadius: BorderRadius.circular(22),
@@ -717,12 +782,14 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
           _persistLive();
           if (driverId == 'usb' || driverId == 'bluetooth') {
             _refreshDevices(silent: true);
+          } else if (driverId == 'cloud_agent') {
+            _loadCloudPrinters(silent: true);
           }
         },
         borderRadius: BorderRadius.circular(10),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(vertical: 9),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
             color: active ? PosTheme.accentViolet : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
@@ -732,16 +799,20 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
             children: [
               Icon(
                 icon,
-                size: 15,
+                size: 14,
                 color: active ? Colors.white : PosTheme.mutedInkOf(context),
               ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: active ? Colors.white : PosTheme.inkOf(context),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: active ? Colors.white : PosTheme.inkOf(context),
+                  ),
                 ),
               ),
             ],
@@ -751,7 +822,10 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     );
   }
 
-  Widget _buildUsbTab(List<DiscoveredHardwareDevice> usbPrinters) {
+  Widget _buildUsbTab(
+    List<DiscoveredHardwareDevice> usbPrinters,
+    String? lastUsbError,
+  ) {
     if (usbPrinters.isEmpty) {
       return _emptyPrinterCard(
         icon: Icons.usb_off_rounded,
@@ -759,8 +833,12 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
             ? 'No USB / System printers found'
             : 'USB printing requires Windows or Android POS',
         subtitle: supportsNativeUsb
-            ? 'Connect your thermal receipt printer via USB cable or OTG adapter, then tap Refresh.'
-            : 'Switch to the LAN tab to print directly over Wi-Fi/Ethernet, or use the desktop/Android app.',
+            ? 'Turn ON OTG Connection in Android Settings if using a USB-C adapter, or switch to the Print Agent tab.'
+            : 'Switch to the LAN or Print Agent tab to print over Wi-Fi or via your counter Print Agent.',
+        diagnosticNote:
+            (lastUsbError != null && lastUsbError.trim().isNotEmpty)
+                ? 'USB scan error: ${lastUsbError.trim()}'
+                : null,
         ctaLabel: 'Refresh',
         onCta: () => _refreshDevices(),
       );
@@ -1023,7 +1101,7 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
                 : 'Bluetooth ESC/POS requires Android or Windows POS',
             subtitle: supportsNativeBluetooth
                 ? 'Pair your Bluetooth thermal printer in OS Bluetooth Settings, then tap Scan Bluetooth.'
-                : 'Use LAN TCP 9100 or the native Android / Windows POS app for Bluetooth SPP printing.',
+                : 'Use LAN TCP 9100, Print Agent, or the native Android / Windows POS app.',
             ctaLabel: 'Scan Bluetooth',
             onCta: () => _refreshDevices(),
           )
@@ -1059,15 +1137,149 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
     );
   }
 
+  Widget _buildCloudAgentTab() {
+    final onlineCount = _cloudPrinters.where((p) => p.isOnline).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: PosTheme.accentViolet.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: PosTheme.accentViolet.withValues(alpha: 0.25),
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.cloud_done_rounded,
+                size: 18,
+                color: PosTheme.accentViolet,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Send POS bills, online orders & reports straight to your counter\'s paired SelfX Print Agent — no USB cable needed on mobile phones.',
+                  style: TextStyle(
+                    fontSize: 11.6,
+                    fontWeight: FontWeight.w600,
+                    color: PosTheme.inkOf(context),
+                    height: 1.3,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                _loadingCloudPrinters
+                    ? 'Checking paired Store Print Agents...'
+                    : (_cloudPrinters.isEmpty
+                        ? 'Store Print Agent queue ready (uses store default)'
+                        : '$onlineCount of ${_cloudPrinters.length} store printer(s) online'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: PosTheme.mutedInkOf(context),
+                ),
+              ),
+            ),
+            ElevatedButton.icon(
+              key: const ValueKey('printer-refresh-agent-btn'),
+              onPressed: _loadingCloudPrinters
+                  ? null
+                  : () => _loadCloudPrinters(silent: false),
+              icon: _loadingCloudPrinters
+                  ? const SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 15),
+              label: Text(
+                _loadingCloudPrinters ? 'Checking...' : 'Check Status',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: PosTheme.accentViolet,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                minimumSize: Size.zero,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_cloudPrinters.isEmpty)
+          _emptyPrinterCard(
+            icon: Icons.cloud_queue_rounded,
+            title: _loadingCloudPrinters
+                ? 'Loading paired store printers...'
+                : 'Store Print Agent Mode Active',
+            subtitle:
+                'Jobs from this device will route through your store\'s paired Print Agent configured in Web Console -> Printer Setup.',
+            diagnosticNote: _cloudPrintersError,
+            ctaLabel: 'Refresh Store Printers',
+            onCta: () => _loadCloudPrinters(silent: false),
+          )
+        else
+          ..._cloudPrinters.map((p) {
+            final selected = _driver == 'cloud_agent' &&
+                (_cloudPrinterId == p.id ||
+                    (_cloudPrinterId == null && (p.isPosReceipt || p.isDefault)));
+            final detailParts = <String>[
+              p.transport.toUpperCase(),
+              p.driver.toUpperCase(),
+              if (p.isPaperOut) 'Paper Out',
+            ];
+            return _printerDeviceRow(
+              name: p.name,
+              detail: detailParts.join(' · '),
+              online: p.isOnline,
+              selected: selected,
+              badgeLabel: p.isPosReceipt
+                  ? 'POS Receipt Default'
+                  : (p.isDefault ? 'Store Default' : null),
+              onSelect: () {
+                setState(() {
+                  _driver = 'cloud_agent';
+                  _cloudPrinterId = p.id;
+                });
+                _persistLive();
+              },
+              onTestPrint: () {
+                setState(() {
+                  _driver = 'cloud_agent';
+                  _cloudPrinterId = p.id;
+                });
+                _persistLive();
+                _runTestPrint();
+              },
+            );
+          }),
+      ],
+    );
+  }
+
   Widget _emptyPrinterCard({
     required IconData icon,
     required String title,
     required String subtitle,
+    String? diagnosticNote,
     required String ctaLabel,
     required VoidCallback onCta,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 22),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
       decoration: BoxDecoration(
         color: PosTheme.surfaceOf(context),
         borderRadius: BorderRadius.circular(14),
@@ -1096,6 +1308,26 @@ class _PrintersSettingsSheetState extends State<PrintersSettingsSheet> {
               height: 1.35,
             ),
           ),
+          if (diagnosticNote != null && diagnosticNote.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: PosTheme.amberBg,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: PosTheme.amberBorder),
+              ),
+              child: Text(
+                diagnosticNote.trim(),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: PosTheme.amber,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           ElevatedButton.icon(
             onPressed: _refreshing ? null : onCta,

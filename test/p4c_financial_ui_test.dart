@@ -459,12 +459,13 @@ void main() {
   });
 
   group('Track P4-C — Clean Printer Setup, System Status, Inline Calendar & Retail Administration', () {
-    testWidgets('Printer Setup Popup strictly shows USB / LAN / Bluetooth ONLY with zero legacy bloat', (tester) async {
+    testWidgets('Printer Setup Popup shows USB / LAN / Bluetooth / Print Agent tabs with zero legacy bloat', (tester) async {
       tester.view.physicalSize = const Size(1280, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      final api = PosApiClient(baseUrl: 'http://127.0.0.1:8000', token: 'tok');
+      PosPrinterConfig? saved;
+      final api = PosApiClient(baseUrl: 'http://127.0.0.1:9', token: 'tok');
       await tester.pumpWidget(MaterialApp(
         theme: PosTheme.light(),
         home: Scaffold(
@@ -472,7 +473,7 @@ void main() {
             api: api,
             session: _mockSession(),
             config: const PosPrinterConfig(driver: 'usb'),
-            onSaved: (_) {},
+            onSaved: (cfg) => saved = cfg,
           ),
         ),
       ));
@@ -482,9 +483,9 @@ void main() {
       expect(find.text('USB / System'), findsOneWidget);
       expect(find.text('LAN'), findsOneWidget);
       expect(find.text('Bluetooth'), findsOneWidget);
+      expect(find.text('Print Agent'), findsOneWidget);
 
       // STRICTLY ZERO legacy bloat
-      expect(find.textContaining('Print Agent'), findsNothing);
       expect(find.textContaining('Cloud Queue'), findsNothing);
       expect(find.textContaining('Browser Print'), findsNothing);
       expect(find.textContaining('Receipt Copies'), findsNothing);
@@ -494,6 +495,12 @@ void main() {
       expect(find.text('Auto-print receipt on checkout'), findsOneWidget);
       expect(find.text('Auto-print on new online orders'), findsOneWidget);
       expect(find.text('Scan to print'), findsOneWidget);
+
+      // Switching to the 4th Print Agent tab persists cloud_agent driver cleanly
+      await tester.tap(find.byKey(const ValueKey('printer-tab-cloud_agent')));
+      await tester.pumpAndSettle();
+      expect(saved?.driver, 'cloud_agent');
+      expect(saved?.clientPrintMode, 'cloud_agent');
     });
 
     testWidgets('System Status Popup (Image 5) & Print Report Inline Dropdown Calendar render cleanly', (tester) async {

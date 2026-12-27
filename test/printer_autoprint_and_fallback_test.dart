@@ -70,9 +70,53 @@ PosUnifiedOrder _sampleOnlineOrder({
 class _FakeOnlineOrdersApiClient extends PosApiClient {
   List<PosUnifiedOrder> storeDisplayOrders = const [];
   int pulseActiveOrdersCount = 0;
+  final List<String> ackedJobIds = [];
 
   _FakeOnlineOrdersApiClient()
       : super(baseUrl: 'http://127.0.0.1:9', token: 'tok');
+
+  @override
+  Future<List<ServerPrintJob>> compilePrintJobs({
+    required String storeId,
+    String? saleId,
+    String? orderId,
+    String? printerId,
+    String kind = 'receipt',
+    String? purpose,
+    String? copyType,
+    String? departmentId,
+    Map<String, dynamic>? payload,
+    required String clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
+  }) async {
+    final matched = storeDisplayOrders.where((o) => o.id == orderId).firstOrNull;
+    final numLabel = matched?.number ?? (orderId ?? 'ORD');
+    final slipBytes = [
+      ...PosPrinterService.escInit,
+      ...ascii.encode('PACKING / PICK SLIP\nONLINE ORDER INVOICE\n$numLabel\n'),
+      ...PosPrinterService.feedAndCut,
+    ];
+    return [
+      ServerPrintJob(
+        id: 'srv-job-${orderId ?? 'order'}',
+        kind: kind,
+        purpose: purpose ?? 'store_copy',
+        sequence: 1,
+        status: clientPrintMode == 'cloud_agent' ? 'queued' : 'claimed',
+        commandPlanData: base64Encode(slipBytes),
+      ),
+    ];
+  }
+
+  @override
+  Future<void> ackPrintJob(
+    String jobId, {
+    String status = 'printed',
+    String? failureReason,
+  }) async {
+    ackedJobIds.add(jobId);
+  }
 
   @override
   Future<Map<String, dynamic>> bootstrap(String storeId) async => {
@@ -369,11 +413,13 @@ void main() {
 
       const cfg = PosPrinterConfig(); // default: usb, autoPrintOnlineOrders=true
       final order = _sampleOnlineOrder(id: 'ord-dup-1', number: 'ORD-5501');
+      final fakeApi = _FakeOnlineOrdersApiClient()..storeDisplayOrders = [order];
 
       final first = await PosPrinterService.autoPrintOnlineOrder(
         config: cfg,
         storeName: 'Flagship Mart',
         order: order,
+        api: fakeApi,
         storeId: 'st-1',
       );
       expect(first, isTrue);
@@ -390,6 +436,7 @@ void main() {
         config: cfg,
         storeName: 'Flagship Mart',
         order: order,
+        api: fakeApi,
         storeId: 'st-1',
       );
       expect(second, isFalse);
@@ -404,12 +451,14 @@ void main() {
 
       final order = _sampleOnlineOrder(id: 'ord-skip-1');
       final counterBill = _sampleOnlineOrder(id: 'bill-1', channel: 'counter');
+      final fakeApi = _FakeOnlineOrdersApiClient()..storeDisplayOrders = [order];
 
       expect(
         await PosPrinterService.autoPrintOnlineOrder(
           config: const PosPrinterConfig(autoPrintOnlineOrders: false),
           storeName: 'Flagship Mart',
           order: order,
+          api: fakeApi,
           storeId: 'st-1',
         ),
         isFalse,
@@ -419,6 +468,7 @@ void main() {
           config: const PosPrinterConfig(printingEnabled: false),
           storeName: 'Flagship Mart',
           order: order,
+          api: fakeApi,
           storeId: 'st-1',
         ),
         isFalse,
@@ -428,6 +478,7 @@ void main() {
           config: const PosPrinterConfig(),
           storeName: 'Flagship Mart',
           order: counterBill,
+          api: fakeApi,
           storeId: 'st-1',
         ),
         isFalse,
@@ -442,6 +493,7 @@ void main() {
         config: const PosPrinterConfig(),
         storeName: 'Flagship Mart',
         order: _sampleOnlineOrder(id: 'ord-err-1'),
+        api: fakeApi,
         storeId: 'st-1',
       );
       expect(failedResult, isFalse);

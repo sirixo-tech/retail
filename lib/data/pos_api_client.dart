@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 import '../core/brand_config.dart';
@@ -591,12 +592,21 @@ class PosApiClient {
     String storeId, {
     required int actualCashPaise,
     List<Map<String, int>> denominations = const [],
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
   }) async {
     final json = await _call(() => _dio.post(
           '/stores/$storeId/shifts/close',
           data: {
             'actual_cash_paise': actualCashPaise,
             if (denominations.isNotEmpty) 'denominations': denominations,
+            if (clientPrintMode != null && clientPrintMode.trim().isNotEmpty)
+              'client_print_mode': clientPrintMode.trim(),
+            if (agentId != null && agentId.trim().isNotEmpty)
+              'agent_id': agentId.trim(),
+            if (paperWidthMm != null && paperWidthMm > 0)
+              'paper_width_mm': paperWidthMm,
           },
         ));
     return json['data'] is Map
@@ -725,13 +735,21 @@ class PosApiClient {
   Future<Map<String, dynamic>> completeSale(
     String storeId,
     Map<String, dynamic> payload, {
-    bool skipCloudCustomerReceipt = false,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
     String? cashierPin,
     String? idempotencyKey,
   }) async {
     final body = Map<String, dynamic>.from(payload);
-    if (skipCloudCustomerReceipt) {
-      body['skip_cloud_customer_receipt'] = true;
+    if (clientPrintMode != null && clientPrintMode.trim().isNotEmpty) {
+      body['client_print_mode'] = clientPrintMode.trim();
+    }
+    if (agentId != null && agentId.trim().isNotEmpty) {
+      body['agent_id'] = agentId.trim();
+    }
+    if (paperWidthMm != null && paperWidthMm > 0) {
+      body['paper_width_mm'] = paperWidthMm;
     }
     final resolvedKey = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         ? idempotencyKey.trim()
@@ -754,18 +772,23 @@ class PosApiClient {
   }
 
   /// Alias for [completeSale] preserving standard `createSale` naming with
-  /// `skipCloudCustomerReceipt` and caller-held [idempotencyKey] support (`F-16`).
+  /// unified server printing options (`clientPrintMode`, `agentId`, `paperWidthMm`)
+  /// and caller-held [idempotencyKey] support (`F-16`).
   Future<Map<String, dynamic>> createSale(
     String storeId,
     Map<String, dynamic> payload, {
-    bool skipCloudCustomerReceipt = false,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
     String? cashierPin,
     String? idempotencyKey,
   }) =>
       completeSale(
         storeId,
         payload,
-        skipCloudCustomerReceipt: skipCloudCustomerReceipt,
+        clientPrintMode: clientPrintMode,
+        agentId: agentId,
+        paperWidthMm: paperWidthMm,
         cashierPin: cashierPin,
         idempotencyKey: idempotencyKey,
       );
@@ -1202,26 +1225,38 @@ class PosApiClient {
     return const [];
   }
 
-  Future<void> voidSale(
+  Future<Map<String, dynamic>> voidSale(
     String saleId, {
     required String reason,
     String? pin,
     String? idempotencyKey,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
   }) async {
     final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         ? idempotencyKey.trim()
         : 'void-$saleId-${_uuid.v4()}';
-    await _call(() => _dio.post(
+    final json = await _call(() => _dio.post(
           '/sales/$saleId/void',
           data: {
             'reason': reason,
             if (pin != null && pin.isNotEmpty) 'pin': pin,
+            if (clientPrintMode != null && clientPrintMode.trim().isNotEmpty)
+              'client_print_mode': clientPrintMode.trim(),
+            if (agentId != null && agentId.trim().isNotEmpty)
+              'agent_id': agentId.trim(),
+            if (paperWidthMm != null && paperWidthMm > 0)
+              'paper_width_mm': paperWidthMm,
           },
           options: Options(headers: {
             'Idempotency-Key': key,
             if (pin != null && pin.isNotEmpty) 'X-Cashier-Pin': pin,
           }),
         ));
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
   }
 
   Future<Map<String, dynamic>> fetchSaleReceipt(String saleId) async {
@@ -1236,6 +1271,9 @@ class PosApiClient {
     required String reason,
     required List<Map<String, dynamic>> lines,
     String? idempotencyKey,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
   }) async {
     final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         ? idempotencyKey.trim()
@@ -1245,6 +1283,12 @@ class PosApiClient {
           data: {
             'reason': reason,
             'lines': lines,
+            if (clientPrintMode != null && clientPrintMode.trim().isNotEmpty)
+              'client_print_mode': clientPrintMode.trim(),
+            if (agentId != null && agentId.trim().isNotEmpty)
+              'agent_id': agentId.trim(),
+            if (paperWidthMm != null && paperWidthMm > 0)
+              'paper_width_mm': paperWidthMm,
           },
           options: Options(headers: {
             'Idempotency-Key': key,
@@ -1255,8 +1299,28 @@ class PosApiClient {
         : Map<String, dynamic>.from(json);
   }
 
+  /// Alias for [returnSale] supporting unified server-compiled return print jobs.
+  Future<Map<String, dynamic>> createReturn({
+    required String saleId,
+    required String reason,
+    required List<Map<String, dynamic>> lines,
+    String? idempotencyKey,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
+  }) =>
+      returnSale(
+        saleId: saleId,
+        reason: reason,
+        lines: lines,
+        idempotencyKey: idempotencyKey,
+        clientPrintMode: clientPrintMode,
+        agentId: agentId,
+        paperWidthMm: paperWidthMm,
+      );
+
   /// Validates a customer Kiosk pickup QR (`KSK-...`) at the POS counter.
-  /// Returns `{ order, receipt, validations, message }` or throws [PosApiException]
+  /// Returns `{ order, receipt, validations, print_jobs, message }` or throws [PosApiException]
   /// (e.g. HTTP 409 `conflict.qr_already_redeemed` with `details['validated_at']`).
   Future<Map<String, dynamic>> validateKioskQr({
     required String storeId,
@@ -1264,6 +1328,9 @@ class PosApiClient {
     bool reprint = false,
     bool localPrintHandled = false,
     bool collectPayment = false,
+    String? clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
   }) async {
     final json = await _call(() => _dio.post(
           '/kiosk/validate-qr',
@@ -1274,6 +1341,12 @@ class PosApiClient {
             'reprint': reprint,
             'local_print_handled': localPrintHandled,
             if (collectPayment) 'collect_payment': true,
+            if (clientPrintMode != null && clientPrintMode.trim().isNotEmpty)
+              'client_print_mode': clientPrintMode.trim(),
+            if (agentId != null && agentId.trim().isNotEmpty)
+              'agent_id': agentId.trim(),
+            if (paperWidthMm != null && paperWidthMm > 0)
+              'paper_width_mm': paperWidthMm,
           },
         ));
     return json['data'] is Map
@@ -1493,6 +1566,116 @@ class PosApiClient {
       }
       rethrow;
     }
+  }
+
+  /// Requests server-compiled ESC/POS print jobs from `POST /api/v1/print-jobs`
+  /// using the store's live `/printer-setup` template, logo, paper width, GST, and copy settings.
+  Future<List<ServerPrintJob>> compilePrintJobs({
+    required String storeId,
+    String? saleId,
+    String? orderId,
+    String? printerId,
+    String kind = 'receipt',
+    String? purpose,
+    String? copyType,
+    String? departmentId,
+    Map<String, dynamic>? payload,
+    required String clientPrintMode,
+    String? agentId,
+    int? paperWidthMm,
+  }) async {
+    final body = <String, dynamic>{
+      'store_id': storeId,
+      'kind': kind,
+      'client_print_mode': clientPrintMode,
+      if (saleId != null && saleId.trim().isNotEmpty) 'sale_id': saleId.trim(),
+      if (orderId != null && orderId.trim().isNotEmpty) 'order_id': orderId.trim(),
+      if (printerId != null && printerId.trim().isNotEmpty)
+        'printer_id': printerId.trim(),
+      if (purpose != null && purpose.trim().isNotEmpty) 'purpose': purpose.trim(),
+      if (copyType != null && copyType.trim().isNotEmpty)
+        'copy_type': copyType.trim(),
+      if (departmentId != null &&
+          departmentId.trim().isNotEmpty &&
+          departmentId.trim() != 'all')
+        'department_id': departmentId.trim(),
+      if (payload != null && payload.isNotEmpty) 'payload': payload,
+      if (agentId != null && agentId.trim().isNotEmpty) 'agent_id': agentId.trim(),
+      if (paperWidthMm != null && paperWidthMm > 0) 'paper_width_mm': paperWidthMm,
+    };
+    final json = await _call(() => _dio.post('/print-jobs', data: body));
+    final data = json['data'];
+    final fromData = ServerPrintJob.listFromResponse(data);
+    if (fromData.isNotEmpty) return fromData;
+    return ServerPrintJob.listFromResponse(json);
+  }
+
+  /// Acknowledges completion or failure of a `direct_local` server print job
+  /// via `POST /api/v1/print-jobs/{id}/ack`.
+  Future<void> ackPrintJob(
+    String jobId, {
+    String status = 'printed',
+    String? failureReason,
+  }) async {
+    final cleanId = jobId.trim();
+    if (cleanId.isEmpty) return;
+    await _call(() => _dio.post(
+          '/print-jobs/$cleanId/ack',
+          data: {
+            'status': status,
+            if (failureReason != null && failureReason.trim().isNotEmpty)
+              'failure_reason': failureReason.trim(),
+          },
+        ));
+  }
+
+  /// Compiles a thermal weighing scale barcode label on the backend via
+  /// `POST /api/v1/stores/{store}/labels/compile` and decodes `data.escpos_base64`.
+  Future<List<int>> compileWeightLabelEscPos({
+    required String storeId,
+    required String name,
+    String? sku,
+    String? barcode,
+    required String plu,
+    required double weightKg,
+    required int ratePerKgPaise,
+    int? sellingPricePaise,
+    required int totalPaise,
+    int paperWidthMm = 58,
+    int copies = 1,
+  }) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/labels/compile',
+          data: {
+            'name': name,
+            if (sku != null && sku.trim().isNotEmpty) 'sku': sku.trim(),
+            if (barcode != null && barcode.trim().isNotEmpty)
+              'barcode': barcode.trim(),
+            if (plu.trim().isNotEmpty) 'plu': plu.trim(),
+            'weight_kg': weightKg,
+            'rate_per_kg_paise': ratePerKgPaise,
+            'selling_price_paise': ?sellingPricePaise,
+            'total_paise': totalPaise,
+            'paper_width_mm': paperWidthMm,
+            'copies': copies.clamp(1, 20),
+          },
+        ));
+    final data = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+    final b64 = (data['escpos_base64'] ??
+            (data['command_plan'] is Map
+                ? (data['command_plan'] as Map)['data']
+                : null) ??
+            data['data'])
+        ?.toString()
+        .trim();
+    if (b64 == null || b64.isEmpty) {
+      throw const PosApiException(
+        'Server did not return compiled label ESC/POS payload.',
+      );
+    }
+    return base64Decode(b64);
   }
 
   Future<void> reprintOrderCloud({

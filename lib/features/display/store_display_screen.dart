@@ -1045,7 +1045,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
   }
 
   // ============================================================================
-  // Cloud Reprint & Local ESC/POS Thermal Slip
+  // Server-Compiled Thermal Printing (Direct Local or Store Print Agent)
   // ============================================================================
 
   Future<void> _handleCloudReprint(
@@ -1055,47 +1055,55 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     final activeDeptId =
         copyType == 'store_copy' && _departmentFilter != 'all' ? _departmentFilter : null;
 
-    if (_printers.isEmpty) {
-      await _handleLocalThermalSlip(order, invoice: copyType == 'customer_receipt');
+    if (!widget.printerConfig.printingEnabled) {
+      _snack('Printing is disabled on this device. Enable it in Printer Setup.', isError: true);
       return;
     }
 
     try {
-      await widget.api.reprintOrderCloud(
+      final jobs = await widget.api.compilePrintJobs(
         storeId: _activeStoreId,
         orderId: order.id,
         copyType: copyType,
         departmentId: activeDeptId,
+        kind: 'receipt',
+        purpose: 'reprint',
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
+      );
+      final msg = await PosPrinterService.executeServerPrintJobs(
+        config: widget.printerConfig,
+        jobs: jobs,
+        api: widget.api,
+        storeId: _activeStoreId,
       );
       _snack(
         copyType == 'store_copy'
-            ? 'Packing slip queued to cloud printer for ${order.number}'
-            : 'Customer invoice queued to cloud printer for ${order.number}',
+            ? 'Packing slip for ${order.number}: $msg'
+            : 'Customer invoice for ${order.number}: $msg',
       );
       if (_scaffoldKey.currentState?.isEndDrawerOpen ?? false) {
         await _loadPrintJobs();
       }
     } catch (e) {
-      _snack('Cloud print failed: $e', isError: true);
+      _snack('Print failed: $e', isError: true);
     }
   }
 
   Future<void> _autoPrintIncomingOnlineOrders(
     List<PosUnifiedOrder> orders,
   ) async {
+    final activeDeptId = _departmentFilter != 'all' ? _departmentFilter : null;
     for (final order in orders) {
       if (!mounted) return;
-      final scopedOrder = _departmentFilter != 'all'
-          ? order.copyWith(
-              lines: StoreDisplayLogic.scopedLines(order, _departmentFilter),
-            )
-          : order;
       await PosPrinterService.autoPrintOnlineOrder(
         config: widget.printerConfig,
         storeName: _activeStoreName,
-        order: scopedOrder,
+        order: order,
         api: widget.api,
         storeId: _activeStoreId,
+        departmentId: activeDeptId,
         printerSettings: widget.printerConfig.receiptOverrides,
       );
     }
@@ -1105,36 +1113,10 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     PosUnifiedOrder order, {
     bool invoice = false,
   }) async {
-    try {
-      final scopedOrder = _departmentFilter != 'all' && !invoice
-          ? order.copyWith(lines: StoreDisplayLogic.scopedLines(order, _departmentFilter))
-          : order;
-      final bytes = invoice
-          ? PosPrinterService.buildOrderReceiptEscPos(
-              storeName: _activeStoreName,
-              order: scopedOrder,
-              printerSettings: widget.printerConfig.receiptOverrides,
-              printQueueToken: widget.printerConfig.printQueueToken,
-              paperMm: widget.printerConfig.paperMm,
-            )
-          : PosPrinterService.buildPackingSlipEscPos(
-              storeName: _activeStoreName,
-              order: scopedOrder,
-              paperMm: widget.printerConfig.paperMm,
-            );
-      final msg = await PosPrinterService.printRawBytes(
-        config: widget.printerConfig,
-        escPosBytes: bytes,
-        api: widget.api,
-        storeId: _activeStoreId,
-        saleId: order.saleId,
-        copiesOverride: 1,
-        purpose: invoice ? 'customer_receipt' : 'store_copy',
-      );
-      _snack(msg);
-    } catch (e) {
-      _snack('Local print failed: $e', isError: true);
-    }
+    await _handleCloudReprint(
+      order,
+      copyType: invoice ? 'customer_receipt' : 'store_copy',
+    );
   }
 
   Future<void> _handleCopyA4InvoiceUrl(PosUnifiedOrder order) async {

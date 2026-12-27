@@ -253,12 +253,16 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
         final saleIdToVoid = order.saleId ?? order.id;
         // Stable caller-held Idempotency-Key reused across PIN prompt & retries (`F-16`).
         final voidIdempotencyKey = 'void-$saleIdToVoid-${const Uuid().v4()}';
+        Map<String, dynamic> voidRes;
         try {
-          await widget.api.voidSale(
+          voidRes = await widget.api.voidSale(
             saleIdToVoid,
             reason: finalReason,
             pin: initialPin,
             idempotencyKey: voidIdempotencyKey,
+            clientPrintMode: widget.printerConfig.clientPrintMode,
+            agentId: PosPrinterService.defaultAgentId,
+            paperWidthMm: widget.printerConfig.paperMm,
           );
         } on PosApiException catch (pinErr) {
           if (pinErr.isPinRequired && mounted) {
@@ -270,36 +274,50 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
             if (supervisorPin == null || supervisorPin.isEmpty) {
               return;
             }
-            await widget.api.voidSale(
+            voidRes = await widget.api.voidSale(
               saleIdToVoid,
               reason: finalReason,
               pin: supervisorPin,
               idempotencyKey: voidIdempotencyKey,
+              clientPrintMode: widget.printerConfig.clientPrintMode,
+              agentId: PosPrinterService.defaultAgentId,
+              paperWidthMm: widget.printerConfig.paperMm,
             );
           } else {
             rethrow;
           }
         }
         var toastMsg = 'Counter bill ${order.number} voided.';
-        if (widget.printerConfig.isConfigured) {
+        if (widget.printerConfig.printingEnabled && widget.printerConfig.isConfigured) {
           try {
-            final voidBytes = PosPrinterService.buildVoidSlipEscPos(
-              storeName: widget.store?.name ?? widget.session.storeName,
-              billNumber: order.number,
-              reason: finalReason,
-              amountReversedPaise: order.totalPaise,
-              cashierName: widget.session.user.name,
-              dateTimeLabel: DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()),
-              customerName: order.customerName,
-              paperMm: widget.printerConfig.paperMm,
+            var jobs = ServerPrintJob.listFromResponse(
+              voidRes['print_jobs'] ?? voidRes['jobs'],
             );
-            final pMsg = await PosPrinterService.printRawBytes(
+            if (jobs.isEmpty && !widget.printerConfig.isCloudAgentDriver) {
+              jobs = await widget.api.compilePrintJobs(
+                storeId: widget.session.storeId,
+                saleId: saleIdToVoid,
+                kind: 'receipt',
+                purpose: 'void_slip',
+                payload: {
+                  'bill_number': order.number,
+                  'reason': finalReason,
+                  'amount_reversed_paise': order.totalPaise,
+                  'cashier_name': widget.session.user.name,
+                  'customer_name': order.customerName,
+                  'date_time_label':
+                      DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()),
+                },
+                clientPrintMode: widget.printerConfig.clientPrintMode,
+                agentId: PosPrinterService.defaultAgentId,
+                paperWidthMm: widget.printerConfig.paperMm,
+              );
+            }
+            final pMsg = await PosPrinterService.executeServerPrintJobs(
               config: widget.printerConfig,
-              escPosBytes: voidBytes,
+              jobs: jobs,
               api: widget.api,
               storeId: widget.session.storeId,
-              copiesOverride: 1,
-              purpose: 'raw_escpos',
             );
             toastMsg = 'Bill ${order.number} voided · Void slip printed ($pMsg).';
           } catch (printErr) {
@@ -494,6 +512,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
         'name': (l['name'] ?? 'Item').toString(),
         'qty': qty,
         'refund_paise': lineRefund,
+        'total_paise': lineRefund,
       });
     }
     if (reqLines.isEmpty) {
@@ -516,6 +535,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
         reason: reasonText,
         lines: reqLines,
         idempotencyKey: returnIdempotencyKey,
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
       );
       _pendingReturnKeys.remove('$saleId::$returnSignature');
       final cnNumber = (note['number'] ?? 'CN-RETURN').toString();
@@ -530,31 +552,44 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
           : 0;
 
       var toastMsg = 'Credit note $cnNumber issued (${PosFormat.inr(refundPaise)}).';
-      if (widget.printerConfig.isConfigured) {
+      if (widget.printerConfig.printingEnabled && widget.printerConfig.isConfigured) {
         try {
-          final cnBytes = PosPrinterService.buildCreditNoteEscPos(
-            storeName: widget.store?.name ?? widget.session.storeName,
-            storeAddress: widget.store?.addressLine,
-            gstin: widget.store?.gstin,
-            creditNoteNumber: cnNumber,
-            originalBillNumber: order.number,
-            dateTimeLabel: DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()),
-            cashierName: widget.session.user.name,
-            customerName: order.customerName,
-            reason: reasonText,
-            returnedLines: printLines,
-            taxReversalPaise: taxReversal,
-            refundAmountPaise: refundPaise,
-            refundMode: (receipt['payment_method'] ?? order.paymentMethod).toString(),
-            paperMm: widget.printerConfig.paperMm,
+          var jobs = ServerPrintJob.listFromResponse(
+            note['print_jobs'] ?? note['jobs'],
           );
-          final pMsg = await PosPrinterService.printRawBytes(
+          if (jobs.isEmpty && !widget.printerConfig.isCloudAgentDriver) {
+            jobs = await widget.api.compilePrintJobs(
+              storeId: widget.session.storeId,
+              saleId: saleId,
+              kind: 'receipt',
+              purpose: 'credit_note',
+              payload: {
+                if (note['id'] != null) 'credit_note_id': note['id'].toString(),
+                'credit_note_number': cnNumber,
+                'original_bill_number': order.number,
+                'sale_number': order.number,
+                'date_time_label':
+                    DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()),
+                'cashier_name': widget.session.user.name,
+                'customer_name': order.customerName,
+                'reason': reasonText,
+                'lines': printLines,
+                'tax_reversal_paise': taxReversal,
+                'refund_amount_paise': refundPaise,
+                'total_paise': refundPaise,
+                'refund_mode':
+                    (receipt['payment_method'] ?? order.paymentMethod).toString(),
+              },
+              clientPrintMode: widget.printerConfig.clientPrintMode,
+              agentId: PosPrinterService.defaultAgentId,
+              paperWidthMm: widget.printerConfig.paperMm,
+            );
+          }
+          final pMsg = await PosPrinterService.executeServerPrintJobs(
             config: widget.printerConfig,
-            escPosBytes: cnBytes,
+            jobs: jobs,
             api: widget.api,
             storeId: widget.session.storeId,
-            copiesOverride: 1,
-            purpose: 'raw_escpos',
           );
           toastMsg = 'Credit note $cnNumber issued & printed ($pMsg).';
         } catch (printErr) {
@@ -574,23 +609,44 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
   }
 
   Future<void> _printHeldCartEstimate(PosHeldCart held) async {
+    if (!widget.printerConfig.printingEnabled) {
+      _toast('Printing is disabled on this device. Enable it in Printer Setup.', error: true);
+      return;
+    }
     try {
-      final bytes = PosPrinterService.buildEstimateSlipEscPos(
-        storeName: widget.store?.name ?? widget.session.storeName,
-        cartReference: held.label,
-        lines: held.lines,
-        estimatedTotalPaise: held.totalPaise,
-        customerName: held.customerName,
-        dateTimeLabel: DateFormat('dd MMM yy, hh:mm a').format(DateTime.now()),
-        paperMm: widget.printerConfig.paperMm,
+      final jobs = await widget.api.compilePrintJobs(
+        storeId: widget.session.storeId,
+        kind: 'receipt',
+        purpose: 'estimate',
+        payload: {
+          'reference': held.label,
+          'customer_name': held.customerName ?? '',
+          'customer_phone': '',
+          'notes': '',
+          'items': held.lines
+              .map((l) => {
+                    'name': l.item.name,
+                    'sku': l.item.sku,
+                    'qty': l.qty,
+                    'unit_price_paise': l.unitPricePaise,
+                    'line_total_paise': l.lineTotalPaise,
+                    'total_paise': l.lineTotalPaise,
+                  })
+              .toList(),
+          'subtotal_paise': held.totalPaise,
+          'discount_paise': 0,
+          'tax_paise': 0,
+          'total_paise': held.totalPaise,
+        },
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
       );
-      final msg = await PosPrinterService.printRawBytes(
+      final msg = await PosPrinterService.executeServerPrintJobs(
         config: widget.printerConfig,
-        escPosBytes: bytes,
+        jobs: jobs,
         api: widget.api,
         storeId: widget.session.storeId,
-        copiesOverride: 1,
-        purpose: 'raw_escpos',
       );
       _toast('Estimate printed — $msg');
     } catch (e) {
@@ -599,32 +655,28 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
   }
 
   Future<void> _printOrder(PosUnifiedOrder order, {required bool slip}) async {
+    if (!widget.printerConfig.printingEnabled) {
+      _toast('Printing is disabled on this device. Enable it in Printer Setup.', error: true);
+      return;
+    }
     try {
-      final mergedPrinterSettings = <String, dynamic>{
-        ...widget.printerConfig.receiptOverrides,
-        if (widget.store != null) ...widget.store!.printerSettings,
-      };
-      final bytes = slip
-          ? PosPrinterService.buildPackingSlipEscPos(
-              storeName: widget.store?.name ?? widget.session.storeName,
-              order: order,
-              paperMm: widget.printerConfig.paperMm,
-            )
-          : PosPrinterService.buildOrderReceiptEscPos(
-              storeName: widget.store?.name ?? widget.session.storeName,
-              order: order,
-              printerSettings: mergedPrinterSettings,
-              printQueueToken: widget.printerConfig.printQueueToken,
-              paperMm: widget.printerConfig.paperMm,
-            );
-      final msg = await PosPrinterService.printRawBytes(
+      final isCounterBill = order.isCounter;
+      final jobs = await widget.api.compilePrintJobs(
+        storeId: widget.session.storeId,
+        orderId: isCounterBill ? null : order.id,
+        saleId: isCounterBill ? (order.saleId ?? order.id) : null,
+        copyType: slip ? 'store_copy' : 'customer_receipt',
+        kind: 'receipt',
+        purpose: 'reprint',
+        clientPrintMode: widget.printerConfig.clientPrintMode,
+        agentId: PosPrinterService.defaultAgentId,
+        paperWidthMm: widget.printerConfig.paperMm,
+      );
+      final msg = await PosPrinterService.executeServerPrintJobs(
         config: widget.printerConfig,
-        escPosBytes: bytes,
+        jobs: jobs,
         api: widget.api,
         storeId: widget.session.storeId,
-        saleId: order.saleId,
-        copiesOverride: slip ? 1 : widget.printerConfig.copies,
-        purpose: slip ? 'store_copy' : 'reprint',
       );
       _toast(msg);
     } catch (e) {

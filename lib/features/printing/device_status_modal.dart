@@ -79,6 +79,19 @@ class _DeviceStatusModalState extends State<DeviceStatusModal> {
       if (!widget.config.printingEnabled) {
         printerOk = false;
         subtitle = 'Printing disabled on this register';
+      } else if (driver == 'cloud_agent') {
+        final printers = await widget.api
+            .fetchPrinters(widget.session.storeId)
+            .catchError((_) => const <CloudPrinterDto>[]);
+        final onlinePrinters = printers.where((p) => p.isOnline).toList();
+        printerOk = widget.isOnline && (onlinePrinters.isNotEmpty || printers.isNotEmpty);
+        subtitle = onlinePrinters.isNotEmpty
+            ? 'Print Agent · ${onlinePrinters.first.name} (${onlinePrinters.length} online)'
+            : (printers.isNotEmpty
+                ? 'Print Agent · ${printers.first.name} (offline)'
+                : (widget.isOnline
+                    ? 'Store Print Agent (Cloud Queue)'
+                    : 'Offline — reconnect internet for Print Agent'));
       } else if (driver == 'lan_tcp') {
         final host = widget.config.host.trim();
         if (host.isNotEmpty && supportsDirectLanTcp) {

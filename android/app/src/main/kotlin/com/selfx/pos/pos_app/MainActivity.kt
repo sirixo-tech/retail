@@ -456,39 +456,77 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun safeUsbProductName(device: UsbDevice, fallback: String = "USB Thermal Printer"): String {
+        return try {
+            device.productName?.takeIf { it.isNotBlank() }?.trim() ?: fallback
+        } catch (_: SecurityException) {
+            fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun safeUsbManufacturerName(device: UsbDevice, fallback: String = "USB"): String {
+        return try {
+            device.manufacturerName?.takeIf { it.isNotBlank() }?.trim() ?: fallback
+        } catch (_: SecurityException) {
+            fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
     private fun listUsbPrinters(): List<Map<String, Any?>> {
-        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
         val list = mutableListOf<Map<String, Any?>>()
-        for (device in usbManager.deviceList.values) {
-            var hasBulkOut = false
-            var isPrinterClass = device.deviceClass == UsbConstants.USB_CLASS_PRINTER
-            for (i in 0 until device.interfaceCount) {
-                val iface = device.getInterface(i)
-                if (iface.interfaceClass == UsbConstants.USB_CLASS_PRINTER) {
-                    isPrinterClass = true
-                }
-                for (e in 0 until iface.endpointCount) {
-                    val ep = iface.getEndpoint(e)
-                    if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_OUT) {
-                        hasBulkOut = true
+        val devices = try {
+            usbManager.deviceList.values
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        for (device in devices) {
+            try {
+                var hasBulkOut = false
+                var isPrinterClass = device.deviceClass == UsbConstants.USB_CLASS_PRINTER
+                for (i in 0 until device.interfaceCount) {
+                    val iface = device.getInterface(i)
+                    if (iface.interfaceClass == UsbConstants.USB_CLASS_PRINTER) {
+                        isPrinterClass = true
+                    }
+                    for (e in 0 until iface.endpointCount) {
+                        val ep = iface.getEndpoint(e)
+                        if (ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK && ep.direction == UsbConstants.USB_DIR_OUT) {
+                            hasBulkOut = true
+                        }
                     }
                 }
-            }
-            if (isPrinterClass || hasBulkOut) {
-                val label = (device.productName ?: "USB Thermal Printer").trim()
-                val mfg = (device.manufacturerName ?: "USB").trim()
-                val hasPerm = usbManager.hasPermission(device)
-                list.add(
-                    mapOf(
-                        "name" to "$label (${String.format("%04X:%04X", device.vendorId, device.productId)})",
-                        "id" to device.deviceName,
-                        "port" to device.deviceName,
-                        "driver" to if (isPrinterClass) "USB Printer Class" else "USB Bulk",
-                        "detail" to "$mfg · ${if (isPrinterClass) "ESC/POS Printer" else "USB Bulk Device"}",
-                        "isOnline" to true,
-                        "connected" to hasPerm,
+                if (isPrinterClass || hasBulkOut) {
+                    val label = safeUsbProductName(device)
+                    val mfg = safeUsbManufacturerName(device)
+                    val hasPerm = try {
+                        usbManager.hasPermission(device)
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val deviceName = try {
+                        device.deviceName ?: ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    list.add(
+                        mapOf(
+                            "name" to "$label (${String.format("%04X:%04X", device.vendorId, device.productId)})",
+                            "id" to deviceName,
+                            "port" to deviceName,
+                            "driver" to if (isPrinterClass) "USB Printer Class" else "USB Bulk",
+                            "detail" to "$mfg · ${if (isPrinterClass) "ESC/POS Printer" else "USB Bulk Device"}",
+                            "isOnline" to true,
+                            "connected" to hasPerm,
+                        )
                     )
-                )
+                }
+            } catch (_: Exception) {
+                // Skip unreadable USB node without crashing enumeration of other devices.
             }
         }
         return list
@@ -511,7 +549,9 @@ class MainActivity : FlutterActivity() {
 
         val filter = IntentFilter(ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // RECEIVER_EXPORTED is required on Android 13/14/15 so system_server USB
+            // permission broadcasts are reliably delivered across OEM ROMs.
+            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
             registerReceiver(receiver, filter)
@@ -540,7 +580,7 @@ class MainActivity : FlutterActivity() {
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val device: UsbDevice = usbManager.deviceList.values.firstOrNull {
             targetDeviceName.isNotBlank() &&
-                (it.deviceName == targetDeviceName || (it.productName ?: "") == targetDeviceName)
+                (it.deviceName == targetDeviceName || safeUsbProductName(it, "") == targetDeviceName)
         } ?: usbManager.deviceList.values.firstOrNull { dev ->
             (0 until dev.interfaceCount).any {
                 dev.getInterface(it).interfaceClass == UsbConstants.USB_CLASS_PRINTER

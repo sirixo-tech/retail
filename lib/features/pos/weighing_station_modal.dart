@@ -163,14 +163,18 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
           ? item.plu!.trim()
           : item.sku.replaceAll(RegExp(r'\D'), '').padLeft(4, '0');
       final ean13 = PosPrinterService.buildWeightEan13(plu: plu, weightKg: kg);
-      final bytes = PosPrinterService.buildWeightLabelEscPos(
-        storeName: widget.session.storeName,
-        itemName: item.name,
+      final bytes = await widget.api.compileWeightLabelEscPos(
+        storeId: widget.session.storeId,
+        name: item.name,
+        sku: item.sku,
+        barcode: ean13,
         plu: plu,
         weightKg: kg,
         ratePerKgPaise: item.sellingPricePaise,
+        sellingPricePaise: item.sellingPricePaise,
         totalPaise: totalPaise,
-        paperMm: 58,
+        paperWidthMm: 58,
+        copies: 1,
       );
       final msg = await PosPrinterService.printRawBytes(
         config: widget.printerConfig,
@@ -179,7 +183,7 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
         storeId: widget.session.storeId,
         copiesOverride: 1,
         kind: 'label',
-        purpose: 'raw_escpos',
+        purpose: 'label',
       );
       if (mounted) {
         setState(() {

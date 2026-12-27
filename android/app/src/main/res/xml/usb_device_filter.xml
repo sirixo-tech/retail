@@ -2,14 +2,21 @@
 <resources>
     <!-- USB Printer Class (0x07) -->
     <usb-device class="7" />
-    <!-- Common ESC/POS Thermal Printer Vendors (Epson, Star, Bixolon, Rongta, Xprinter, Gprinter, Hoin, Sunmi) -->
-    <usb-device vendor-id="1208" />
-    <usb-device vendor-id="1305" />
-    <usb-device vendor-id="5380" />
-    <usb-device vendor-id="1155" />
-    <usb-device vendor-id="1046" />
-    <usb-device vendor-id="1659" />
-    <usb-device vendor-id="6790" />
-    <usb-device vendor-id="10473" />
-    <usb-device vendor-id="1157" />
+    <!-- Common ESC/POS Thermal Printer Vendors (Epson, Star, Bixolon, Rongta, Xprinter, Gprinter, Hoin, Sunmi, TVS, Custom, SNBC, USB-Serial Bridges) -->
+    <usb-device vendor-id="1208" />  <!-- 0x04B8 Epson -->
+    <usb-device vendor-id="1305" />  <!-- 0x0519 Star Micronics -->
+    <usb-device vendor-id="5380" />  <!-- 0x1504 Bixolon -->
+    <usb-device vendor-id="1155" />  <!-- 0x0483 STMicroelectronics -->
+    <usb-device vendor-id="1046" />  <!-- 0x0416 Winbond / Nuvoton -->
+    <usb-device vendor-id="1659" />  <!-- 0x067B Prolific -->
+    <usb-device vendor-id="6790" />  <!-- 0x1A86 QinHeng CH340 -->
+    <usb-device vendor-id="10473" /> <!-- 0x28E9 GD32 -->
+    <usb-device vendor-id="1157" />  <!-- 0x0485 POS Thermal -->
+    <usb-device vendor-id="4070" />  <!-- 0x0FE6 ICS Advent / TVS RP-3200 -->
+    <usb-device vendor-id="1027" />  <!-- 0x0403 FTDI -->
+    <usb-device vendor-id="4292" />  <!-- 0x10C4 Silicon Labs CP210x -->
+    <usb-device vendor-id="8137" />  <!-- 0x1FC9 NXP -->
+    <usb-device vendor-id="3540" />  <!-- 0x0DD4 Custom -->
+    <usb-device vendor-id="5455" />  <!-- 0x154F SNBC -->
+    <usb-device vendor-id="8401" />  <!-- 0x20D1 Simtech / Rongta -->
 </resources>
