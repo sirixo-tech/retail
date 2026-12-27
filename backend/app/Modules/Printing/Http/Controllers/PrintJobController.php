@@ -205,7 +205,11 @@ class PrintJobController
                         if ($hasClaimedAtCol) {
                             $q->orWhere(function ($sub) use ($leaseExpiredBeforeSweep): void {
                                 $sub->where('status', PrintJobStatus::CLAIMED->value)
-                                    ->where('claimed_at', '<', $leaseExpiredBeforeSweep);
+                                    ->where('claimed_at', '<', $leaseExpiredBeforeSweep)
+                                    ->where(function ($agentQ): void {
+                                        $agentQ->whereNull('claimed_by_agent')
+                                            ->orWhere('claimed_by_agent', 'not like', 'pos-app%');
+                                    });
                             });
                         }
                     })
@@ -251,7 +255,11 @@ class PrintJobController
                     if ($shouldClaim && $hasClaimedAtCol) {
                         $q->orWhere(function ($sub) use ($leaseExpiredBefore): void {
                             $sub->where('status', PrintJobStatus::CLAIMED->value)
-                                ->where('claimed_at', '<', $leaseExpiredBefore);
+                                ->where('claimed_at', '<', $leaseExpiredBefore)
+                                ->where(function ($agentQ): void {
+                                    $agentQ->whereNull('claimed_by_agent')
+                                        ->orWhere('claimed_by_agent', 'not like', 'pos-app%');
+                                });
                         });
                     }
                 });
@@ -314,6 +322,11 @@ class PrintJobController
                 $commandPlan = null;
                 if (! empty($row->command_plan)) {
                     $commandPlan = is_string($row->command_plan) ? json_decode($row->command_plan, true) : (array) $row->command_plan;
+                }
+
+                // Never allow browser pollers to claim a `direct_local` job owned by pos_app.
+                if ($shouldClaim && is_array($commandPlan) && (($commandPlan['metadata']['client_print_mode'] ?? null) === 'direct_local')) {
+                    continue;
                 }
 
                 // Secondary agent-handled filter for legacy rows without printer_id column
@@ -383,11 +396,14 @@ class PrintJobController
             'department_id' => ['nullable', 'uuid'],
             'cut' => ['nullable', 'in:none,full,partial'],
             'drawer' => ['nullable', 'boolean'],
-            'purpose' => ['nullable', 'string', 'in:sale,reprint,test,store_copy,customer_receipt,raw_escpos,packing_slip,label,report,shift_report,credit_note,void_slip,estimate,cash_drawer'],
+            'purpose' => ['nullable', 'string', 'max:40'],
             'copy_type' => ['nullable', 'string', 'in:store_copy,customer_receipt,all'],
             'command_plan' => ['nullable', 'array'],
             'payload' => ['nullable', 'array'],
             'copies' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
 
         $storeId = $data['store_id'] ?? $this->storeId($request);
@@ -398,6 +414,58 @@ class PrintJobController
         $tenantId = $this->resolveTenantId($request);
         if ($denied = $this->assertStoreAccess($request, (string) $storeId, $tenantId)) {
             return $denied;
+        }
+
+        $clientPrintMode = ReceiptDispatch::normalizeClientPrintMode($data['client_print_mode'] ?? null);
+        $agentId = isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null;
+        $paperWidthMm = isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null;
+        $payload = is_array($data['payload'] ?? null) ? $data['payload'] : [];
+        $purpose = isset($data['purpose']) ? trim((string) $data['purpose']) : null;
+
+        // 0. Explicit Void Slip compilation (works with sale_id and/or payload)
+        if ($purpose === 'void_slip') {
+            $saleRow = null;
+            if (! empty($data['sale_id'])) {
+                $saleQuery = DB::table('sales')->where('id', $data['sale_id']);
+                if ($tenantId) {
+                    $saleQuery->where('tenant_id', $tenantId);
+                }
+                $saleRow = $saleQuery->first();
+            }
+            $targetStoreId = ($saleRow && ! empty($saleRow->store_id)) ? (string) $saleRow->store_id : (string) $storeId;
+            if ($targetStoreId !== (string) $storeId) {
+                if ($denied = $this->assertStoreAccess($request, $targetStoreId, $tenantId)) {
+                    return $denied;
+                }
+            }
+            $voidJobs = app(ReceiptDispatch::class)->forVoid(
+                storeId: $targetStoreId,
+                voidPayload: [
+                    'sale_id' => $saleRow ? (string) $saleRow->id : ($data['sale_id'] ?? null),
+                    'sale_number' => (string) ($payload['bill_number'] ?? $payload['sale_number'] ?? $saleRow?->number ?? 'BILL'),
+                    'counter_id' => $saleRow?->counter_id ?? ($payload['counter_id'] ?? null),
+                    'total_paise' => (int) ($payload['amount_reversed_paise'] ?? $payload['total_paise'] ?? $saleRow?->total_paise ?? 0),
+                    'reason' => (string) ($payload['reason'] ?? 'Voided at POS'),
+                    'staff_name' => (string) ($payload['cashier_name'] ?? $payload['staff_name'] ?? $request->user()?->name ?? 'Supervisor'),
+                ],
+                force: true,
+                clientPrintMode: $clientPrintMode,
+                claimedByAgent: $agentId,
+                paperWidthMm: $paperWidthMm,
+            );
+            if ($voidJobs !== []) {
+                $serialized = ReceiptDispatch::serializePrintJobs($voidJobs);
+
+                return ApiResponse::ok([
+                    'id' => $voidJobs[0]->id,
+                    'status' => $voidJobs[0]->status,
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
+                ], 201);
+            }
+
+            return ApiResponse::error('print.skipped', 'No void slip could be compiled.', 422);
         }
 
         // 1. Order reprint via unified ReceiptDispatch (adds *** DUPLICATE REPRINT *** watermark!)
@@ -440,6 +508,9 @@ class PrintJobController
                 overridePrinterId: $data['printer_id'] ?? null,
                 overrideDrawer: $explicitDrawer,
                 overrideCut: $explicitCut,
+                clientPrintMode: $clientPrintMode,
+                claimedByAgent: $agentId,
+                paperWidthMm: $paperWidthMm,
             );
             if ($jobs !== []) {
                 AuditLog::write(
@@ -449,11 +520,14 @@ class PrintJobController
                     (string) $data['order_id'],
                     ['store_id' => $storeId, 'copy_type' => $data['copy_type'] ?? 'store_copy', 'jobs_count' => count($jobs)],
                 );
+                $serialized = ReceiptDispatch::serializePrintJobs($jobs);
 
                 return ApiResponse::ok([
                     'id' => $jobs[0]->id,
                     'status' => $jobs[0]->status,
-                    'jobs' => array_map(fn ($j) => ['id' => $j->id, 'purpose' => $j->purpose, 'status' => $j->status], $jobs),
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
                 ], 201);
             }
 
@@ -478,7 +552,7 @@ class PrintJobController
 
             $copyMode = $data['copy_type'] ?? null;
             if (! $copyMode) {
-                $copyMode = ($data['purpose'] ?? null) === 'store_copy' ? 'store_copy' : 'customer_receipt';
+                $copyMode = $purpose === 'store_copy' ? 'store_copy' : 'customer_receipt';
             }
 
             $explicitDrawer = array_key_exists('drawer', $data) && $data['drawer'] !== null
@@ -499,6 +573,9 @@ class PrintJobController
                 overridePrinterId: $data['printer_id'] ?? null,
                 overrideDrawer: $explicitDrawer,
                 overrideCut: $explicitCut,
+                clientPrintMode: $clientPrintMode,
+                claimedByAgent: $agentId,
+                paperWidthMm: $paperWidthMm,
             );
 
             if ($jobs !== []) {
@@ -509,34 +586,150 @@ class PrintJobController
                     (string) $data['sale_id'],
                     ['store_id' => $storeId, 'copy_type' => $copyMode, 'jobs_count' => count($jobs)],
                 );
+                $serialized = ReceiptDispatch::serializePrintJobs($jobs);
 
                 return ApiResponse::ok([
                     'id' => $jobs[0]->id,
                     'status' => $jobs[0]->status,
-                    'jobs' => array_map(fn ($j) => ['id' => $j->id, 'purpose' => $j->purpose, 'status' => $j->status], $jobs),
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
                 ], 201);
             }
 
             return ApiResponse::error('print.skipped', 'No print job could be queued for this sale.', 422);
         }
 
-        // 3. Test print job via unified ReceiptDispatch::forTestPrint()
-        if (($data['purpose'] ?? null) === 'test') {
+        // 3. Test print job via unified ReceiptDispatch::forTestPrint() (supports printer_id: null in direct_local)
+        if ($purpose === 'test') {
             $storeModel = Store::query()->withoutGlobalScopes()->find($storeId);
-            $printerModel = $this->resolveTargetPrinter((string) $storeId, $data['printer_id'] ?? null, 'receipt');
+            if (! $storeModel) {
+                return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+            }
+            $requestedPrinterId = $data['printer_id'] ?? null;
+            $printerModel = null;
+            if (! empty($requestedPrinterId) && ! str_starts_with((string) $requestedPrinterId, 'prn-')) {
+                $printerModel = Printer::withoutGlobalScopes()
+                    ->where('id', $requestedPrinterId)
+                    ->where('store_id', $storeId)
+                    ->whereNull('deleted_at')
+                    ->where('is_active', true)
+                    ->first();
+                if (! $printerModel) {
+                    return ApiResponse::error('resource.not_found', 'Printer not found for this store.', 404);
+                }
+            } elseif ($clientPrintMode !== 'direct_local') {
+                $printerModel = $this->resolveTargetPrinter((string) $storeId, $requestedPrinterId, 'receipt');
+            }
             if ($ssrfDenied = $this->validatePrinterModelTarget($printerModel)) {
                 return $ssrfDenied;
             }
-            if ($storeModel && $printerModel) {
-                $job = app(ReceiptDispatch::class)->forTestPrint($printerModel, $storeModel);
-            } else {
-                $job = $this->jobCreator->createTestJob((string) $storeId, $data['printer_id'] ?? null);
-            }
+            $job = app(ReceiptDispatch::class)->forTestPrint(
+                $printerModel,
+                $storeModel,
+                $clientPrintMode,
+                $agentId,
+                $paperWidthMm,
+            );
+            $serialized = ReceiptDispatch::serializePrintJobs([$job]);
 
             return ApiResponse::ok([
                 'id' => $job->id,
                 'status' => $job->status,
+                'job' => $serialized[0],
+                'jobs' => $serialized,
+                'print_jobs' => $serialized,
             ], 201);
+        }
+
+        // 3B. Server-compiled POS Report (`purpose: 'report'`)
+        if ($purpose === 'report') {
+            $storeModel = Store::query()->withoutGlobalScopes()->find($storeId);
+            if (! $storeModel) {
+                return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+            }
+            $jobs = app(ReceiptDispatch::class)->forPosReport(
+                $storeModel,
+                $payload,
+                $clientPrintMode,
+                $agentId,
+                $paperWidthMm,
+            );
+            if ($jobs !== []) {
+                $serialized = ReceiptDispatch::serializePrintJobs($jobs);
+
+                return ApiResponse::ok([
+                    'id' => $jobs[0]->id,
+                    'status' => $jobs[0]->status,
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
+                ], 201);
+            }
+
+            return ApiResponse::error('print.skipped', 'No report print job could be compiled.', 422);
+        }
+
+        // 3C. Server-compiled Estimate / Proforma Slip (`purpose: 'estimate'`)
+        if ($purpose === 'estimate') {
+            $storeModel = Store::query()->withoutGlobalScopes()->find($storeId);
+            if (! $storeModel) {
+                return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+            }
+            $jobs = app(ReceiptDispatch::class)->forEstimate(
+                $storeModel,
+                $payload,
+                $clientPrintMode,
+                $agentId,
+                $paperWidthMm,
+            );
+            if ($jobs !== []) {
+                $serialized = ReceiptDispatch::serializePrintJobs($jobs);
+
+                return ApiResponse::ok([
+                    'id' => $jobs[0]->id,
+                    'status' => $jobs[0]->status,
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
+                ], 201);
+            }
+
+            return ApiResponse::error('print.skipped', 'No estimate print job could be compiled.', 422);
+        }
+
+        // 3D. Server-compiled Shift X / Z Report (`purpose: 'shift_report'`)
+        if ($purpose === 'shift_report') {
+            $storeModel = Store::query()->withoutGlobalScopes()->find($storeId);
+            if (! $storeModel) {
+                return ApiResponse::error('resource.not_found', 'Store not found.', 404);
+            }
+            $shiftId = isset($payload['shift_id']) && trim((string) $payload['shift_id']) !== ''
+                ? trim((string) $payload['shift_id'])
+                : null;
+            $reportKind = (string) ($payload['report_kind'] ?? 'X');
+            $jobs = app(ReceiptDispatch::class)->forShiftReport(
+                $storeModel,
+                $shiftId,
+                $reportKind,
+                $payload,
+                $clientPrintMode,
+                $agentId,
+                $paperWidthMm,
+            );
+            if ($jobs !== []) {
+                $serialized = ReceiptDispatch::serializePrintJobs($jobs);
+
+                return ApiResponse::ok([
+                    'id' => $jobs[0]->id,
+                    'status' => $jobs[0]->status,
+                    'job' => $serialized[0],
+                    'jobs' => $serialized,
+                    'print_jobs' => $serialized,
+                ], 201);
+            }
+
+            return ApiResponse::error('print.skipped', 'No shift report print job could be compiled.', 422);
         }
 
         // Resolve target printer for generic/raw/label jobs
@@ -602,7 +795,20 @@ class PrintJobController
             }
         }
 
+        $isDirectLocal = $clientPrintMode === 'direct_local';
+        $claimedAgentName = $agentId ?: 'pos-app-direct';
+        if (is_array($commandPlan)) {
+            $meta = is_array($commandPlan['metadata'] ?? null) ? $commandPlan['metadata'] : [];
+            $meta['client_print_mode'] = $clientPrintMode;
+            if ($isDirectLocal) {
+                $meta['claimed_by_agent'] = $claimedAgentName;
+            }
+            $commandPlan['metadata'] = $meta;
+        }
+
         $id = (string) Str::uuid7();
+        $nowTs = now();
+        $initialStatus = $isDirectLocal ? PrintJobStatus::CLAIMED->value : PrintJobStatus::QUEUED->value;
         $insertRow = [
             'id' => $id,
             'tenant_id' => $tenantId,
@@ -612,11 +818,11 @@ class PrintJobController
             'command_plan' => $commandPlan ? json_encode($commandPlan) : null,
             'cut' => $data['cut'] ?? 'partial',
             'drawer' => (bool) ($data['drawer'] ?? false),
-            'status' => PrintJobStatus::QUEUED->value,
+            'status' => $initialStatus,
             'purpose' => $data['purpose'] ?? ($data['kind'] === 'label' ? 'label' : 'sale'),
             'retry_count' => 0,
-            'created_at' => now(),
-            'updated_at' => now(),
+            'created_at' => $nowTs,
+            'updated_at' => $nowTs,
         ];
         if (Schema::hasColumn('print_jobs', 'printer_id')) {
             $insertRow['printer_id'] = $resolvedPrinterId;
@@ -627,18 +833,33 @@ class PrintJobController
         if (Schema::hasColumn('print_jobs', 'trigger_source')) {
             $insertRow['trigger_source'] = $data['purpose'] ?? 'manual';
         }
+        if ($isDirectLocal) {
+            if (Schema::hasColumn('print_jobs', 'claimed_at')) {
+                $insertRow['claimed_at'] = $nowTs;
+            }
+            if (Schema::hasColumn('print_jobs', 'claimed_by_agent')) {
+                $insertRow['claimed_by_agent'] = $claimedAgentName;
+            }
+        }
         if (Schema::hasColumn('print_jobs', 'expires_at')) {
             $storeForTtl = Store::query()->withoutGlobalScopes()->find($storeId);
             $insertRow['expires_at'] = ReceiptDispatch::resolveJobExpiresAt($storeForTtl);
         }
         DB::table('print_jobs')->insert($insertRow);
 
-        ReceiptDispatch::notifyStoreQueue((string) $storeId);
+        if (! $isDirectLocal) {
+            ReceiptDispatch::notifyStoreQueue((string) $storeId);
+        }
+
+        $serialized = ReceiptDispatch::serializePrintJobs([(object) array_merge($insertRow, ['command_plan' => $commandPlan])]);
 
         return ApiResponse::ok([
             'id' => $id,
             'printer_id' => $resolvedPrinterId,
-            'status' => PrintJobStatus::QUEUED->value,
+            'status' => $initialStatus,
+            'job' => $serialized[0],
+            'jobs' => $serialized,
+            'print_jobs' => $serialized,
         ], 201);
     }
 
@@ -657,11 +878,9 @@ class PrintJobController
 
         $tenantId = $this->resolveTenantId($request);
 
-        $jobModelQuery = PrintJob::query()->where('id', $job);
-        if ($tenantId) {
-            $jobModelQuery->where('tenant_id', $tenantId);
-        }
-        $jobModel = $jobModelQuery->first();
+        $jobModel = $tenantId
+            ? PrintJob::withoutGlobalScopes()->where('id', $job)->where('tenant_id', $tenantId)->first()
+            : PrintJob::query()->where('id', $job)->first();
 
         if (! $jobModel) {
             return ApiResponse::error('resource.not_found', 'Print job not found.', 404);
@@ -676,13 +895,30 @@ class PrintJobController
         }
 
         if ($status === 'failed') {
-            $this->failureHandler->handleFailure($jobModel, $failureReason);
+            $isDirectLocal = is_array($jobModel->command_plan)
+                && (($jobModel->command_plan['metadata']['client_print_mode'] ?? null) === 'direct_local');
+
+            if ($isDirectLocal) {
+                $jobModel->status = PrintJobStatus::FAILED->value;
+                $jobModel->failure_reason = $failureReason;
+                if (Schema::hasColumn('print_jobs', 'next_retry_at')) {
+                    $jobModel->next_retry_at = null;
+                }
+                if (Schema::hasColumn('print_jobs', 'claimed_at')) {
+                    $jobModel->claimed_at = null;
+                    $jobModel->claimed_by_agent = null;
+                }
+                $jobModel->save();
+            } else {
+                $this->failureHandler->handleFailure($jobModel, $failureReason);
+            }
 
             return ApiResponse::ok(['id' => $job, 'status' => 'failed', 'failure_reason' => $failureReason]);
         }
 
+        $ackedAt = now();
         $jobModel->status = PrintJobStatus::PRINTED->value;
-        $jobModel->acknowledged_at = now();
+        $jobModel->acknowledged_at = $ackedAt;
         $jobModel->failure_reason = null;
         if (Schema::hasColumn('print_jobs', 'next_retry_at')) {
             $jobModel->next_retry_at = null;
@@ -699,10 +935,14 @@ class PrintJobController
         if (is_string($printedPrinterId) && $printedPrinterId !== '') {
             DB::table('printers')
                 ->where('id', $printedPrinterId)
-                ->update(['last_printed_at' => now(), 'updated_at' => now()]);
+                ->update(['last_printed_at' => $ackedAt, 'updated_at' => $ackedAt]);
         }
 
-        return ApiResponse::ok(['id' => $job, 'status' => PrintJobStatus::PRINTED->value]);
+        return ApiResponse::ok([
+            'id' => $job,
+            'status' => PrintJobStatus::PRINTED->value,
+            'acknowledged_at' => $ackedAt->toIso8601String(),
+        ]);
     }
 
     /**

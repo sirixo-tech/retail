@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -251,6 +255,199 @@ func TestDispatch6000BytePacedTransportsFidelity(t *testing.T) {
 		mu.Unlock()
 		if !bytes.HasSuffix(body, payload) {
 			t.Fatalf("CUPS IPP 6000B payload suffix mismatch (body len=%d)", len(body))
+		}
+	})
+}
+
+func TestContainsRasterEscPos(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{
+			name: "GS v 0 compact raster bitmap",
+			data: []byte{0x1B, 0x40, 0x1D, 0x76, 0x30, 0x00, 0x08, 0x00, 0x02, 0x00, 0xFF, 0xFF},
+			want: true,
+		},
+		{
+			name: "ESC star 24-dot bit-image",
+			data: []byte{0x1B, 0x40, 0x1B, 0x33, 0x18, 0x1B, 0x2A, 0x21, 0x10, 0x00, 0xAA},
+			want: true,
+		},
+		{
+			name: "NV stored logo FS p 1 0 (not raster)",
+			data: []byte{0x1B, 0x40, 0x1C, 0x70, 0x01, 0x00, 'H', 'I', '\n'},
+			want: false,
+		},
+		{
+			name: "plain text receipt",
+			data: []byte("\x1B@SELFX RETAIL\nTOTAL Rs.100.00\n\x1DV\x42\x03"),
+			want: false,
+		},
+		{
+			name: "empty bytes",
+			data: nil,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := containsRasterEscPos(tc.data); got != tc.want {
+				t.Fatalf("containsRasterEscPos(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRasterSettlePauseSerializedWorker(t *testing.T) {
+	origPause := rasterSettlePause
+	rasterSettlePause = 65 * time.Millisecond
+	t.Cleanup(func() {
+		rasterSettlePause = origPause
+	})
+
+	gsV0Payload := []byte{0x1B, 0x40, 0x1D, 0x76, 0x30, 0x00, 0x02, 0x00, 0x01, 0x00, 0xFF, 0xAA, 0x0A, 0x1D, 0x56, 0x42, 0x03}
+	textPayload := []byte("\x1B@STORE COPY\n1 x Milk\n\x1DV\x41\x03")
+
+	t.Run("settleAfterRasterDispatch sleeps only for non-dryrun raster payloads", func(t *testing.T) {
+		start := time.Now()
+		settleAfterRasterDispatch(gsV0Payload, false)
+		if elapsed := time.Since(start); elapsed < 55*time.Millisecond {
+			t.Fatalf("expected >=55ms settle pause for GS v 0 raster, got %v", elapsed)
+		}
+
+		startDry := time.Now()
+		settleAfterRasterDispatch(gsV0Payload, true)
+		if elapsed := time.Since(startDry); elapsed >= 40*time.Millisecond {
+			t.Fatalf("expected no settle pause in dry-run mode, got %v", elapsed)
+		}
+
+		startText := time.Now()
+		settleAfterRasterDispatch(textPayload, false)
+		if elapsed := time.Since(startText); elapsed >= 40*time.Millisecond {
+			t.Fatalf("expected no settle pause for text-only receipt, got %v", elapsed)
+		}
+	})
+
+	t.Run("pollCloudOnce enforces raster settle pause between Copy 1 and Copy 2 on same printer", func(t *testing.T) {
+		resetTestState(t)
+		host, port, received := startMockTCPPrinter(t)
+
+		type arrival struct {
+			at   time.Time
+			data []byte
+		}
+		arrivals := make(chan arrival, 2)
+		go func() {
+			for i := 0; i < 2; i++ {
+				got := <-received
+				arrivals <- arrival{at: time.Now(), data: got}
+			}
+		}()
+
+		cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/agent/print-jobs/poll" {
+				writeJSON(w, http.StatusOK, map[string]interface{}{
+					"data": map[string]interface{}{
+						"printer_id": "prn-tvs",
+						"scope":      "store",
+						"jobs": []map[string]interface{}{
+							{
+								"id":     "job-raster-copy-1",
+								"cut":    "partial",
+								"drawer": false,
+								"command_plan": map[string]interface{}{
+									"format": "escpos",
+									"data":   base64.StdEncoding.EncodeToString(gsV0Payload),
+									"metadata": map[string]interface{}{
+										"printer_ip":   host,
+										"printer_port": port,
+									},
+								},
+							},
+							{
+								"id":     "job-text-copy-2",
+								"cut":    "full",
+								"drawer": false,
+								"command_plan": map[string]interface{}{
+									"format": "escpos",
+									"data":   base64.StdEncoding.EncodeToString(textPayload),
+									"metadata": map[string]interface{}{
+										"printer_ip":   host,
+										"printer_port": port,
+									},
+								},
+							},
+						},
+					},
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"data": map[string]string{"status": "printed"}})
+		}))
+		t.Cleanup(cloudSrv.Close)
+
+		ok, count, _ := pollCloudOnce(context.Background(), cloudSrv.Client(), state, cloudSrv.URL, "tok-settle-test", "agent-test", "store")
+		if !ok || count != 2 {
+			t.Fatalf("pollCloudOnce failed: ok=%v count=%d", ok, count)
+		}
+		state.workerPool.WaitIdle()
+
+		first := <-arrivals
+		second := <-arrivals
+		gap := second.at.Sub(first.at)
+		if gap < 50*time.Millisecond {
+			t.Fatalf("expected Copy 2 to wait >=50ms after raster Copy 1, got gap=%v", gap)
+		}
+		if !bytes.Equal(first.data, gsV0Payload) {
+			t.Fatalf("Copy 1 bytes mismatch: got %d bytes, want %d", len(first.data), len(gsV0Payload))
+		}
+		if !bytes.Equal(second.data, textPayload) {
+			t.Fatalf("Copy 2 bytes mismatch: got %d bytes, want %d", len(second.data), len(textPayload))
+		}
+	})
+
+	t.Run("handlePrint enforces raster settle pause for non-dryrun raster job", func(t *testing.T) {
+		resetTestState(t)
+		host, port, received := startMockTCPPrinter(t)
+		token := "tok-bridge-raster-123456"
+		state.mu.Lock()
+		state.authorizedTokens[token] = true
+		state.mu.Unlock()
+
+		payloadBody, _ := json.Marshal(map[string]interface{}{
+			"job_id":       "bridge-raster-job-1",
+			"printer_ip":   host,
+			"printer_port": port,
+			"command_plan": map[string]interface{}{
+				"format": "escpos",
+				"data":   base64.StdEncoding.EncodeToString(gsV0Payload),
+			},
+		})
+		req := httptest.NewRequest(http.MethodPost, "/print", bytes.NewReader(payloadBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Device-Token", token)
+		rec := httptest.NewRecorder()
+
+		start := time.Now()
+		handlePrint(rec, req)
+		elapsed := time.Since(start)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("handlePrint expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if elapsed < 55*time.Millisecond {
+			t.Fatalf("expected handlePrint raster settle pause >=55ms, got %v", elapsed)
+		}
+		select {
+		case got := <-received:
+			if !bytes.Equal(got, gsV0Payload) {
+				t.Fatalf("handlePrint bytes mismatch")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for mock TCP printer bytes")
 		}
 	})
 }

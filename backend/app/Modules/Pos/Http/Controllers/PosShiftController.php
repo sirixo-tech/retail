@@ -140,6 +140,9 @@ class PosShiftController
             'denominations' => ['nullable', 'array'],
             'denominations.*.value_paise' => ['required', 'integer', 'in:200000,50000,20000,10000,5000,2000,1000,500,200,100'],
             'denominations.*.count' => ['required', 'integer', 'min:0', 'max:10000'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
         if (! empty($data['denominations'])) {
             $counted = 0;
@@ -219,25 +222,34 @@ class PosShiftController
             'difference_paise' => $data['actual_cash_paise'] - $expected['expected_paise'],
         ];
 
+        $closePayload['print_jobs'] = [];
         try {
-            $zJobs = app(ReceiptDispatch::class)->forShiftClose((string) $model->id, array_merge($closePayload, [
-                'counter_id' => $open->counter_id ?? null,
-                'opened_at' => ! empty($open->opened_at)
-                    ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->timezone($storeTz)->format('d M Y, h:i A')
-                    : '',
-                'closed_at' => $closedAt->copy()->timezone($storeTz)->format('d M Y, h:i A'),
-                'cashier_name' => $summaryBeforeClose['opened_by_name'] ?? ($request->user()?->name ?? 'Staff'),
-                'paid_in_paise' => $expected['paid_in_paise'],
-                'paid_out_paise' => $expected['paid_out_paise'],
-                'sales_this_shift_paise' => $summaryBeforeClose['sales_this_shift_paise'] ?? $expected['sales_paise'],
-                'paid_orders_count' => $summaryBeforeClose['paid_orders_count'] ?? 0,
-                'by_payment_method' => $summaryBeforeClose['by_payment_method'] ?? [],
-                'discount_paise' => $summaryBeforeClose['breakdown']['discount_paise'] ?? 0,
-                'refunds_count' => $summaryBeforeClose['breakdown']['refunds_count'] ?? 0,
-                'refunds_paise' => $summaryBeforeClose['breakdown']['refunds_paise'] ?? 0,
-            ]));
+            $zJobs = app(ReceiptDispatch::class)->forShiftClose(
+                storeId: (string) $model->id,
+                shiftPayload: array_merge($closePayload, [
+                    'counter_id' => $open->counter_id ?? null,
+                    'opened_at' => ! empty($open->opened_at)
+                        ? Carbon::parse((string) $open->opened_at, config('app.timezone', 'UTC'))->timezone($storeTz)->format('d M Y, h:i A')
+                        : '',
+                    'closed_at' => $closedAt->copy()->timezone($storeTz)->format('d M Y, h:i A'),
+                    'cashier_name' => $summaryBeforeClose['opened_by_name'] ?? ($request->user()?->name ?? 'Staff'),
+                    'paid_in_paise' => $expected['paid_in_paise'],
+                    'paid_out_paise' => $expected['paid_out_paise'],
+                    'sales_this_shift_paise' => $summaryBeforeClose['sales_this_shift_paise'] ?? $expected['sales_paise'],
+                    'paid_orders_count' => $summaryBeforeClose['paid_orders_count'] ?? 0,
+                    'by_payment_method' => $summaryBeforeClose['by_payment_method'] ?? [],
+                    'discount_paise' => $summaryBeforeClose['breakdown']['discount_paise'] ?? 0,
+                    'refunds_count' => $summaryBeforeClose['breakdown']['refunds_count'] ?? 0,
+                    'refunds_paise' => $summaryBeforeClose['breakdown']['refunds_paise'] ?? 0,
+                ]),
+                force: false,
+                clientPrintMode: (string) ($data['client_print_mode'] ?? 'cloud_agent'),
+                claimedByAgent: isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null,
+                paperWidthMm: isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null,
+            );
             if ($zJobs !== []) {
                 $closePayload['print_job_ids'] = array_map(fn ($j) => (string) $j->id, $zJobs);
+                $closePayload['print_jobs'] = ReceiptDispatch::serializePrintJobs($zJobs);
             }
         } catch (\Throwable $e) {
             Log::warning('Shift close Z-report print dispatch failed', [

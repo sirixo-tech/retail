@@ -63,11 +63,14 @@ class PrintSaleReceiptListener
                             ->exists()
                     );
 
-                if ($hasPrinterSetup || $hasActivePrinter || $hasProfile || $hasWarehouseOrTerminal) {
+                if ($event->clientPrintMode === 'direct_local' || $hasPrinterSetup || $hasActivePrinter || $hasProfile || $hasWarehouseOrTerminal) {
                     $this->receiptDispatch->forSale(
                         $event->saleId,
                         $event->storeId,
-                        $event->skipCustomerReceipt
+                        $event->skipCustomerReceipt,
+                        $event->clientPrintMode,
+                        $event->claimedByAgent,
+                        $event->paperWidthMm,
                     );
                 }
             };

@@ -13,6 +13,7 @@ use App\Modules\Printing\Models\PrintJob;
 use App\Modules\Printing\Services\PairingService;
 use App\Modules\Printing\Services\PrintJobFailureHandler;
 use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Modules\Printing\Services\TemplateCompiler;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
@@ -157,7 +158,11 @@ class PrintAgentController extends Controller
                     $q->whereIn('status', [PrintJobStatus::QUEUED->value, PrintJobStatus::PENDING->value])
                         ->orWhere(function ($sub) use ($leaseExpiredBefore): void {
                             $sub->where('status', PrintJobStatus::CLAIMED->value)
-                                ->where('claimed_at', '<', $leaseExpiredBefore);
+                                ->where('claimed_at', '<', $leaseExpiredBefore)
+                                ->where(function ($agentQ): void {
+                                    $agentQ->whereNull('claimed_by_agent')
+                                        ->orWhere('claimed_by_agent', 'not like', 'pos-app%');
+                                });
                         });
                 })
                 ->whereNotNull('expires_at')
@@ -186,7 +191,11 @@ class PrintAgentController extends Controller
                     $q->whereIn('status', [PrintJobStatus::QUEUED->value, PrintJobStatus::PENDING->value])
                         ->orWhere(function ($sub) use ($leaseExpiredBefore): void {
                             $sub->where('status', PrintJobStatus::CLAIMED->value)
-                                ->where('claimed_at', '<', $leaseExpiredBefore);
+                                ->where('claimed_at', '<', $leaseExpiredBefore)
+                                ->where(function ($agentQ): void {
+                                    $agentQ->whereNull('claimed_by_agent')
+                                        ->orWhere('claimed_by_agent', 'not like', 'pos-app%');
+                                });
                         });
                 })
                 ->where(function ($q) use ($now): void {
@@ -249,6 +258,11 @@ class PrintAgentController extends Controller
             $matched = [];
             foreach ($candidates as $job) {
                 $plan = is_string($job->command_plan) ? (json_decode($job->command_plan, true) ?: []) : (array) $job->command_plan;
+
+                // Never double-print jobs claimed for direct_local printing by pos_app.
+                if (($plan['metadata']['client_print_mode'] ?? null) === 'direct_local') {
+                    continue;
+                }
 
                 // Secondary safety check for legacy rows where `printer_id` column was null
                 if (! $isHubMode && empty($job->printer_id)) {
@@ -581,6 +595,32 @@ class PrintAgentController extends Controller
         Cache::put($key, $merged, now()->addSeconds(90));
     }
 
+    private function resolveAuthTenantId(Request $request): string
+    {
+        $fromToken = trim((string) ($request->attributes->get('token_tenant_id') ?? ''));
+        if ($fromToken !== '') {
+            return $fromToken;
+        }
+        $fromCtx = trim((string) (app(TenantContext::class)->id() ?? ''));
+        if ($fromCtx !== '') {
+            return $fromCtx;
+        }
+        if ($request->hasSession()) {
+            $fromSession = trim((string) ($request->session()->get('tenant_id') ?? ''));
+            if ($fromSession !== '') {
+                return $fromSession;
+            }
+        }
+        if ($request->user()) {
+            $fromProfile = DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id');
+            if ($fromProfile) {
+                return (string) $fromProfile;
+            }
+        }
+
+        return '';
+    }
+
     /**
      * Real Cash Drawer Kick: enqueues a single PrintJob(drawer: true, data: '') carrying full
      * target printer connection metadata so the agent/printer triggers exactly ONE pulse (no double-kick!).
@@ -588,7 +628,7 @@ class PrintAgentController extends Controller
      */
     public function kickCashDrawer(Request $request, string $storeId): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->attributes->get('token_tenant_id') ?: '');
+        $tenantId = $this->resolveAuthTenantId($request);
         $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -700,11 +740,11 @@ class PrintAgentController extends Controller
     }
 
     /**
-     * Compile ZPL-II & TSPL2 barcode / weighing-scale labels for thermal label printers.
+     * Compile ZPL-II, TSPL2, and thermal ESC/POS barcode / weighing-scale labels.
      */
     public function compileLabel(Request $request, string $storeId, ZplDriver $zpl, TsplDriver $tspl): JsonResponse
     {
-        $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->attributes->get('token_tenant_id') ?: '');
+        $tenantId = $this->resolveAuthTenantId($request);
         $store = Store::query()->where('id', $storeId)->where('tenant_id', $tenantId)->first();
         if (! $store) {
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
@@ -722,9 +762,15 @@ class PrintAgentController extends Controller
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:120'],
-            'barcode' => ['required', 'string', 'max:64'],
+            'sku' => ['nullable', 'string', 'max:64'],
+            'barcode' => ['nullable', 'string', 'max:64'],
+            'plu' => ['nullable', 'string', 'max:32'],
+            'weight_kg' => ['nullable', 'numeric', 'min:0', 'max:9999'],
+            'rate_per_kg_paise' => ['nullable', 'integer', 'min:0'],
+            'total_paise' => ['nullable', 'integer', 'min:0'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
             'symbology' => ['nullable', 'in:EAN13,EAN8,UPCA,CODE128,CODE39'],
-            'driver' => ['nullable', 'in:zpl,tspl,both'],
+            'driver' => ['nullable', 'in:zpl,tspl,escpos,both,all'],
             'mrp_paise' => ['nullable', 'integer', 'min:0'],
             'selling_price_paise' => ['nullable', 'integer', 'min:0'],
             'net_weight' => ['nullable', 'string', 'max:40'],
@@ -734,14 +780,204 @@ class PrintAgentController extends Controller
             'copies' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
 
-        $payload = array_merge($data, ['store_name' => $store->name]);
-        $driver = (string) ($data['driver'] ?? 'both');
+        $barcode = trim((string) ($data['barcode'] ?? ''));
+        $plu = trim((string) ($data['plu'] ?? ''));
+        $sku = trim((string) ($data['sku'] ?? ''));
+        $weightKg = array_key_exists('weight_kg', $data) && $data['weight_kg'] !== null
+            ? (float) $data['weight_kg']
+            : null;
+
+        if ($barcode === '' && $plu !== '' && $weightKg !== null) {
+            $barcode = $this->buildWeightEan13($plu, $weightKg);
+        } elseif ($barcode === '' && $sku !== '') {
+            $barcode = $sku;
+        } elseif ($barcode === '' && $plu !== '') {
+            $barcode = $plu;
+        }
+        if ($barcode === '') {
+            return ApiResponse::error('validation.failed', 'A barcode, PLU, or SKU is required to compile a label.', 422);
+        }
+
+        $netWeight = trim((string) ($data['net_weight'] ?? ''));
+        if ($netWeight === '' && $weightKg !== null) {
+            $netWeight = number_format($weightKg, 3).' kg';
+        }
+
+        $ratePerKgPaise = isset($data['rate_per_kg_paise']) ? (int) $data['rate_per_kg_paise'] : null;
+        $totalPaise = isset($data['total_paise']) ? (int) $data['total_paise'] : null;
+        $sellingPricePaise = isset($data['selling_price_paise'])
+            ? (int) $data['selling_price_paise']
+            : ($totalPaise ?? $ratePerKgPaise);
+        $mrpPaise = isset($data['mrp_paise']) ? (int) $data['mrp_paise'] : null;
+        $paperWidthMm = (int) ($data['paper_width_mm'] ?? 58);
+        $copies = max(1, min(100, (int) ($data['copies'] ?? 1)));
+
+        $symbology = strtoupper((string) ($data['symbology'] ?? (preg_match('/^\d{13}$/', $barcode) ? 'EAN13' : 'CODE128')));
+        $payload = array_merge($data, [
+            'store_name' => $store->name,
+            'barcode' => $barcode,
+            'symbology' => $symbology,
+            'net_weight' => $netWeight !== '' ? $netWeight : null,
+            'selling_price_paise' => $sellingPricePaise,
+            'copies' => $copies,
+        ]);
+        $driver = strtolower((string) ($data['driver'] ?? 'both'));
+
+        $escposBase64 = $this->compileThermalLabelEscpos(
+            storeName: (string) $store->name,
+            name: (string) $data['name'],
+            barcode: $barcode,
+            symbology: $symbology,
+            paperWidthMm: $paperWidthMm,
+            copies: min(20, $copies),
+            weightKg: $weightKg,
+            netWeight: $netWeight,
+            ratePerKgPaise: $ratePerKgPaise,
+            totalPaise: $totalPaise,
+            sellingPricePaise: $sellingPricePaise,
+            mrpPaise: $mrpPaise,
+            plu: $plu,
+            sku: $sku,
+            packedDate: trim((string) ($data['packed_date'] ?? '')),
+            expiryDate: trim((string) ($data['expiry_date'] ?? '')),
+            fssai: trim((string) ($data['fssai'] ?? ($store->fssai_number ?? ''))),
+        );
 
         return ApiResponse::ok([
-            'symbology' => strtoupper((string) ($data['symbology'] ?? (preg_match('/^\d{13}$/', $data['barcode']) ? 'EAN13' : 'CODE128'))),
-            'zpl' => in_array($driver, ['zpl', 'both'], true) ? $zpl->compileProductLabel($payload) : null,
-            'tspl' => in_array($driver, ['tspl', 'both'], true) ? $tspl->compileProductLabel($payload) : null,
+            'symbology' => $symbology,
+            'barcode' => $barcode,
+            'zpl' => in_array($driver, ['zpl', 'both', 'all'], true) ? $zpl->compileProductLabel($payload) : null,
+            'tspl' => in_array($driver, ['tspl', 'both', 'all'], true) ? $tspl->compileProductLabel($payload) : null,
+            'escpos_base64' => $escposBase64,
+            'command_plan' => [
+                'format' => 'escpos',
+                'data' => $escposBase64,
+                'metadata' => [
+                    'paper_width_mm' => $paperWidthMm,
+                    'symbology' => $symbology,
+                    'barcode' => $barcode,
+                    'copies' => $copies,
+                ],
+            ],
         ]);
+    }
+
+    private function buildWeightEan13(string $plu, float $weightKg): string
+    {
+        $pluDigits = str_pad(substr(preg_replace('/\D/', '', $plu) ?? '0', -5), 5, '0', STR_PAD_LEFT);
+        $grams = max(0, min(99999, (int) round($weightKg * 1000)));
+        $gramsDigits = str_pad((string) $grams, 5, '0', STR_PAD_LEFT);
+        $base12 = '20'.$pluDigits.$gramsDigits;
+
+        $sum = 0;
+        for ($i = 0; $i < 12; $i++) {
+            $d = (int) $base12[$i];
+            $sum += ($i % 2 === 0) ? $d : ($d * 3);
+        }
+        $check = (10 - ($sum % 10)) % 10;
+
+        return $base12.$check;
+    }
+
+    private function isValidEan13(string $code): bool
+    {
+        if (preg_match('/^\d{13}$/', $code) !== 1) {
+            return false;
+        }
+        $sum = 0;
+        for ($i = 0; $i < 12; $i++) {
+            $d = (int) $code[$i];
+            $sum += ($i % 2 === 0) ? $d : ($d * 3);
+        }
+
+        return ((10 - ($sum % 10)) % 10) === (int) $code[12];
+    }
+
+    private function compileThermalLabelEscpos(
+        string $storeName,
+        string $name,
+        string $barcode,
+        string $symbology,
+        int $paperWidthMm,
+        int $copies,
+        ?float $weightKg,
+        string $netWeight,
+        ?int $ratePerKgPaise,
+        ?int $totalPaise,
+        ?int $sellingPricePaise,
+        ?int $mrpPaise,
+        string $plu,
+        string $sku,
+        string $packedDate,
+        string $expiryDate,
+        string $fssai,
+    ): string {
+        $escposSym = ($symbology === 'EAN13' && $this->isValidEan13($barcode))
+            ? 'EAN13'
+            : (in_array($symbology, ['CODE39', 'UPCA'], true) ? $symbology : 'CODE128');
+
+        $blocks = [
+            ['type' => 'text', 'content' => '{{store_name}}', 'align' => 'center', 'size' => 'sm'],
+            ['type' => 'text', 'content' => '{{name}}', 'align' => 'center', 'weight' => 'bold', 'size' => 'md'],
+        ];
+
+        if ($weightKg !== null) {
+            $weightParts = ['WT: '.number_format($weightKg, 3).' kg'];
+            if ($ratePerKgPaise !== null && $ratePerKgPaise > 0) {
+                $weightParts[] = 'Rate: Rs.'.number_format($ratePerKgPaise / 100, 2).'/kg';
+            }
+            $blocks[] = ['type' => 'text', 'content' => implode(' | ', $weightParts), 'align' => 'center', 'size' => 'sm'];
+
+            $finalPaise = $totalPaise ?? ($ratePerKgPaise !== null ? (int) round($ratePerKgPaise * $weightKg) : ($sellingPricePaise ?? 0));
+            $blocks[] = ['type' => 'text', 'content' => 'TOTAL Rs.'.number_format($finalPaise / 100, 2), 'align' => 'center', 'weight' => 'bold', 'size' => 'lg'];
+        } else {
+            $priceBits = [];
+            if ($mrpPaise !== null && $mrpPaise > 0) {
+                $priceBits[] = 'MRP Rs.'.number_format($mrpPaise / 100, 2);
+            }
+            if ($sellingPricePaise !== null && $sellingPricePaise > 0) {
+                $priceBits[] = 'Price Rs.'.number_format($sellingPricePaise / 100, 2);
+            }
+            if ($priceBits !== []) {
+                $blocks[] = ['type' => 'text', 'content' => implode('  ', $priceBits), 'align' => 'center', 'weight' => 'bold', 'size' => 'md'];
+            }
+            if ($netWeight !== '') {
+                $blocks[] = ['type' => 'text', 'content' => 'Net Wt: '.$netWeight, 'align' => 'center', 'size' => 'sm'];
+            }
+        }
+
+        $metaBits = array_filter([
+            $plu !== '' ? 'PLU:'.$plu : null,
+            $sku !== '' ? 'SKU:'.$sku : null,
+            $packedDate !== '' ? 'PKD:'.$packedDate : null,
+            $expiryDate !== '' ? 'EXP:'.$expiryDate : null,
+            $fssai !== '' ? 'FSSAI:'.$fssai : null,
+        ]);
+        if ($metaBits !== []) {
+            $blocks[] = ['type' => 'text', 'content' => implode('  ', $metaBits), 'align' => 'center', 'size' => 'sm'];
+        }
+
+        $blocks[] = ['type' => 'barcode', 'data' => '{{barcode}}', 'barcodeType' => $escposSym, 'symbology' => $escposSym, 'height' => 54];
+        $blocks[] = ['type' => 'cut', 'mode' => 'partial'];
+
+        $plan = app(TemplateCompiler::class)->compileCustom(
+            ['paper_width_mm' => $paperWidthMm, 'blocks' => $blocks],
+            'en',
+            [
+                '_escpos_codepage' => 'PC437',
+                'store_name' => $storeName,
+                'name' => $name,
+                'barcode' => $barcode,
+            ],
+            'escpos',
+        );
+
+        $singleBytes = base64_decode($plan->data, true);
+        if (! is_string($singleBytes) || $singleBytes === '') {
+            return $plan->data;
+        }
+
+        return base64_encode(str_repeat($singleBytes, max(1, $copies)));
     }
 
     /**

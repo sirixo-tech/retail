@@ -180,6 +180,9 @@ class SaleController
             'terminal_id' => ['nullable', 'uuid'],
             'coupon_code' => ['nullable', 'string', 'max:64'],
             'skip_cloud_customer_receipt' => ['nullable', 'boolean'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
 
         try {
@@ -302,6 +305,9 @@ class SaleController
                 (bool) ($data['skip_cloud_customer_receipt'] ?? false),
                 $data['coupon_code'] ?? null,
                 (int) ($data['shipping_paise'] ?? 0),
+                (string) ($data['client_print_mode'] ?? 'cloud_agent'),
+                isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null,
+                isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null,
             );
         } catch (RuntimeException $e) {
             if ($e->getMessage() === 'gift_card.code_required') {
@@ -369,47 +375,17 @@ class SaleController
 
         $saleId = is_array($sale) ? (string) ($sale['id'] ?? '') : '';
         if (is_array($sale) && $saleId !== '' && Schema::hasTable('print_jobs')) {
-            $hasPrinterCol = Schema::hasColumn('print_jobs', 'printer_id');
             $hasSequenceCol = Schema::hasColumn('print_jobs', 'sequence');
-            $selectCols = ['id', 'kind', 'sale_id', 'command_plan', 'cut', 'drawer', 'status', 'purpose', 'failure_reason', 'created_at'];
-            if ($hasPrinterCol) {
-                $selectCols[] = 'printer_id';
-            }
-            if ($hasSequenceCol) {
-                $selectCols[] = 'sequence';
-            }
             $jobQuery = DB::table('print_jobs')
                 ->where('tenant_id', $model->tenant_id)
                 ->where('store_id', $model->id)
                 ->where('sale_id', $saleId)
-                ->whereIn('status', ['queued', 'pending'])
-                ->orderBy('created_at', 'asc');
+                ->whereIn('status', ['queued', 'pending', 'claimed', 'printing', 'processing']);
             if ($hasSequenceCol) {
                 $jobQuery->orderBy('sequence', 'asc');
             }
-            $sale['print_jobs'] = $jobQuery->get($selectCols)->map(static function ($row) use ($hasPrinterCol, $hasSequenceCol): array {
-                $commandPlan = null;
-                if (! empty($row->command_plan)) {
-                    $commandPlan = is_string($row->command_plan) ? json_decode($row->command_plan, true) : (array) $row->command_plan;
-                }
-
-                return [
-                    'id' => (string) $row->id,
-                    'kind' => (string) $row->kind,
-                    'sale_id' => $row->sale_id ? (string) $row->sale_id : null,
-                    'printer_id' => ($hasPrinterCol && ! empty($row->printer_id))
-                        ? (string) $row->printer_id
-                        : ($commandPlan['printer_id'] ?? null),
-                    'sequence' => $hasSequenceCol ? (int) ($row->sequence ?? 1) : 1,
-                    'command_plan' => $commandPlan,
-                    'cut' => $row->cut,
-                    'drawer' => (bool) $row->drawer,
-                    'status' => (string) $row->status,
-                    'purpose' => (string) ($row->purpose ?? 'sale'),
-                    'failure_reason' => $row->failure_reason,
-                    'created_at' => $row->created_at,
-                ];
-            })->values()->all();
+            $jobQuery->orderBy('created_at', 'asc');
+            $sale['print_jobs'] = ReceiptDispatch::serializePrintJobs($jobQuery->get());
         }
 
         return ApiResponse::ok($sale, 201);
@@ -809,6 +785,9 @@ class SaleController
             'lines.*.sale_line_id' => ['required', 'uuid'],
             'lines.*.qty' => ['required', 'numeric', 'gt:0'],
             'lines.*.condition' => ['nullable', 'string', 'in:saleable,quarantined,damaged,write_off'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
 
         try {
@@ -819,6 +798,7 @@ class SaleController
             return ApiResponse::error('validation.failed', $e->getMessage(), $status);
         }
 
+        $note['print_jobs'] = [];
         try {
             $saleLinesMap = DB::table('sale_lines')->where('sale_id', $row->id)->get()->keyBy('id');
             $printLines = [];
@@ -835,22 +815,30 @@ class SaleController
                 ];
             }
             $customer = ! empty($row->customer_id) ? DB::table('customers')->where('id', $row->customer_id)->first() : null;
-            $returnJobs = app(ReceiptDispatch::class)->forReturn((string) $row->store_id, [
-                'credit_note_id' => $note['id'] ?? null,
-                'credit_note_number' => $note['number'] ?? 'CN',
-                'sale_id' => (string) $row->id,
-                'sale_number' => (string) ($row->number ?? ''),
-                'counter_id' => $row->counter_id ?? null,
-                'reason' => $data['reason'],
-                'total_paise' => (int) ($note['total_paise'] ?? 0),
-                'lines' => $printLines,
-                'customer_name' => $customer->name ?? '',
-                'customer_phone' => $customer->phone_e164 ?? '',
-                'staff_name' => $request->user()?->name ?? 'Staff',
-                'refund_mode' => 'POS REFUND',
-            ]);
+            $returnJobs = app(ReceiptDispatch::class)->forReturn(
+                storeId: (string) $row->store_id,
+                returnPayload: [
+                    'credit_note_id' => $note['id'] ?? null,
+                    'credit_note_number' => $note['number'] ?? 'CN',
+                    'sale_id' => (string) $row->id,
+                    'sale_number' => (string) ($row->number ?? ''),
+                    'counter_id' => $row->counter_id ?? null,
+                    'reason' => $data['reason'],
+                    'total_paise' => (int) ($note['total_paise'] ?? 0),
+                    'lines' => $printLines,
+                    'customer_name' => $customer->name ?? '',
+                    'customer_phone' => $customer->phone_e164 ?? '',
+                    'staff_name' => $request->user()?->name ?? 'Staff',
+                    'refund_mode' => strtoupper(str_replace('_', ' ', (string) ($data['refund_method'] ?? 'POS REFUND'))),
+                ],
+                force: false,
+                clientPrintMode: (string) ($data['client_print_mode'] ?? 'cloud_agent'),
+                claimedByAgent: isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null,
+                paperWidthMm: isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null,
+            );
             if ($returnJobs !== []) {
                 $note['print_job_ids'] = array_map(fn ($j) => (string) $j->id, $returnJobs);
+                $note['print_jobs'] = ReceiptDispatch::serializePrintJobs($returnJobs);
             }
         } catch (\Throwable $e) {
             Log::warning('Return credit note print dispatch failed', [
@@ -1353,6 +1341,9 @@ class SaleController
         }
         $data = $request->validate([
             'reason' => ['required', 'string', 'max:160'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
         try {
             $updated = $this->voids->handle($tenantId, $sale, $data['reason']);
@@ -1375,18 +1366,27 @@ class SaleController
             return ApiResponse::error($e->getMessage(), $message, $status);
         }
 
+        $updated['print_jobs'] = [];
         if ($saleRow) {
             try {
-                $voidJobs = app(ReceiptDispatch::class)->forVoid((string) $saleRow->store_id, [
-                    'sale_id' => (string) $saleRow->id,
-                    'sale_number' => (string) ($saleRow->number ?? ''),
-                    'counter_id' => $saleRow->counter_id ?? null,
-                    'total_paise' => (int) ($saleRow->total_paise ?? 0),
-                    'reason' => $data['reason'],
-                    'staff_name' => $request->user()?->name ?? 'Supervisor',
-                ]);
+                $voidJobs = app(ReceiptDispatch::class)->forVoid(
+                    storeId: (string) $saleRow->store_id,
+                    voidPayload: [
+                        'sale_id' => (string) $saleRow->id,
+                        'sale_number' => (string) ($saleRow->number ?? ''),
+                        'counter_id' => $saleRow->counter_id ?? null,
+                        'total_paise' => (int) ($saleRow->total_paise ?? 0),
+                        'reason' => $data['reason'],
+                        'staff_name' => $request->user()?->name ?? 'Supervisor',
+                    ],
+                    force: false,
+                    clientPrintMode: (string) ($data['client_print_mode'] ?? 'cloud_agent'),
+                    claimedByAgent: isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null,
+                    paperWidthMm: isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null,
+                );
                 if ($voidJobs !== []) {
                     $updated['print_job_ids'] = array_map(fn ($j) => (string) $j->id, $voidJobs);
+                    $updated['print_jobs'] = ReceiptDispatch::serializePrintJobs($voidJobs);
                 }
             } catch (\Throwable $e) {
                 Log::warning('Void slip print dispatch failed', [

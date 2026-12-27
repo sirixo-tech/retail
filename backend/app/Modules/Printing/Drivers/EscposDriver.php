@@ -65,11 +65,11 @@ class EscposDriver implements PrintDriver
         };
     }
 
-    public const THERMAL_LOGO_MODES = ['esc_star_24', 'gs_v_0_compact', 'nv_logo', 'off'];
+    public const THERMAL_LOGO_MODES = ['gs_v_0_compact', 'esc_star_24', 'nv_logo', 'off'];
 
-    public const DEFAULT_THERMAL_LOGO_MODE = 'esc_star_24';
+    public const DEFAULT_THERMAL_LOGO_MODE = 'gs_v_0_compact';
 
-    public const MAX_THERMAL_LOGO_BYTES = 2048;
+    public const MAX_THERMAL_LOGO_BYTES = 1536;
 
     public static function normalizeThermalLogoMode(mixed $raw): string
     {
@@ -629,11 +629,11 @@ class EscposDriver implements PrintDriver
                 $cropW = $bounds['w'];
                 $cropH = $bounds['h'];
 
-                // Strictly cap thermal logo dimensions so total raster payload stays <= 2,048 bytes
-                // and NEVER overflows 4 KB USB receive buffers (e.g., TVS RP 3200 LITE):
-                // 56/58mm -> <= 192x48px, 80mm+ -> <= 256x64px.
-                $maxDotsWidth = $paperWidthMm <= 60 ? 192 : 256;
-                $maxDotsHeight = $paperWidthMm <= 60 ? 48 : 64;
+                // Strictly cap thermal logo dimensions so total raster payload stays <= 1,536 bytes
+                // and NEVER overflows 4 KB USB receive buffers (e.g., TVS RP 3200/3220/3230):
+                // 56/58mm -> <= 192x48px, 80mm+ -> <= 224x48px.
+                $maxDotsWidth = $paperWidthMm <= 60 ? 192 : 224;
+                $maxDotsHeight = 48;
                 $requestedMaxW = isset($block->maxWidth) ? (int) $block->maxWidth : $maxDotsWidth;
                 $requestedMaxH = isset($block->maxHeight) ? (int) $block->maxHeight : $maxDotsHeight;
                 $targetMaxW = max(16, min($maxDotsWidth, $requestedMaxW));
@@ -643,7 +643,13 @@ class EscposDriver implements PrintDriver
                 $dstW = max(8, min($targetMaxW, (int) round($cropW * $scale)));
                 $dstH = max(8, min($targetMaxH, (int) round($cropH * $scale)));
 
-                // Enforce hard <= 2,048-byte wire ceiling (including ESC/POS framing headers) across all aspect ratios.
+                // Align GS v 0 raster width cleanly to a multiple of 8 dots so widthBytes = $dstW / 8
+                // has zero partial-byte trailing pad ambiguity on TVS RP-3200/3220/3230 firmwares.
+                if ($logoMode === 'gs_v_0_compact') {
+                    $dstW = max(8, (int) (floor($dstW / 8) * 8));
+                }
+
+                // Enforce hard <= 1,536-byte wire ceiling (including ESC/POS framing headers) across all aspect ratios.
                 while (
                     $this->estimateThermalLogoWireBytes($dstW, $dstH, $logoMode) > self::MAX_THERMAL_LOGO_BYTES
                     && ($dstW > 16 || $dstH > 16)
@@ -651,8 +657,19 @@ class EscposDriver implements PrintDriver
                     $scale *= 0.94;
                     $nextW = max(8, min($targetMaxW, (int) floor($cropW * $scale)));
                     $nextH = max(8, min($targetMaxH, (int) floor($cropH * $scale)));
+                    if ($logoMode === 'gs_v_0_compact') {
+                        $nextW = max(8, (int) (floor($nextW / 8) * 8));
+                    }
                     if ($nextW === $dstW && $nextH === $dstH) {
-                        if ($dstW >= $dstH && $dstW > 8) {
+                        if ($logoMode === 'gs_v_0_compact') {
+                            if ($dstW >= $dstH && $dstW >= 16) {
+                                $nextW = $dstW - 8;
+                            } elseif ($dstH > 8) {
+                                $nextH = $dstH - 1;
+                            } else {
+                                break;
+                            }
+                        } elseif ($dstW >= $dstH && $dstW > 8) {
                             $nextW = $dstW - 1;
                         } elseif ($dstH > 8) {
                             $nextH = $dstH - 1;
@@ -817,7 +834,7 @@ class EscposDriver implements PrintDriver
     {
         if ($mode === 'gs_v_0_compact') {
             $widthBytes = (int) ceil($width / 8);
-            $bands = (int) ceil($height / 24);
+            $bands = (int) ceil($height / 16);
 
             return ($bands * 8) + ($widthBytes * $height);
         }
@@ -871,7 +888,7 @@ class EscposDriver implements PrintDriver
     }
 
     /**
-     * Emit compact GS v 0 raster bands (<= 24 rows/band, total payload strictly <= 2,048 bytes).
+     * Emit compact GS v 0 raster bands (<= 16 rows/band, <= 448 bytes/band, total payload strictly <= 1,536 bytes).
      *
      * @param  array<int, array<int, bool>>  $bitmap
      */
@@ -900,7 +917,7 @@ class EscposDriver implements PrintDriver
         $printer->setJustification($align);
         $xL = $widthBytes & 0xFF;
         $xH = ($widthBytes >> 8) & 0xFF;
-        $bandMaxRows = 24;
+        $bandMaxRows = 16;
         $connector = $printer->getPrintConnector();
         for ($bandY = 0; $bandY < $dstH; $bandY += $bandMaxRows) {
             $rowsInBand = min($bandMaxRows, $dstH - $bandY);

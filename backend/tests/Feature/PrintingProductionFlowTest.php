@@ -254,8 +254,9 @@ class PrintingProductionFlowTest extends TestCase
         // 58mm rule width = 32 dashes in Font A (NEVER 48 dashes!)
         $this->assertStringContainsString(str_repeat('-', 32)."\n", $rawEscpos);
         $this->assertStringNotContainsString(str_repeat('-', 48), $rawEscpos);
-        // B1-06: Default thermal logo uses safe ESC * 33 24-dot command (<= 2KB) + real GS V cut command
-        $this->assertStringContainsString("\x1B\x2A\x21", $rawEscpos);
+        // Default thermal logo uses safe GS v 0 compact raster (<= 1,536B, 16-row bands) + real GS V cut command
+        $this->assertStringContainsString("\x1D\x76\x30\x00", $rawEscpos);
+        $this->assertStringNotContainsString("\x1B\x2A", $rawEscpos);
         $this->assertStringContainsString("\x1D\x56", $rawEscpos);
 
         // 1B. Cash POS Sale -> Split jobs kick cash drawer ONCE (first job only)!

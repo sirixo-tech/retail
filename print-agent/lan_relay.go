@@ -369,6 +369,9 @@ func handleRelayPrint(w http.ResponseWriter, r *http.Request, s *AgentState) {
 	var dispatchErr error
 	s.workerPool.SubmitAndWait(targetSummary, func() {
 		usedTransport, dispatchErr = dispatchPayload(finalBytes, target)
+		if dispatchErr == nil {
+			settleAfterRasterDispatch(finalBytes, target.DryRun)
+		}
 	})
 
 	durationMs := int(time.Since(start).Milliseconds())
@@ -690,7 +693,7 @@ async function refreshStatus(){
     const res = await fetch("/status");
     const d = await res.json();
     currentPaused = Boolean(d.paused);
-    document.getElementById("version-tag").textContent = "v" + (d.version || "2.4.0") + " · scope=" + (d.scope || "store");
+    document.getElementById("version-tag").textContent = "v" + (d.version || "2.5.0") + " · scope=" + (d.scope || "store");
     const pill = document.getElementById("status-pill");
     pill.className = "pill " + (currentPaused ? "paused" : "online");
     document.getElementById("status-text").textContent = currentPaused ? "Paused" : (d.cloud_connected ? "Online · Cloud Connected" : "Online");

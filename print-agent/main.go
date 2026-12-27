@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	AgentVersion     = "2.4.0"
+	AgentVersion     = "2.5.0"
 	processedJobsTTL = 24 * time.Hour
 )
 
@@ -38,6 +38,7 @@ var (
 	cloudPollSuccessInterval = 150 * time.Millisecond
 	cloudHeartbeatInterval   = 20 * time.Second
 	cloudDiagLogInterval     = 30 * time.Second
+	rasterSettlePause        = 250 * time.Millisecond
 	cloudPollErrorBackoffs   = []time.Duration{
 		1 * time.Second,
 		2 * time.Second,
@@ -1442,6 +1443,9 @@ func handlePrint(w http.ResponseWriter, r *http.Request) {
 	var dispatchErr error
 	state.workerPool.SubmitAndWait(targetKey, func() {
 		usedTransport, dispatchErr = dispatchPayload(finalBytes, target)
+		if dispatchErr == nil {
+			settleAfterRasterDispatch(finalBytes, target.DryRun)
+		}
 	})
 	if dispatchErr != nil {
 		duration := int(time.Since(start).Milliseconds())
@@ -2523,6 +2527,7 @@ func pollCloudOnce(ctx context.Context, client *http.Client, s *AgentState, clou
 			s.recordPrintOutcome("cloud", job.ID, targetKey, usedTransport, true, len(finalBytes), durationMs, "")
 			log.Printf("[CLOUD] Job %s printed via %s (%d bytes)", job.ID, usedTransport, len(finalBytes))
 			s.EnqueueAck(cloudURL, deviceToken, agentID, scope, job.ID, "printed", "")
+			settleAfterRasterDispatch(finalBytes, target.DryRun)
 		})
 		if !submitted {
 			s.finishJob(job.ID, false)

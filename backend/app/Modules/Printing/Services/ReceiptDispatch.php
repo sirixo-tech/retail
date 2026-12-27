@@ -72,7 +72,60 @@ class ReceiptDispatch
     public static function containsRasterLogo(string $rawEscposBytes): bool
     {
         return str_contains($rawEscposBytes, "\x1D\x76\x30")
-            || str_contains($rawEscposBytes, "\x1B\x2A\x21");
+            || str_contains($rawEscposBytes, "\x1B\x2A");
+    }
+
+    public static function normalizeClientPrintMode(?string $raw): string
+    {
+        return strtolower(trim((string) $raw)) === 'direct_local'
+            ? 'direct_local'
+            : 'cloud_agent';
+    }
+
+    /**
+     * Serialize PrintJob models/rows into the canonical unified `print_jobs[]` response payload.
+     *
+     * @param  iterable<int, PrintJob|object>  $jobs
+     * @return list<array<string, mixed>>
+     */
+    public static function serializePrintJobs(iterable $jobs): array
+    {
+        $out = [];
+        foreach ($jobs as $job) {
+            $rawPlan = $job->command_plan ?? null;
+            $commandPlan = is_string($rawPlan)
+                ? (json_decode($rawPlan, true) ?: null)
+                : (is_array($rawPlan) ? $rawPlan : null);
+
+            $createdAt = $job->created_at ?? null;
+            if ($createdAt instanceof \DateTimeInterface) {
+                $createdAt = $createdAt->format(\DateTimeInterface::ATOM);
+            } elseif ($createdAt !== null) {
+                $createdAt = (string) $createdAt;
+            }
+
+            $out[] = [
+                'id' => (string) $job->id,
+                'kind' => (string) ($job->kind ?? DocumentKind::RECEIPT->value),
+                'sale_id' => ! empty($job->sale_id) ? (string) $job->sale_id : null,
+                'order_id' => ! empty($job->order_id)
+                    ? (string) $job->order_id
+                    : (is_array($commandPlan) && ! empty($commandPlan['order_id']) ? (string) $commandPlan['order_id'] : null),
+                'printer_id' => ! empty($job->printer_id)
+                    ? (string) $job->printer_id
+                    : (is_array($commandPlan) && ! empty($commandPlan['printer_id']) ? (string) $commandPlan['printer_id'] : null),
+                'sequence' => (int) ($job->sequence ?? 1),
+                'command_plan' => $commandPlan,
+                'cut' => (string) ($job->cut ?? 'partial'),
+                'drawer' => (bool) ($job->drawer ?? false),
+                'status' => (string) ($job->status ?? PrintJobStatus::QUEUED->value),
+                'purpose' => (string) ($job->purpose ?? 'sale'),
+                'failure_reason' => $job->failure_reason ?? null,
+                'created_at' => $createdAt,
+            ];
+        }
+
+        return $out;
     }
 
     public function __construct(
@@ -148,9 +201,29 @@ class ReceiptDispatch
         return null;
     }
 
-    public function forSale(string $saleId, string $storeId, bool $skipCustomerReceipt = false): void
-    {
-        $this->forSaleCopy($saleId, $storeId, 'all', false, null, $skipCustomerReceipt, 'pos_sale');
+    public function forSale(
+        string $saleId,
+        string $storeId,
+        bool $skipCustomerReceipt = false,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): void {
+        $this->forSaleCopy(
+            $saleId,
+            $storeId,
+            'all',
+            false,
+            null,
+            $skipCustomerReceipt,
+            'pos_sale',
+            null,
+            null,
+            null,
+            $clientPrintMode,
+            $claimedByAgent,
+            $paperWidthMm,
+        );
     }
 
     /**
@@ -166,13 +239,17 @@ class ReceiptDispatch
         string $triggerSource = 'pos_sale',
         ?string $overridePrinterId = null,
         ?bool $overrideDrawer = null,
-        ?string $overrideCut = null
+        ?string $overrideCut = null,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
     ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $store = Store::query()->withoutGlobalScopes()->find($storeId);
         if (! $store) {
             return [];
         }
-        if (! $force && ! $this->hasPrintableSetup($store, 'pos')) {
+        if (! $force && $mode !== 'direct_local' && ! $this->hasPrintableSetup($store, 'pos')) {
             return [];
         }
 
@@ -205,12 +282,38 @@ class ReceiptDispatch
             overridePrinterId: $overridePrinterId,
             overrideDrawer: $overrideDrawer,
             overrideCut: $overrideCut,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
         );
     }
 
-    public function forOrder(Store $store, string $orderId, string $channel, ?Store $brandStore = null): void
-    {
-        $this->forOrderCopy($store, $orderId, $channel, 'all', false, null, $brandStore, 'order_placed', []);
+    public function forOrder(
+        Store $store,
+        string $orderId,
+        string $channel,
+        ?Store $brandStore = null,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): void {
+        $this->forOrderCopy(
+            $store,
+            $orderId,
+            $channel,
+            'all',
+            false,
+            null,
+            $brandStore,
+            'order_placed',
+            [],
+            null,
+            null,
+            null,
+            $clientPrintMode,
+            $claimedByAgent,
+            $paperWidthMm,
+        );
     }
 
     /**
@@ -229,8 +332,12 @@ class ReceiptDispatch
         array $handoverOptions = [],
         ?string $overridePrinterId = null,
         ?bool $overrideDrawer = null,
-        ?string $overrideCut = null
+        ?string $overrideCut = null,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
     ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         // Match orders where this location is EITHER the selling store OR the allocated fulfilling warehouse.
         $order = DB::table('orders')
             ->where('id', $orderId)
@@ -256,7 +363,7 @@ class ReceiptDispatch
             }
         }
 
-        if (! $force && ! $this->hasPrintableSetup($store, $channel, $brandStore)) {
+        if (! $force && $mode !== 'direct_local' && ! $this->hasPrintableSetup($store, $channel, $brandStore)) {
             return [];
         }
 
@@ -285,6 +392,9 @@ class ReceiptDispatch
             overridePrinterId: $overridePrinterId,
             overrideDrawer: $overrideDrawer,
             overrideCut: $overrideCut,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
         );
     }
 
@@ -292,8 +402,14 @@ class ReceiptDispatch
      * Compile and queue a real test receipt using the store's live /printer-setup blocks,
      * logo, brand name, resolved paper width, barcode, UPI QR, and local store timezone.
      */
-    public function forTestPrint(Printer $printer, Store $store): PrintJob
-    {
+    public function forTestPrint(
+        ?Printer $printer,
+        Store $store,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): PrintJob {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $settings = is_array($store->settings) ? $store->settings : [];
         $printerCfg = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
         $posChannel = is_array($printerCfg['channels']['pos'] ?? null) ? $printerCfg['channels']['pos'] : [];
@@ -344,7 +460,7 @@ class ReceiptDispatch
             customer: 'Walk-in Test Customer',
             payment: 'Payment: CASH Rs.200.00 | Change: Rs.45.00',
             extra: [
-                'register_cashier_line' => 'TEST PRINT | Printer: '.$printer->name,
+                'register_cashier_line' => 'TEST PRINT | Printer: '.($printer?->name ?: 'Direct Thermal Printer'),
                 'gst_breakup_text' => 'GST 5.0%: Taxbl '.$this->money(14762).' CGST '.$this->money(369).' SGST '.$this->money(369),
                 'items_qty_summary_line' => 'Items: 2 | Total Qty: 3',
                 'savings_highlight_line' => '',
@@ -365,13 +481,15 @@ class ReceiptDispatch
             extraMeta: [
                 'test_print' => true,
             ],
+            overridePaperWidthMm: $paperWidthMm,
+            clientPrintMode: $mode,
         );
 
         return $this->persistPrintJob(
             store: $store,
             purpose: 'test',
             plan: $planned['plan'],
-            printerId: (string) $printer->id,
+            printerId: $printer ? (string) $printer->id : null,
             saleId: null,
             orderId: null,
             departmentId: null,
@@ -379,6 +497,8 @@ class ReceiptDispatch
             cut: 'partial',
             sequence: 1,
             triggerSource: 'test_print',
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
         );
     }
 
@@ -389,8 +509,15 @@ class ReceiptDispatch
      * @param  array<string, mixed>  $returnPayload
      * @return list<PrintJob>
      */
-    public function forReturn(string $storeId, array $returnPayload, bool $force = false): array
-    {
+    public function forReturn(
+        string $storeId,
+        array $returnPayload,
+        bool $force = false,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $store = Store::query()->withoutGlobalScopes()->find($storeId);
         if (! $store) {
             return [];
@@ -406,7 +533,7 @@ class ReceiptDispatch
         if (! $force && ! $autoPrintReturn) {
             return [];
         }
-        if (! $force && ! $this->hasPrintableSetup($store, 'pos')) {
+        if (! $force && $mode !== 'direct_local' && ! $this->hasPrintableSetup($store, 'pos')) {
             return [];
         }
 
@@ -540,6 +667,9 @@ class ReceiptDispatch
             channel: 'pos',
             channelConfig: $posChannel,
             isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
         );
 
         return $job ? [$job] : [];
@@ -552,8 +682,15 @@ class ReceiptDispatch
      * @param  array<string, mixed>  $shiftPayload
      * @return list<PrintJob>
      */
-    public function forShiftClose(string $storeId, array $shiftPayload, bool $force = false): array
-    {
+    public function forShiftClose(
+        string $storeId,
+        array $shiftPayload,
+        bool $force = false,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $store = Store::query()->withoutGlobalScopes()->find($storeId);
         if (! $store) {
             return [];
@@ -569,7 +706,7 @@ class ReceiptDispatch
         if (! $force && ! $autoPrintShiftZ) {
             return [];
         }
-        if (! $force && ! $this->hasPrintableSetup($store, 'pos')) {
+        if (! $force && $mode !== 'direct_local' && ! $this->hasPrintableSetup($store, 'pos')) {
             return [];
         }
 
@@ -681,6 +818,9 @@ class ReceiptDispatch
             channel: 'pos',
             channelConfig: $posChannel,
             isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
         );
 
         return $job ? [$job] : [];
@@ -688,13 +828,21 @@ class ReceiptDispatch
 
     /**
      * Dispatch a Void Confirmation Slip.
-     * Auto-print is OFF by default (`channels.pos.auto_print_void ?? false`).
+     * Auto-print is OFF by default in cloud_agent mode (`channels.pos.auto_print_void ?? false`),
+     * and ON by default in direct_local mode unless explicitly disabled in channel config.
      *
      * @param  array<string, mixed>  $voidPayload
      * @return list<PrintJob>
      */
-    public function forVoid(string $storeId, array $voidPayload, bool $force = false): array
-    {
+    public function forVoid(
+        string $storeId,
+        array $voidPayload,
+        bool $force = false,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $store = Store::query()->withoutGlobalScopes()->find($storeId);
         if (! $store) {
             return [];
@@ -706,11 +854,11 @@ class ReceiptDispatch
 
         $autoPrintVoid = array_key_exists('auto_print_void', $posChannel)
             ? (bool) $posChannel['auto_print_void']
-            : false;
+            : ($mode === 'direct_local');
         if (! $force && ! $autoPrintVoid) {
             return [];
         }
-        if (! $force && ! $this->hasPrintableSetup($store, 'pos')) {
+        if (! $force && $mode !== 'direct_local' && ! $this->hasPrintableSetup($store, 'pos')) {
             return [];
         }
 
@@ -786,9 +934,855 @@ class ReceiptDispatch
             channel: 'pos',
             channelConfig: $posChannel,
             isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
         );
 
         return $job ? [$job] : [];
+    }
+
+    /**
+     * Compile and persist an X-Report (mid-shift reading) or Z-Report (shift close) thermal slip.
+     * Loads live shift metrics from `shifts` by `$shiftId` if present and merges any fallback/close
+     * fields from `$payload['shift']`, `$payload['actual_cash_paise']`, and `$payload['difference_paise']`.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<PrintJob>
+     */
+    public function forShiftReport(
+        Store $store,
+        ?string $shiftId,
+        string $reportKind = 'X',
+        array $payload = [],
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
+        $kind = strtoupper(trim($reportKind)) === 'Z' ? 'Z' : 'X';
+
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $printerCfg = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
+        $posChannel = is_array($printerCfg['channels']['pos'] ?? null) ? $printerCfg['channels']['pos'] : [];
+
+        $payloadShift = is_array($payload['shift'] ?? null) ? $payload['shift'] : [];
+        $drawerMap = is_array($payloadShift['cash_drawer'] ?? null) ? $payloadShift['cash_drawer'] : [];
+        $breakdownMap = is_array($payloadShift['breakdown'] ?? null) ? $payloadShift['breakdown'] : [];
+
+        $resolvedShiftId = trim((string) ($shiftId ?? $payload['shift_id'] ?? $payloadShift['id'] ?? ''));
+        $shiftRow = null;
+        if ($resolvedShiftId !== '' && Schema::hasTable('shifts')) {
+            $shiftRow = DB::table('shifts')
+                ->where('id', $resolvedShiftId)
+                ->where('store_id', $store->id)
+                ->first();
+        }
+
+        $opening = (int) ($shiftRow->opening_cash_paise
+            ?? $payloadShift['opening_cash_paise']
+            ?? $drawerMap['opening_paise']
+            ?? $payload['opening_cash_paise']
+            ?? 0);
+        $cashSales = (int) ($payloadShift['cash_sales_paise']
+            ?? $drawerMap['cash_sales_paise']
+            ?? $payload['cash_sales_paise']
+            ?? 0);
+        $paidIn = (int) ($payloadShift['cash_in_paise']
+            ?? $payloadShift['paid_in_paise']
+            ?? $drawerMap['paid_in_paise']
+            ?? $payload['paid_in_paise']
+            ?? 0);
+        $paidOut = (int) ($payloadShift['cash_out_paise']
+            ?? $payloadShift['paid_out_paise']
+            ?? $drawerMap['paid_out_paise']
+            ?? $payload['paid_out_paise']
+            ?? 0);
+        $refundsCount = (int) ($payloadShift['refunds_count']
+            ?? $breakdownMap['refunds_count']
+            ?? $payload['refunds_count']
+            ?? 0);
+        $refundsPaise = (int) ($payloadShift['refunds_paise']
+            ?? $breakdownMap['refunds_paise']
+            ?? $payload['refunds_paise']
+            ?? 0);
+        $cashRefundsPaise = (int) ($drawerMap['cash_refunds_paise']
+            ?? $payloadShift['cash_refunds_paise']
+            ?? $payload['cash_refunds_paise']
+            ?? 0);
+        $discountPaise = (int) ($payloadShift['discount_paise']
+            ?? $breakdownMap['discount_paise']
+            ?? $payload['discount_paise']
+            ?? 0);
+        $taxPaise = (int) ($payloadShift['tax_paise']
+            ?? $breakdownMap['tax_paise']
+            ?? $payload['tax_paise']
+            ?? 0);
+        $paidOrdersCount = (int) ($payloadShift['paid_orders_count']
+            ?? $payloadShift['sales_count']
+            ?? $payload['paid_orders_count']
+            ?? 0);
+        $totalSales = (int) ($payloadShift['sales_this_shift_paise']
+            ?? $payloadShift['total_sales_paise']
+            ?? $payload['sales_this_shift_paise']
+            ?? $cashSales);
+        $byMethod = is_array($payloadShift['by_payment_method'] ?? null)
+            ? $payloadShift['by_payment_method']
+            : (is_array($payload['by_payment_method'] ?? null) ? $payload['by_payment_method'] : []);
+        $cashierName = trim((string) ($payloadShift['opened_by_name'] ?? $payloadShift['cashier_name'] ?? $payload['cashier_name'] ?? ''));
+        $openedAtRaw = $shiftRow->opened_at ?? $payloadShift['opened_at'] ?? $payload['opened_at'] ?? null;
+        $closedAtRaw = $shiftRow->closed_at ?? $payloadShift['closed_at'] ?? $payload['closed_at'] ?? null;
+        $counterId = $shiftRow->counter_id ?? $payloadShift['counter_id'] ?? $payload['counter_id'] ?? null;
+
+        if ($shiftRow) {
+            if ($cashierName === '' && ! empty($shiftRow->user_id)) {
+                $cashierName = (string) (DB::table('users')->where('id', $shiftRow->user_id)->value('name') ?? '');
+            }
+
+            $sales = DB::table('sales')
+                ->where('shift_id', $shiftRow->id)
+                ->where('status', '!=', 'voided')
+                ->get(['id', 'total_paise', 'discount_paise', 'cgst_paise', 'sgst_paise', 'igst_paise', 'cess_paise']);
+
+            $paidOrdersCount = $sales->count();
+            $totalSales = (int) $sales->sum('total_paise');
+            $discountPaise = (int) $sales->sum('discount_paise');
+            $taxPaise = (int) $sales->sum('cgst_paise')
+                + (int) $sales->sum('sgst_paise')
+                + (int) $sales->sum('igst_paise')
+                + (int) $sales->sum('cess_paise');
+
+            $saleIds = $sales->pluck('id')->all();
+            $payments = $saleIds !== []
+                ? DB::table('sale_payments')->whereIn('sale_id', $saleIds)->get(['method', 'amount_paise', 'change_paise'])
+                : collect();
+
+            $byMethodMap = [];
+            $cashSales = 0;
+            foreach ($payments as $p) {
+                $m = strtolower((string) ($p->method ?: 'cash'));
+                $net = max(0, (int) $p->amount_paise - (int) ($p->change_paise ?? 0));
+                if ($m === 'cash') {
+                    $cashSales += $net;
+                }
+                if (! isset($byMethodMap[$m])) {
+                    $byMethodMap[$m] = ['method' => $m, 'label' => ucfirst($m), 'count' => 0, 'amount_paise' => 0];
+                }
+                $byMethodMap[$m]['count']++;
+                $byMethodMap[$m]['amount_paise'] += $net;
+            }
+            $byMethod = array_values($byMethodMap);
+
+            if (Schema::hasTable('shift_cash_movements')) {
+                $paidIn = (int) DB::table('shift_cash_movements')->where('shift_id', $shiftRow->id)->where('direction', 'in')->sum('amount_paise');
+                $paidOut = (int) DB::table('shift_cash_movements')->where('shift_id', $shiftRow->id)->where('direction', 'out')->sum('amount_paise');
+            }
+            if (Schema::hasTable('sale_credit_notes')) {
+                $notes = DB::table('sale_credit_notes as cn')
+                    ->join('sales as s', 's.id', '=', 'cn.sale_id')
+                    ->where('s.shift_id', $shiftRow->id)
+                    ->get(['cn.sale_id', 'cn.total_paise']);
+                $refundsCount = $notes->count();
+                $refundsPaise = (int) $notes->sum('total_paise');
+                if ($notes->isNotEmpty()) {
+                    $cashSaleSet = DB::table('sale_payments')
+                        ->whereIn('sale_id', $notes->pluck('sale_id')->unique()->values()->all())
+                        ->where('method', 'cash')
+                        ->pluck('sale_id')
+                        ->flip()
+                        ->all();
+                    $cashRefundsPaise = 0;
+                    foreach ($notes as $n) {
+                        if (isset($cashSaleSet[$n->sale_id])) {
+                            $cashRefundsPaise += (int) ($n->total_paise ?? 0);
+                        }
+                    }
+                }
+            }
+        }
+
+        $computedExpected = $opening + $cashSales + $paidIn - $paidOut - $cashRefundsPaise;
+        $expected = $shiftRow && property_exists($shiftRow, 'expected_cash_paise') && $shiftRow->expected_cash_paise !== null
+            ? (int) $shiftRow->expected_cash_paise
+            : (int) ($payloadShift['expected_cash_paise']
+                ?? $drawerMap['expected_paise']
+                ?? $payload['expected_cash_paise']
+                ?? $computedExpected);
+
+        $actualRaw = $payload['actual_cash_paise']
+            ?? $payloadShift['actual_cash_paise']
+            ?? ($shiftRow && property_exists($shiftRow, 'actual_cash_paise') ? $shiftRow->actual_cash_paise : null);
+        $actual = $actualRaw !== null ? (int) $actualRaw : null;
+        $diffRaw = $payload['difference_paise']
+            ?? $payloadShift['difference_paise']
+            ?? ($actual !== null ? ($actual - $expected) : null);
+        $diff = $diffRaw !== null ? (int) $diffRaw : null;
+
+        $resolvedWidth = $this->resolvePaperWidthMm(null, $store, $store, 'pos', false, $posChannel, $paperWidthMm);
+        $cols = EscposDriver::lineColumns($resolvedWidth, 'B');
+
+        $linesText = [
+            $this->lrLine('Opening Float:', $this->moneyAscii($opening), $cols),
+            $this->lrLine('Cash Sales:', $this->moneyAscii($cashSales), $cols),
+            $this->lrLine('Cash Paid In:', $this->moneyAscii($paidIn), $cols),
+            $this->lrLine('Cash Paid Out:', $this->moneyAscii($paidOut), $cols),
+        ];
+        if ($cashRefundsPaise > 0) {
+            $linesText[] = $this->lrLine('Cash Refunds:', '-'.$this->moneyAscii($cashRefundsPaise), $cols);
+        }
+        $linesText[] = $this->lrLine('Expected Cash:', $this->moneyAscii($expected), $cols);
+        if ($kind === 'Z' || $actual !== null) {
+            $countedVal = $actual ?? 0;
+            $diffVal = $diff ?? ($countedVal - $expected);
+            $linesText[] = $this->lrLine('Counted Cash:', $this->moneyAscii($countedVal), $cols);
+            $linesText[] = $this->lrLine('Variance:', ($diffVal < 0 ? '-' : ($diffVal > 0 ? '+' : '')).$this->moneyAscii(abs($diffVal)), $cols);
+        }
+
+        if ($byMethod !== []) {
+            $linesText[] = str_repeat('-', $cols);
+            $linesText[] = 'PAYMENT MODES';
+            foreach ($byMethod as $pm) {
+                if (! is_array($pm)) {
+                    continue;
+                }
+                $label = strtoupper((string) ($pm['label'] ?? $pm['method'] ?? 'OTHER'));
+                $cnt = (int) ($pm['count'] ?? 0);
+                $amt = (int) ($pm['amount_paise'] ?? $pm['total_paise'] ?? 0);
+                $linesText[] = $this->lrLine("{$label} ({$cnt})", $this->moneyAscii($amt), $cols);
+            }
+        }
+
+        $linesText[] = str_repeat('-', $cols);
+        $linesText[] = $this->lrLine('Discounts:', $this->moneyAscii($discountPaise), $cols);
+        $linesText[] = $this->lrLine('Tax Collected:', $this->moneyAscii($taxPaise), $cols);
+        $linesText[] = $this->lrLine("Refunds ({$refundsCount}):", $this->moneyAscii($refundsPaise), $cols);
+
+        $shiftShortId = substr($resolvedShiftId !== '' ? $resolvedShiftId : 'SHIFT', 0, 8);
+        $cashierLabel = $cashierName !== '' ? $cashierName : 'Staff';
+        $reportWhen = OrderNumberGenerator::formatStoreTimestamp($store, ($kind === 'Z' && $closedAtRaw) ? $closedAtRaw : now());
+        $openedWhen = $openedAtRaw ? OrderNumberGenerator::formatStoreTimestamp($store, $openedAtRaw) : '-';
+
+        $copyTitle = $kind === 'Z'
+            ? '*** SHIFT CLOSE Z-REPORT ***'
+            : '*** SHIFT X-REPORT (MID-SHIFT) ***';
+
+        $context = $this->baseContext(
+            dispatchStore: $store,
+            brandStore: $store,
+            channel: 'POS',
+            copyTitle: $copyTitle,
+            number: $kind.'-'.strtoupper($shiftShortId),
+            items: [],
+            total: $totalSales,
+            subtotal: $totalSales,
+            discount: $discountPaise,
+            when: $reportWhen,
+            qr: '',
+            token: 'Bills: '.$paidOrdersCount,
+            customer: '',
+            payment: 'Cashier: '.$cashierLabel,
+            extra: [
+                '_force_show_token_meta' => true,
+                '_preserve_items_text' => true,
+                'items_text' => implode("\n", $linesText),
+                'register_cashier_line' => 'Shift: '.$shiftShortId.' | Opened: '.$openedWhen,
+                'subtotal_discounts_text' => 'Report Type: '.$kind.'-REPORT',
+            ],
+        );
+
+        $blocks = [
+            ['id' => 'store_identity', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'L'],
+            ['id' => 'store_contact', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+            ['id' => 'invoice_banner', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'M'],
+            ['id' => 'invoice_meta', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'register_cashier', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'line_items', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'grand_total', 'enabled' => true, 'align' => 'right', 'bold' => true, 'fontSize' => 'L'],
+            ['id' => 'payment_tender', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+        ];
+
+        $defaultBranchPrinter = $this->defaultBranchPrinterId($store->id);
+        $targetPrinter = $this->resolveCustomerReceiptPrinter(
+            $store->id,
+            is_string($counterId) ? $counterId : null,
+            $posChannel['customer_printer_id'] ?? null,
+            $defaultBranchPrinter
+        );
+        $cut = (($posChannel['cut_style'] ?? 'partial_then_full') === 'partial') ? 'partial' : 'full';
+
+        $job = $this->enqueueSingle(
+            store: $store,
+            brandStore: $store,
+            purpose: 'shift_report',
+            blocks: $blocks,
+            context: $context,
+            printerId: $targetPrinter,
+            saleId: null,
+            orderId: null,
+            drawer: false,
+            cut: $cut,
+            force: true,
+            departmentId: null,
+            departmentName: null,
+            extraMeta: [
+                'shift_id' => $resolvedShiftId !== '' ? $resolvedShiftId : null,
+                'report_kind' => $kind,
+                'report_type' => strtolower($kind).'_report',
+            ],
+            sequence: 1,
+            triggerSource: $kind === 'Z' ? 'shift_z_report' : 'shift_x_report',
+            allowDrawerOnStoreCopy: false,
+            channel: 'pos',
+            channelConfig: $posChannel,
+            isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
+        );
+
+        return $job ? [$job] : [];
+    }
+
+    /**
+     * Compile and persist a thermal POS Report across all 8 POS report types (both hyphenated
+     * API IDs and underscore aliases) plus a graceful generic key/value + rows fallback renderer.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<PrintJob>
+     */
+    public function forPosReport(
+        Store $store,
+        array $payload,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $printerCfg = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
+        $posChannel = is_array($printerCfg['channels']['pos'] ?? null) ? $printerCfg['channels']['pos'] : [];
+
+        $rawType = strtolower(trim((string) ($payload['report_type'] ?? 'report')));
+        $normType = str_replace('-', '_', $rawType);
+        $title = trim((string) ($payload['title'] ?? '')) ?: strtoupper(str_replace('_', ' ', $normType));
+        $periodLabel = trim((string) ($payload['period_label'] ?? ''));
+        $data = is_array($payload['data'] ?? null) ? $payload['data'] : [];
+
+        $resolvedWidth = $this->resolvePaperWidthMm(null, $store, $store, 'pos', false, $posChannel, $paperWidthMm);
+        $cols = EscposDriver::lineColumns($resolvedWidth, 'B');
+        $lines = $this->formatPosReportLines($normType, $data, $cols);
+        $localWhen = OrderNumberGenerator::formatStoreTimestamp($store, now());
+        $reportRef = 'RPT-'.now(OrderNumberGenerator::resolveStoreTimezone($store))->format('Ymd-His');
+
+        $context = $this->baseContext(
+            dispatchStore: $store,
+            brandStore: $store,
+            channel: 'POS',
+            copyTitle: '*** '.strtoupper($title).' ***',
+            number: $reportRef,
+            items: [],
+            total: 0,
+            subtotal: 0,
+            discount: 0,
+            when: $localWhen,
+            qr: '',
+            token: $periodLabel !== '' ? 'Period: '.$periodLabel : '',
+            customer: '',
+            payment: '',
+            extra: [
+                '_force_show_token_meta' => $periodLabel !== '',
+                '_preserve_items_text' => true,
+                'items_text' => implode("\n", $lines),
+                'register_cashier_line' => 'POS REPORT | Type: '.strtoupper(str_replace('_', ' ', $normType)),
+                'footer_policy_text' => 'Generated '.$localWhen,
+            ],
+        );
+
+        $blocks = [
+            ['id' => 'store_identity', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'L'],
+            ['id' => 'store_contact', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+            ['id' => 'invoice_banner', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'M'],
+            ['id' => 'invoice_meta', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'register_cashier', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'line_items', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'footer_policy', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+        ];
+
+        $defaultBranchPrinter = $this->defaultBranchPrinterId($store->id);
+        $targetPrinter = $this->resolveCustomerReceiptPrinter(
+            $store->id,
+            null,
+            $posChannel['customer_printer_id'] ?? null,
+            $defaultBranchPrinter
+        );
+        $cut = (($posChannel['cut_style'] ?? 'partial_then_full') === 'partial') ? 'partial' : 'full';
+
+        $job = $this->enqueueSingle(
+            store: $store,
+            brandStore: $store,
+            purpose: 'report',
+            blocks: $blocks,
+            context: $context,
+            printerId: $targetPrinter,
+            saleId: null,
+            orderId: null,
+            drawer: false,
+            cut: $cut,
+            force: true,
+            departmentId: null,
+            departmentName: null,
+            extraMeta: [
+                'report_type' => $rawType,
+                'title' => $title,
+                'period_label' => $periodLabel,
+            ],
+            sequence: 1,
+            triggerSource: 'pos_report',
+            allowDrawerOnStoreCopy: false,
+            channel: 'pos',
+            channelConfig: $posChannel,
+            isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
+        );
+
+        return $job ? [$job] : [];
+    }
+
+    /**
+     * Compile and persist an ESTIMATE / PROFORMA SLIP (clearly marked NOT A TAX INVOICE).
+     *
+     * @param  array<string, mixed>  $payload
+     * @return list<PrintJob>
+     */
+    public function forEstimate(
+        Store $store,
+        array $payload,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
+        $settings = is_array($store->settings) ? $store->settings : [];
+        $printerCfg = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
+        $posChannel = is_array($printerCfg['channels']['pos'] ?? null) ? $printerCfg['channels']['pos'] : [];
+
+        $rawItems = is_array($payload['items'] ?? null)
+            ? $payload['items']
+            : (is_array($payload['lines'] ?? null) ? $payload['lines'] : []);
+
+        $items = [];
+        $computedSubtotal = 0;
+        $totalQty = 0.0;
+        foreach ($rawItems as $it) {
+            if (! is_array($it)) {
+                continue;
+            }
+            $name = trim((string) ($it['name'] ?? 'Item')) ?: 'Item';
+            $qtyNum = (float) ($it['qty'] ?? $it['quantity'] ?? 1);
+            if ($qtyNum <= 0) {
+                $qtyNum = 1.0;
+            }
+            $unitPaise = (int) ($it['unit_price_paise'] ?? $it['rate_paise'] ?? 0);
+            $lineTotalPaise = isset($it['line_total_paise'])
+                ? (int) $it['line_total_paise']
+                : (isset($it['total_paise']) ? (int) $it['total_paise'] : (int) round($unitPaise * $qtyNum));
+            if ($unitPaise === 0 && $lineTotalPaise > 0 && $qtyNum > 0) {
+                $unitPaise = (int) round($lineTotalPaise / $qtyNum);
+            }
+            $computedSubtotal += $lineTotalPaise;
+            $totalQty += $qtyNum;
+
+            $items[] = [
+                'name' => $name,
+                'qty' => $this->formatQty($qtyNum),
+                'unit_price_paise' => $unitPaise,
+                'rate' => $this->moneyAscii($unitPaise),
+                'amount_paise' => $lineTotalPaise,
+                'amount' => $this->moneyAscii($lineTotalPaise),
+                'sku' => (string) ($it['sku'] ?? ''),
+                'hsn' => (string) ($it['hsn'] ?? ''),
+            ];
+        }
+
+        $subtotalPaise = isset($payload['subtotal_paise']) ? (int) $payload['subtotal_paise'] : $computedSubtotal;
+        $discountPaise = max(0, (int) ($payload['discount_paise'] ?? 0));
+        $taxPaise = max(0, (int) ($payload['tax_paise'] ?? 0));
+        $totalPaise = isset($payload['total_paise'])
+            ? (int) $payload['total_paise']
+            : max(0, $subtotalPaise - $discountPaise + $taxPaise);
+
+        $reference = trim((string) ($payload['reference'] ?? ''))
+            ?: ('EST-'.now(OrderNumberGenerator::resolveStoreTimezone($store))->format('Ymd-His'));
+        $customerLine = trim(
+            trim((string) ($payload['customer_name'] ?? '')).' '.trim((string) ($payload['customer_phone'] ?? ''))
+        );
+        $notes = trim((string) ($payload['notes'] ?? ''));
+        $validUntil = trim((string) ($payload['valid_until'] ?? ''));
+        $localWhen = OrderNumberGenerator::formatStoreTimestamp($store, now());
+
+        $context = $this->baseContext(
+            dispatchStore: $store,
+            brandStore: $store,
+            channel: 'POS',
+            copyTitle: '*** ESTIMATE / PROFORMA SLIP ***',
+            number: $reference,
+            items: $items,
+            total: $totalPaise,
+            subtotal: $subtotalPaise,
+            discount: $discountPaise,
+            when: $localWhen,
+            qr: '',
+            token: $validUntil !== '' ? 'Valid Until: '.$validUntil : 'NOT A TAX INVOICE',
+            customer: $customerLine,
+            payment: $notes !== '' ? 'Notes: '.$notes : 'Prices valid subject to stock availability.',
+            extra: [
+                '_force_show_token_meta' => true,
+                'register_cashier_line' => 'PROFORMA ESTIMATE - NOT A TAX INVOICE',
+                'gst_breakup_text' => $taxPaise > 0 ? 'Estimated Tax: '.$this->moneyAscii($taxPaise) : '',
+                'items_qty_summary_line' => 'Items: '.count($items).' | Total Qty: '.$this->formatQty($totalQty),
+                'footer_policy_text' => 'THIS IS AN ESTIMATE / PROFORMA SLIP ONLY - NOT A TAX INVOICE',
+            ],
+        );
+
+        $blocks = [
+            ['id' => 'store_identity', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'L'],
+            ['id' => 'store_contact', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+            ['id' => 'tax_licences', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+            ['id' => 'invoice_banner', 'enabled' => true, 'align' => 'center', 'bold' => true, 'fontSize' => 'M'],
+            ['id' => 'invoice_meta', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'register_cashier', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'customer_info', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'line_items', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'subtotal_discounts', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'gst_breakup', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'grand_total', 'enabled' => true, 'align' => 'right', 'bold' => true, 'fontSize' => 'L'],
+            ['id' => 'items_qty_summary', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'payment_tender', 'enabled' => true, 'align' => 'left', 'fontSize' => 'S'],
+            ['id' => 'footer_policy', 'enabled' => true, 'align' => 'center', 'fontSize' => 'S'],
+        ];
+
+        $defaultBranchPrinter = $this->defaultBranchPrinterId($store->id);
+        $targetPrinter = $this->resolveCustomerReceiptPrinter(
+            $store->id,
+            null,
+            $posChannel['customer_printer_id'] ?? null,
+            $defaultBranchPrinter
+        );
+        $cut = (($posChannel['cut_style'] ?? 'partial_then_full') === 'partial') ? 'partial' : 'full';
+
+        $job = $this->enqueueSingle(
+            store: $store,
+            brandStore: $store,
+            purpose: 'estimate',
+            blocks: $blocks,
+            context: $context,
+            printerId: $targetPrinter,
+            saleId: null,
+            orderId: null,
+            drawer: false,
+            cut: $cut,
+            force: true,
+            departmentId: null,
+            departmentName: null,
+            extraMeta: [
+                'estimate_reference' => $reference,
+                'valid_until' => $validUntil !== '' ? $validUntil : null,
+            ],
+            sequence: 1,
+            triggerSource: 'pos_estimate',
+            allowDrawerOnStoreCopy: false,
+            channel: 'pos',
+            channelConfig: $posChannel,
+            isStoreCopy: false,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
+            overridePaperWidthMm: $paperWidthMm,
+        );
+
+        return $job ? [$job] : [];
+    }
+
+    /**
+     * Format width-aware thermal ASCII lines for all POS report payloads.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<string>
+     */
+    private function formatPosReportLines(string $normType, array $data, int $cols): array
+    {
+        $lines = [];
+        $sep = str_repeat('-', $cols);
+
+        if ($normType === 'sales_summary') {
+            $lines[] = $this->lrLine('Total Bills:', (string) (int) ($data['bills_count'] ?? $data['orders_count'] ?? 0), $cols);
+            $lines[] = $this->lrLine('Items Sold:', $this->formatQty((float) ($data['items_sold_qty'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Subtotal:', $this->moneyAscii((int) ($data['subtotal_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Discounts:', '-'.$this->moneyAscii((int) ($data['discount_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Tax (GST):', $this->moneyAscii((int) ($data['tax_paise'] ?? 0)), $cols);
+            if ((int) ($data['cgst_paise'] ?? 0) > 0 || (int) ($data['sgst_paise'] ?? 0) > 0) {
+                $lines[] = $this->lrLine('  CGST / SGST:', $this->moneyAscii((int) ($data['cgst_paise'] ?? 0)).' / '.$this->moneyAscii((int) ($data['sgst_paise'] ?? 0)), $cols);
+            }
+            if ((int) ($data['igst_paise'] ?? 0) > 0) {
+                $lines[] = $this->lrLine('  IGST:', $this->moneyAscii((int) ($data['igst_paise'] ?? 0)), $cols);
+            }
+            if ((int) ($data['cess_paise'] ?? 0) > 0) {
+                $lines[] = $this->lrLine('  Cess:', $this->moneyAscii((int) ($data['cess_paise'] ?? 0)), $cols);
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('Gross Sales:', $this->moneyAscii((int) ($data['gross_sales_paise'] ?? $data['total_sales_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Returns:', '-'.$this->moneyAscii((int) ($data['returns_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('NET SALES:', $this->moneyAscii((int) ($data['net_sales_paise'] ?? $data['gross_sales_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Avg Ticket:', $this->moneyAscii((int) ($data['avg_ticket_paise'] ?? 0)), $cols);
+
+            return $lines;
+        }
+
+        if (in_array($normType, ['terminal_consolidated', 'payment_breakdown'], true)) {
+            $rows = is_array($data['methods'] ?? null)
+                ? $data['methods']
+                : (is_array($data['payments'] ?? null) ? $data['payments'] : (is_array($data['breakdown'] ?? null) ? $data['breakdown'] : []));
+            $lines[] = $this->lrLine('METHOD (CNT)', 'AMOUNT', $cols);
+            $lines[] = $sep;
+            $sum = 0;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $label = strtoupper((string) ($row['label'] ?? $row['method'] ?? 'OTHER'));
+                $cnt = (int) ($row['count'] ?? 0);
+                $amt = (int) ($row['amount_paise'] ?? $row['total_paise'] ?? 0);
+                $sum += $amt;
+                $lines[] = $this->lrLine("{$label} ({$cnt})", $this->moneyAscii($amt), $cols);
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('GRAND TOTAL:', $this->moneyAscii((int) ($data['grand_total_paise'] ?? $sum)), $cols);
+
+            return $lines;
+        }
+
+        if (in_array($normType, ['item_wise', 'top_products'], true)) {
+            $rows = is_array($data['items'] ?? null)
+                ? $data['items']
+                : (is_array($data['products'] ?? null) ? $data['products'] : []);
+            $lines[] = $this->lrLine('ITEM (QTY)', 'SALES', $cols);
+            $lines[] = $sep;
+            $sumQty = 0.0;
+            $sumAmt = 0;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $name = (string) ($row['name'] ?? 'Item');
+                $qty = (float) ($row['qty'] ?? $row['quantity'] ?? 0);
+                $amt = (int) ($row['total_paise'] ?? $row['amount_paise'] ?? 0);
+                $sumQty += $qty;
+                $sumAmt += $amt;
+                $lines[] = $this->lrLine($name.' ('.$this->formatQty($qty).')', $this->moneyAscii($amt), $cols);
+                if (! empty($row['sku'])) {
+                    $lines[] = '  SKU: '.$row['sku'];
+                }
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('Total Qty:', $this->formatQty((float) ($data['total_qty'] ?? $sumQty)), $cols);
+            $lines[] = $this->lrLine('TOTAL SALES:', $this->moneyAscii((int) ($data['total_paise'] ?? $sumAmt)), $cols);
+
+            return $lines;
+        }
+
+        if (in_array($normType, ['category_wise', 'category_sales'], true)) {
+            $rows = is_array($data['categories'] ?? null) ? $data['categories'] : [];
+            $lines[] = $this->lrLine('CATEGORY (QTY)', 'SALES', $cols);
+            $lines[] = $sep;
+            $sum = 0;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $cat = (string) ($row['category'] ?? $row['name'] ?? 'Uncategorized');
+                $qty = (float) ($row['qty'] ?? $row['quantity'] ?? 0);
+                $amt = (int) ($row['total_paise'] ?? $row['amount_paise'] ?? 0);
+                $sum += $amt;
+                $lines[] = $this->lrLine($cat.' ('.$this->formatQty($qty).')', $this->moneyAscii($amt), $cols);
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('TOTAL SALES:', $this->moneyAscii((int) ($data['total_paise'] ?? $sum)), $cols);
+
+            return $lines;
+        }
+
+        if ($normType === 'sales_channel') {
+            $rows = is_array($data['channels'] ?? null) ? $data['channels'] : [];
+            $lines[] = $this->lrLine('CHANNEL (ORDERS)', 'TOTAL', $cols);
+            $lines[] = $sep;
+            $sum = 0;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $ch = (string) ($row['channel'] ?? $row['name'] ?? 'Channel');
+                $ord = (int) ($row['orders'] ?? $row['count'] ?? 0);
+                $amt = (int) ($row['total_paise'] ?? $row['amount_paise'] ?? 0);
+                $sum += $amt;
+                $lines[] = $this->lrLine("{$ch} ({$ord})", $this->moneyAscii($amt), $cols);
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('GRAND TOTAL:', $this->moneyAscii((int) ($data['grand_total_paise'] ?? $sum)), $cols);
+
+            return $lines;
+        }
+
+        if ($normType === 'tax_summary') {
+            $slabs = is_array($data['slabs'] ?? null)
+                ? $data['slabs']
+                : (is_array($data['rates'] ?? null) ? $data['rates'] : []);
+            $lines[] = $this->lrLine('GST SLAB / HSN', 'TAX', $cols);
+            $lines[] = $sep;
+            foreach ($slabs as $slab) {
+                if (! is_array($slab)) {
+                    continue;
+                }
+                $rate = (string) ($slab['rate_percent'] ?? $slab['rate'] ?? '0');
+                $hsn = trim((string) ($slab['hsn'] ?? ''));
+                $lbl = 'GST '.$rate.'%'.($hsn !== '' ? ' HSN '.$hsn : '');
+                $taxAmt = (int) ($slab['total_tax_paise'] ?? ((int) ($slab['cgst_paise'] ?? 0) + (int) ($slab['sgst_paise'] ?? 0) + (int) ($slab['igst_paise'] ?? 0) + (int) ($slab['cess_paise'] ?? 0)));
+                $lines[] = $this->lrLine($lbl, $this->moneyAscii($taxAmt), $cols);
+                $lines[] = '  Taxbl '.$this->moneyAscii((int) ($slab['taxable_paise'] ?? 0))
+                    .' CGST '.$this->moneyAscii((int) ($slab['cgst_paise'] ?? 0))
+                    .' SGST '.$this->moneyAscii((int) ($slab['sgst_paise'] ?? 0));
+            }
+            $lines[] = $sep;
+            $lines[] = $this->lrLine('Total Taxable:', $this->moneyAscii((int) ($data['total_taxable_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('TOTAL TAX:', $this->moneyAscii((int) ($data['total_tax_paise'] ?? 0)), $cols);
+
+            return $lines;
+        }
+
+        if ($normType === 'shift_report') {
+            $shift = is_array($data['shift'] ?? null) ? $data['shift'] : null;
+            if (! $shift) {
+                return ['No shift recorded for selected period.'];
+            }
+            $rk = strtoupper((string) ($data['report_kind'] ?? 'X'));
+            $lines[] = $this->lrLine('Report Kind:', $rk.'-REPORT', $cols);
+            $lines[] = $this->lrLine('Status:', strtoupper((string) ($shift['status'] ?? 'open')), $cols);
+            $lines[] = $this->lrLine('Bills:', (string) (int) ($shift['bills_count'] ?? 0), $cols);
+            $lines[] = $this->lrLine('Total Sales:', $this->moneyAscii((int) ($shift['total_sales_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Opening Cash:', $this->moneyAscii((int) ($shift['opening_cash_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Expected Cash:', $this->moneyAscii((int) ($shift['expected_cash_paise'] ?? 0)), $cols);
+            if (isset($shift['actual_cash_paise']) && $shift['actual_cash_paise'] !== null) {
+                $lines[] = $this->lrLine('Actual Cash:', $this->moneyAscii((int) $shift['actual_cash_paise']), $cols);
+            }
+            if (isset($shift['variance_paise']) && $shift['variance_paise'] !== null) {
+                $v = (int) $shift['variance_paise'];
+                $lines[] = $this->lrLine('Variance:', ($v < 0 ? '-' : ($v > 0 ? '+' : '')).$this->moneyAscii(abs($v)), $cols);
+            }
+
+            return $lines;
+        }
+
+        if (in_array($normType, ['returns_voids', 'refunds_voids'], true)) {
+            $lines[] = $this->lrLine('Voids ('.(int) ($data['voids_count'] ?? 0).'):', $this->moneyAscii((int) ($data['voids_total_paise'] ?? 0)), $cols);
+            $lines[] = $this->lrLine('Returns ('.(int) ($data['returns_count'] ?? 0).'):', $this->moneyAscii((int) ($data['returns_total_paise'] ?? 0)), $cols);
+            $voids = is_array($data['voids'] ?? null) ? $data['voids'] : [];
+            if ($voids !== []) {
+                $lines[] = $sep;
+                $lines[] = 'VOIDED BILLS';
+                foreach ($voids as $v) {
+                    if (! is_array($v)) {
+                        continue;
+                    }
+                    $lines[] = $this->lrLine((string) ($v['number'] ?? 'BILL'), $this->moneyAscii((int) ($v['total_paise'] ?? 0)), $cols);
+                }
+            }
+            $returns = is_array($data['returns'] ?? null) ? $data['returns'] : [];
+            if ($returns !== []) {
+                $lines[] = $sep;
+                $lines[] = 'CREDIT NOTES / RETURNS';
+                foreach ($returns as $r) {
+                    if (! is_array($r)) {
+                        continue;
+                    }
+                    $lines[] = $this->lrLine((string) ($r['sale_number'] ?? $r['number'] ?? 'CN'), $this->moneyAscii((int) ($r['total_paise'] ?? 0)), $cols);
+                    if (! empty($r['reason'])) {
+                        $lines[] = '  Reason: '.$r['reason'];
+                    }
+                }
+            }
+
+            return $lines;
+        }
+
+        if ($normType === 'hourly_sales') {
+            $rows = is_array($data['hours'] ?? null)
+                ? $data['hours']
+                : (is_array($data['buckets'] ?? null) ? $data['buckets'] : (is_array($data['rows'] ?? null) ? $data['rows'] : []));
+            $lines[] = $this->lrLine('HOUR (BILLS)', 'SALES', $cols);
+            $lines[] = $sep;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $hr = (string) ($row['hour'] ?? $row['label'] ?? '');
+                $cnt = (int) ($row['bills'] ?? $row['orders'] ?? $row['count'] ?? 0);
+                $amt = (int) ($row['total_paise'] ?? $row['amount_paise'] ?? 0);
+                $lines[] = $this->lrLine("{$hr} ({$cnt})", $this->moneyAscii($amt), $cols);
+            }
+
+            return $lines !== [] ? $lines : ['No hourly sales recorded.'];
+        }
+
+        if ($normType === 'cashier_performance') {
+            $rows = is_array($data['cashiers'] ?? null)
+                ? $data['cashiers']
+                : (is_array($data['staff'] ?? null) ? $data['staff'] : (is_array($data['rows'] ?? null) ? $data['rows'] : []));
+            $lines[] = $this->lrLine('CASHIER (BILLS)', 'SALES', $cols);
+            $lines[] = $sep;
+            foreach ($rows as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $name = (string) ($row['name'] ?? $row['cashier_name'] ?? 'Staff');
+                $cnt = (int) ($row['bills'] ?? $row['orders'] ?? $row['count'] ?? 0);
+                $amt = (int) ($row['total_paise'] ?? $row['amount_paise'] ?? 0);
+                $lines[] = $this->lrLine("{$name} ({$cnt})", $this->moneyAscii($amt), $cols);
+            }
+
+            return $lines !== [] ? $lines : ['No cashier activity recorded.'];
+        }
+
+        // Graceful generic key/value + rows fallback for any custom report payload
+        foreach ($data as $key => $val) {
+            $label = ucwords(str_replace(['_paise', '_'], ['', ' '], (string) $key));
+            if (is_scalar($val)) {
+                $formatted = str_ends_with((string) $key, '_paise')
+                    ? $this->moneyAscii((int) $val)
+                    : (string) $val;
+                $lines[] = $this->lrLine($label.':', $formatted, $cols);
+            } elseif (is_array($val) && $val !== []) {
+                $lines[] = $sep;
+                $lines[] = strtoupper($label);
+                foreach ($val as $item) {
+                    if (is_array($item)) {
+                        $rowLabel = (string) ($item['name'] ?? $item['label'] ?? $item['title'] ?? $item['method'] ?? $item['category'] ?? 'Row');
+                        $rowVal = isset($item['total_paise'])
+                            ? $this->moneyAscii((int) $item['total_paise'])
+                            : (isset($item['amount_paise']) ? $this->moneyAscii((int) $item['amount_paise']) : (string) ($item['value'] ?? $item['count'] ?? ''));
+                        $lines[] = $this->lrLine($rowLabel, $rowVal, $cols);
+                    } elseif (is_scalar($item)) {
+                        $lines[] = '  '.(string) $item;
+                    }
+                }
+            }
+        }
+
+        return $lines !== [] ? $lines : ['No data available for selected period.'];
+    }
+
+    private function moneyAscii(int $paise): string
+    {
+        return 'Rs.'.number_format($paise / 100, 2);
     }
 
     /**
@@ -818,8 +1812,12 @@ class ReceiptDispatch
         array $handoverOptions = [],
         ?string $overridePrinterId = null,
         ?bool $overrideDrawer = null,
-        ?string $overrideCut = null
+        ?string $overrideCut = null,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $overridePaperWidthMm = null
     ): array {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         $settings = is_array($store->settings) ? $store->settings : [];
         $printer = is_array($settings['printer'] ?? null) ? $settings['printer'] : [];
         $brandSettings = is_array($brandStore->settings) ? $brandStore->settings : [];
@@ -969,7 +1967,7 @@ class ReceiptDispatch
         // 2. Store Copy / Packing Slips
         if ($storeOn) {
             $dispatchNoteLine = $isWarehouseDispatch ? "\nDispatched from: {$store->name}" : '';
-            $isQrScanHandover = $triggerSource === 'qr_scan';
+            $isQrScanHandover = in_array($triggerSource, ['qr_scan', 'kiosk_counter_handover'], true);
             $channelCounterStamp = trim((string) ($channelConfig['counter_stamp'] ?? ''));
             $servingChecklist = array_key_exists('print_serving_checklist', $handoverOptions)
                 ? (bool) $handoverOptions['print_serving_checklist']
@@ -1177,6 +2175,8 @@ class ReceiptDispatch
                 orderId: $orderId,
                 departmentId: $slip['department_id'],
                 departmentName: $slip['department_name'],
+                overridePaperWidthMm: $overridePaperWidthMm,
+                clientPrintMode: $mode,
             );
 
             $effectiveDrawer = $slip['drawer'] && ($slip['purpose'] === 'customer_receipt' || ($slip['allow_drawer_on_store_copy'] && $slip['purpose'] === 'store_copy'));
@@ -1232,6 +2232,8 @@ class ReceiptDispatch
                     cut: $only['cut'],
                     sequence: $sequence,
                     triggerSource: $triggerSource,
+                    clientPrintMode: $mode,
+                    claimedByAgent: $claimedByAgent,
                 );
                 $sequence++;
 
@@ -1266,9 +2268,9 @@ class ReceiptDispatch
             }
 
             // Guard 4 KB USB thermal receive buffers (e.g., TVS RP 3200 LITE):
-            // Never concatenate raster-bearing copies into a single >3,800-byte burst;
-            // dispatch them as separate fast back-to-back jobs instead.
-            if ($hasRasterLogo && strlen($combinedBytes) > self::MAX_COMBINED_RASTER_BATCH_BYTES) {
+            // NEVER concatenate raster-bearing copies into a single burst regardless of combined byte size;
+            // always dispatch them as separate sequential jobs (sequence 1 Customer Receipt, sequence 2 Store Copy).
+            if ($hasRasterLogo) {
                 foreach ($bucket as $item) {
                     $splitPlan = $item['plan'];
                     $splitMeta = is_array($splitPlan['metadata'] ?? null) ? $splitPlan['metadata'] : [];
@@ -1288,6 +2290,8 @@ class ReceiptDispatch
                         cut: $item['cut'],
                         sequence: $sequence,
                         triggerSource: $triggerSource,
+                        clientPrintMode: $mode,
+                        claimedByAgent: $claimedByAgent,
                     );
                     $sequence++;
                 }
@@ -1318,6 +2322,8 @@ class ReceiptDispatch
                 cut: $last['cut'],
                 sequence: $sequence,
                 triggerSource: $triggerSource,
+                clientPrintMode: $mode,
+                claimedByAgent: $claimedByAgent,
             );
             $sequence++;
         }
@@ -1384,8 +2390,12 @@ class ReceiptDispatch
         bool $allowDrawerOnStoreCopy = false,
         string $channel = 'pos',
         array $channelConfig = [],
-        bool $isStoreCopy = false
+        bool $isStoreCopy = false,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $overridePaperWidthMm = null
     ): ?PrintJob {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
         if (! $force && $this->isAlreadyQueued($store->id, $purpose, $saleId, $orderId, $departmentId)) {
             return null;
         }
@@ -1415,6 +2425,8 @@ class ReceiptDispatch
             orderId: $orderId,
             departmentId: $departmentId,
             departmentName: $departmentName,
+            overridePaperWidthMm: $overridePaperWidthMm,
+            clientPrintMode: $mode,
         );
 
         $effectiveDrawer = $drawer && ($purpose === 'customer_receipt' || ($allowDrawerOnStoreCopy && $purpose === 'store_copy'));
@@ -1431,6 +2443,8 @@ class ReceiptDispatch
             cut: $normalizedCut,
             sequence: $sequence,
             triggerSource: $triggerSource,
+            clientPrintMode: $mode,
+            claimedByAgent: $claimedByAgent,
         );
     }
 
@@ -1457,11 +2471,14 @@ class ReceiptDispatch
         array $extraMeta = [],
         ?string $orderId = null,
         ?string $departmentId = null,
-        ?string $departmentName = null
+        ?string $departmentName = null,
+        ?int $overridePaperWidthMm = null,
+        string $clientPrintMode = 'cloud_agent'
     ): array {
-        $paperWidthMm = $this->resolvePaperWidthMm($printerModel, $store, $brandStore, $channel, $isStoreCopy, $channelConfig);
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
+        $paperWidthMm = $this->resolvePaperWidthMm($printerModel, $store, $brandStore, $channel, $isStoreCopy, $channelConfig, $overridePaperWidthMm);
         $templateStyle = $this->resolveTemplateStyle($store, $brandStore, $channel, $isStoreCopy, $channelConfig);
-        $driverName = $this->resolveDriverName($printerModel, $paperWidthMm);
+        $driverName = $this->resolveDriverName($printerModel, $paperWidthMm, $mode);
         $locale = (string) ($brandStore->default_locale ?? $store->default_locale ?? 'en');
 
         $storePrinterCfg = is_array($store->settings['printer'] ?? null) ? $store->settings['printer'] : [];
@@ -1517,6 +2534,7 @@ class ReceiptDispatch
         $meta['paper_width_mm'] = $paperWidthMm;
         $meta['template_style'] = $templateStyle;
         $meta['thermal_logo_mode'] = $thermalLogoMode;
+        $meta['client_print_mode'] = $mode;
         if ($feedLines > 0) {
             $meta['feed_lines'] = $feedLines;
         }
@@ -1574,8 +2592,21 @@ class ReceiptDispatch
         bool $drawer,
         string $cut,
         int $sequence,
-        string $triggerSource
+        string $triggerSource,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null
     ): PrintJob {
+        $mode = self::normalizeClientPrintMode($clientPrintMode);
+        $isDirectLocal = $mode === 'direct_local';
+        $agentName = trim((string) ($claimedByAgent ?? '')) ?: 'pos-app-direct';
+
+        $planMeta = is_array($plan['metadata'] ?? null) ? $plan['metadata'] : [];
+        $planMeta['client_print_mode'] = $mode;
+        if ($isDirectLocal) {
+            $planMeta['claimed_by_agent'] = $agentName;
+        }
+        $plan['metadata'] = $planMeta;
+
         $job = new PrintJob;
         $job->id = (string) Str::uuid7();
         $job->tenant_id = $store->tenant_id;
@@ -1600,15 +2631,25 @@ class ReceiptDispatch
         $job->command_plan = $plan;
         $job->cut = $cut;
         $job->drawer = $drawer;
-        $job->status = PrintJobStatus::QUEUED->value;
+        $job->status = $isDirectLocal ? PrintJobStatus::CLAIMED->value : PrintJobStatus::QUEUED->value;
         $job->purpose = $purpose;
         $job->retry_count = 0;
+        if ($isDirectLocal) {
+            if (Schema::hasColumn('print_jobs', 'claimed_at')) {
+                $job->claimed_at = now();
+            }
+            if (Schema::hasColumn('print_jobs', 'claimed_by_agent')) {
+                $job->claimed_by_agent = $agentName;
+            }
+        }
         if (Schema::hasColumn('print_jobs', 'expires_at')) {
             $job->expires_at = self::resolveJobExpiresAt($store);
         }
         $job->save();
 
-        self::notifyStoreQueue((string) $store->id);
+        if (! $isDirectLocal) {
+            self::notifyStoreQueue((string) $store->id);
+        }
 
         return $job;
     }
@@ -1692,8 +2733,16 @@ class ReceiptDispatch
         Store $brandStore,
         string $channel,
         bool $isStoreCopy,
-        array $channelConfig
+        array $channelConfig,
+        ?int $overridePaperWidthMm = null
     ): int {
+        if ($overridePaperWidthMm !== null) {
+            $explicitOverride = self::parsePaperWidthMm($overridePaperWidthMm);
+            if ($explicitOverride !== null) {
+                return $explicitOverride;
+            }
+        }
+
         $storePrinter = is_array($store->settings['printer'] ?? null) ? $store->settings['printer'] : [];
         $brandPrinter = is_array($brandStore->settings['printer'] ?? null) ? $brandStore->settings['printer'] : [];
 
@@ -1785,10 +2834,13 @@ class ReceiptDispatch
         return $isStoreCopy ? 'lean_packing' : 'standard_gst';
     }
 
-    private function resolveDriverName(?Printer $printerModel, int $paperWidthMm): string
+    private function resolveDriverName(?Printer $printerModel, int $paperWidthMm, string $clientPrintMode = 'cloud_agent'): string
     {
         if ($paperWidthMm >= 200) {
             return 'system';
+        }
+        if (self::normalizeClientPrintMode($clientPrintMode) === 'direct_local') {
+            return 'escpos';
         }
         if ($printerModel) {
             $transport = strtolower((string) ($printerModel->transport ?? 'agent'));

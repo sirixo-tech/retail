@@ -519,6 +519,23 @@ func hasTrailingEscPosCut(data []byte) bool {
 	return bytes.Contains(tail, escposCutMarker)
 }
 
+// containsRasterEscPos reports whether raw ESC/POS bytes contain thermal bitmap
+// raster commands: GS v 0 (0x1D 0x76 0x30) or ESC * (0x1B 0x2A).
+func containsRasterEscPos(data []byte) bool {
+	return bytes.Contains(data, []byte{0x1D, 0x76, 0x30}) ||
+		bytes.Contains(data, []byte{0x1B, 0x2A})
+}
+
+// settleAfterRasterDispatch pauses inside the serialized per-printer worker after
+// dispatching a raster-bearing job so 4 KB USB FIFO buffers drain Copy 1 completely
+// before Copy 2 is blasted over USB by the OS spooler.
+func settleAfterRasterDispatch(data []byte, dryRun bool) {
+	if dryRun || rasterSettlePause <= 0 || !containsRasterEscPos(data) {
+		return
+	}
+	time.Sleep(rasterSettlePause)
+}
+
 // dispatchPayload routes raw bytes to the configured physical transport (LAN TCP 9100,
 // local USB/serial device_path, or OS spooler) and returns real errors on hardware failure.
 // Disk spooling only occurs when no physical target is configured AND SELFX_DRY_RUN=true.

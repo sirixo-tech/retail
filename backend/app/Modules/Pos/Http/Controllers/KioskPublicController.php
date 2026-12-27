@@ -1883,6 +1883,9 @@ class KioskPublicController
             'collect_payment' => ['nullable', 'boolean'],
             'reprint' => ['nullable', 'boolean'],
             'local_print_handled' => ['nullable', 'boolean'],
+            'client_print_mode' => ['nullable', 'string', 'in:direct_local,cloud_agent'],
+            'agent_id' => ['nullable', 'string', 'max:120'],
+            'paper_width_mm' => ['nullable', 'integer', 'in:56,58,80,112'],
         ]);
 
         $code = trim((string) ($data['code'] ?? $data['qr_code'] ?? ''));
@@ -2043,9 +2046,15 @@ class KioskPublicController
         $openDrawer = ! $isPaid && (bool) ($printingConfig['open_drawer_on_unpaid_scan'] ?? true);
         $autoPrintHandover = (bool) ($printingConfig['auto_print_counter_handover_receipt'] ?? true);
 
-        // Stage 2 Auto-Print: Dispatch Store Copy / Counter Handover Receipt unless local POS app already printed it directly
+        // Stage 2 Auto-Print: Dispatch Store Copy / Counter Handover Receipt.
+        // In `direct_local` mode, ALWAYS compile and return claimed ESC/POS `print_jobs[]` for pos_app;
+        // in legacy `cloud_agent` mode, skip only if `local_print_handled` was explicitly set.
+        $clientPrintMode = ReceiptDispatch::normalizeClientPrintMode($data['client_print_mode'] ?? null);
+        $agentId = isset($data['agent_id']) && trim((string) $data['agent_id']) !== '' ? trim((string) $data['agent_id']) : null;
+        $paperWidthMm = isset($data['paper_width_mm']) ? (int) $data['paper_width_mm'] : null;
         $printJobIds = [];
-        if (! $request->boolean('local_print_handled') && ($autoPrintHandover || $isReprint) && $storeModel) {
+        $serializedPrintJobs = [];
+        if (($clientPrintMode === 'direct_local' || ! $request->boolean('local_print_handled')) && ($autoPrintHandover || $isReprint) && $storeModel) {
             try {
                 $dispatchStore = ! empty($order->allocated_store_id) && (string) $order->allocated_store_id !== (string) $storeModel->id
                     ? (Store::query()->withoutGlobalScopes()->find($order->allocated_store_id) ?? $storeModel)
@@ -2068,8 +2077,15 @@ class KioskPublicController
                         'is_duplicate' => $isReprint,
                         'validated_by' => $request->user()?->name ?? 'Counter Staff',
                     ],
+                    overridePrinterId: null,
+                    overrideDrawer: null,
+                    overrideCut: null,
+                    clientPrintMode: $clientPrintMode,
+                    claimedByAgent: $agentId,
+                    paperWidthMm: $paperWidthMm,
                 );
                 $printJobIds = array_map(fn ($j) => (string) $j->id, $handoverJobs);
+                $serializedPrintJobs = ReceiptDispatch::serializePrintJobs($handoverJobs);
             } catch (\Throwable $e) {
                 Log::warning('scanPickupQr Store Copy print dispatch failed', [
                     'order_id' => $order->id,
@@ -2131,6 +2147,7 @@ class KioskPublicController
             'invoice_number' => $invoiceNumber,
             'branch_matched' => true,
             'print_job_ids' => $printJobIds,
+            'print_jobs' => $serializedPrintJobs,
             'receipt' => $receipt,
             'validations' => $receipt['validations'],
             'message' => "Order {$order->number} confirmed for pickup and receipt printed.",

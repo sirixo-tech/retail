@@ -18,6 +18,7 @@ use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Models\Sale;
 use App\Modules\Printing\Events\SaleCompleted;
+use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
@@ -43,8 +44,25 @@ class CompleteCashSale
      * @param  list<array{store_item_id: string, qty: float|int|string}>  $lines
      * @return array<string, mixed>
      */
-    public function handle(Store $store, string $userId, string $clientUuid, array $lines, int $cashTenderPaise, ?string $customerId = null, int $redeemPoints = 0, int $discountPaise = 0, ?array $payments = null, bool $oversell = false, ?string $counterId = null, bool $skipCloudCustomerReceipt = false, ?string $couponCode = null, int $shippingPaise = 0): array
-    {
+    public function handle(
+        Store $store,
+        string $userId,
+        string $clientUuid,
+        array $lines,
+        int $cashTenderPaise,
+        ?string $customerId = null,
+        int $redeemPoints = 0,
+        int $discountPaise = 0,
+        ?array $payments = null,
+        bool $oversell = false,
+        ?string $counterId = null,
+        bool $skipCloudCustomerReceipt = false,
+        ?string $couponCode = null,
+        int $shippingPaise = 0,
+        string $clientPrintMode = 'cloud_agent',
+        ?string $claimedByAgent = null,
+        ?int $paperWidthMm = null
+    ): array {
         if ($shippingPaise < 0) {
             throw new RuntimeException('Shipping charge cannot be negative.');
         }
@@ -701,39 +719,31 @@ class CompleteCashSale
         // Honor Web POS receiptPrintMode: when explicitly set to 'browser_direct' or 'preview',
         // do NOT auto-queue thermal receipt jobs (browser handles printing, preventing double-print).
         // Keep auto-dispatching when unset, 'silent_thermal', or called from mobile/API POS clients.
-        $shouldAutoDispatchThermal = $isNonWebPosClient
+        $normalizedPrintMode = ReceiptDispatch::normalizeClientPrintMode($clientPrintMode);
+        $shouldAutoDispatchThermal = $normalizedPrintMode === 'direct_local'
+            || $isNonWebPosClient
             || ! in_array($receiptPrintMode, ['browser_direct', 'preview'], true);
 
         if ($shouldAutoDispatchThermal) {
-            event(new SaleCompleted($result['id'], $store->id, $store->tenant_id, $skipCloudCustomerReceipt));
+            event(new SaleCompleted(
+                $result['id'],
+                $store->id,
+                $store->tenant_id,
+                $skipCloudCustomerReceipt,
+                $normalizedPrintMode,
+                $claimedByAgent,
+                $paperWidthMm,
+            ));
 
-            // Attach newly queued print jobs directly on the checkout payload so local POS / bridge
+            // Attach newly queued/claimed print jobs directly on the checkout payload so local POS / bridge
             // clients can print immediately with zero extra polling round-trip.
             try {
-                $result['print_jobs'] = DB::table('print_jobs')
+                $jobRows = DB::table('print_jobs')
                     ->where('sale_id', $result['id'])
                     ->where('store_id', $store->id)
                     ->orderBy('sequence')
-                    ->get(['id', 'kind', 'purpose', 'printer_id', 'sequence', 'cut', 'drawer', 'status', 'command_plan'])
-                    ->map(static function ($job): array {
-                        $plan = is_string($job->command_plan)
-                            ? (json_decode($job->command_plan, true) ?: null)
-                            : $job->command_plan;
-
-                        return [
-                            'id' => (string) $job->id,
-                            'kind' => (string) $job->kind,
-                            'purpose' => (string) ($job->purpose ?? 'receipt'),
-                            'printer_id' => $job->printer_id ? (string) $job->printer_id : null,
-                            'sequence' => (int) ($job->sequence ?? 1),
-                            'cut' => (string) ($job->cut ?? 'partial'),
-                            'drawer' => (bool) ($job->drawer ?? false),
-                            'status' => (string) $job->status,
-                            'command_plan' => $plan,
-                        ];
-                    })
-                    ->values()
-                    ->all();
+                    ->get();
+                $result['print_jobs'] = ReceiptDispatch::serializePrintJobs($jobRows);
 
                 $cloudAgentOnline = false;
                 if ($result['print_jobs'] !== []) {

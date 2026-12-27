@@ -59,7 +59,7 @@ type PaperFormat = "56mm" | "58mm" | "80mm" | "112mm" | "A4" | "label_50x25";
 type DefaultRollWidthMm = 56 | 80 | 112;
 type ChannelPaperWidth = "default" | "56mm" | "80mm" | "112mm" | "a4";
 type ChannelTemplateStyle = "default" | TemplateStyleId;
-type ThermalLogoMode = "esc_star_24" | "gs_v_0_compact" | "nv_logo" | "off";
+type ThermalLogoMode = "gs_v_0_compact" | "esc_star_24" | "nv_logo" | "off";
 
 type PackingSlipChannelConfig = {
   paper_width: "default" | "56mm" | "80mm" | "112mm";
@@ -217,10 +217,10 @@ function normalizeThermalLogoMode(raw?: unknown): ThermalLogoMode {
   const s = String(raw ?? "")
     .trim()
     .toLowerCase();
-  if (s === "esc_star_24" || s === "gs_v_0_compact" || s === "nv_logo" || s === "off") {
+  if (s === "gs_v_0_compact" || s === "esc_star_24" || s === "nv_logo" || s === "off") {
     return s;
   }
-  return "esc_star_24";
+  return "gs_v_0_compact";
 }
 
 function sanitizeSafeLogoUrl(raw?: string | null): string {
@@ -316,7 +316,7 @@ const defaultPrinterState: PrinterSetupState = {
   default_template_style: "standard_gst",
   feedLines: 3,
   codepage: "PC437",
-  thermal_logo_mode: "esc_star_24",
+  thermal_logo_mode: "gs_v_0_compact",
   headerStoreName: "",
   headerTagline: "",
   headerAddress: "",
@@ -3612,7 +3612,7 @@ export default function PrinterSetupPage() {
                         const currentlyShown = isBlockEnabled("store_logo") && state.thermal_logo_mode !== "off";
                         updateBlock("store_logo", { enabled: !currentlyShown });
                         if (!currentlyShown && state.thermal_logo_mode === "off") {
-                          setState((s) => ({ ...s, thermal_logo_mode: "esc_star_24" }));
+                          setState((s) => ({ ...s, thermal_logo_mode: "gs_v_0_compact" }));
                         }
                       }}
                       className={`relative h-5.5 w-10 shrink-0 cursor-pointer rounded-full transition ${
@@ -3642,8 +3642,8 @@ export default function PrinterSetupPage() {
                       }
                       className="mt-1 h-9 w-full cursor-pointer rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
                     >
-                      <option value="esc_star_24">ESC * 24-dot (Recommended — TVS / Epson / Rongta)</option>
-                      <option value="gs_v_0_compact">Compact Raster (GS v 0)</option>
+                      <option value="gs_v_0_compact">GS v 0 Compact Raster (Recommended — TVS / Epson / Rongta)</option>
+                      <option value="esc_star_24">ESC * 24-dot Column Mode (Legacy Compatibility)</option>
                       <option value="nv_logo">Printer Stored NV Logo (Fastest)</option>
                       <option value="off">Text Header Only (Off)</option>
                     </select>
