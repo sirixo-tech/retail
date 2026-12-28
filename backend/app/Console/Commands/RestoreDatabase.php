@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Support\PostgresToolResolver;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -14,9 +15,10 @@ class RestoreDatabase extends Command
     protected $signature = 'db:restore 
                             {file? : Specific path or filename of backup to restore} 
                             {--latest : Automatically restore the most recent backup} 
-                            {--force : Force restore without interactive confirmation}';
+                            {--force : Force restore without interactive confirmation}
+                            {--skip-safety-backup : Skip creating a pre-restore safety backup snapshot}';
 
-    protected $description = 'Restores the database (PostgreSQL or SQLite) from a backup snapshot with integrity verification';
+    protected $description = 'Restores the database (PostgreSQL or SQLite) from a backup snapshot with integrity verification and mandatory pre-restore safety backup';
 
     public function handle(): int
     {
@@ -109,7 +111,7 @@ class RestoreDatabase extends Command
         }
 
         if ($driver === 'pgsql') {
-            return $this->restorePostgres($connection, $selectedFile, $checksum);
+            return $this->restorePostgres($connection, $backupDir, $selectedFile, $checksum);
         }
 
         if ($driver !== 'sqlite') {
@@ -150,11 +152,14 @@ class RestoreDatabase extends Command
             return Command::SUCCESS;
         }
 
-        if (File::exists($dbPath)) {
+        if (! $this->option('skip-safety-backup') && File::exists($dbPath)) {
             $safetySnapshot = "{$backupDir}/pre_restore_safety_".now()->format('Y-m-d_His').'.sqlite';
-            $this->info("Creating safety pre-restore backup at: {$safetySnapshot}");
+            $this->info('Creating safety pre-restore backup: '.basename($safetySnapshot));
             try {
                 copy($dbPath, $safetySnapshot);
+                $safetyHash = (string) hash_file('sha256', $safetySnapshot);
+                File::put("{$safetySnapshot}.sha256", "{$safetyHash}  ".basename($safetySnapshot)."\n");
+                Log::info('Created SQLite pre-restore safety backup', ['filename' => basename($safetySnapshot)]);
             } catch (\Throwable $e) {
                 $this->error('Could not create safety snapshot: '.$e->getMessage());
 
@@ -196,9 +201,9 @@ class RestoreDatabase extends Command
         }
     }
 
-    private function restorePostgres(string $connection, string $selectedFile, string $checksum): int
+    private function restorePostgres(string $connection, string $backupDir, string $selectedFile, string $checksum): int
     {
-        $pg = $this->resolvePostgresConfig($connection);
+        $pg = PostgresToolResolver::resolvePostgresConfig($connection);
         if ($pg['database'] === '') {
             $this->error('PostgreSQL database name is not configured.');
 
@@ -246,6 +251,68 @@ class RestoreDatabase extends Command
             $env['PGSSLMODE'] = $pg['sslmode'];
         }
 
+        $serverMajor = PostgresToolResolver::detectServerMajor($connection);
+
+        // Mandatory pre-restore safety backup BEFORE running destructive pg_restore --clean --if-exists / psql
+        $safetyFilename = null;
+        if (! $this->option('skip-safety-backup')) {
+            $pgDumpBinary = PostgresToolResolver::resolve('pg_dump', $serverMajor);
+            if ($pgDumpBinary === null || $pgDumpBinary === '') {
+                $this->error('Cannot create pre-restore safety backup: compatible pg_dump binary not found. Aborting restore.');
+                Log::error('Pre-restore safety backup aborted: pg_dump not found', ['server_major' => $serverMajor]);
+
+                return Command::FAILURE;
+            }
+
+            File::ensureDirectoryExists($backupDir);
+            $safetyFilename = 'pre_restore_safety_'.now()->format('Y-m-d_His').'.dump';
+            $safetyFile = "{$backupDir}/{$safetyFilename}";
+            $this->info("Creating mandatory pre-restore safety backup: {$safetyFilename}");
+
+            $dumpArgs = [
+                $pgDumpBinary,
+                '--format=custom',
+                '--no-owner',
+                '--no-acl',
+            ];
+            if ($pg['host'] !== '') {
+                array_push($dumpArgs, '-h', $pg['host']);
+            }
+            if ($pg['port'] !== '') {
+                array_push($dumpArgs, '-p', $pg['port']);
+            }
+            if ($pg['username'] !== '') {
+                array_push($dumpArgs, '-U', $pg['username']);
+            }
+            array_push($dumpArgs, '-f', $safetyFile, $pg['database']);
+
+            $safetyProcess = new Process($dumpArgs, null, $env !== [] ? $env : null, null, 3600);
+            $safetyProcess->run();
+
+            if (! $safetyProcess->isSuccessful() || ! File::exists($safetyFile) || File::size($safetyFile) < 1) {
+                if (File::exists($safetyFile)) {
+                    File::delete($safetyFile);
+                }
+                $this->error('Pre-restore safety backup failed. Aborting restore to protect live data: '.trim($safetyProcess->getErrorOutput()));
+                Log::error('PostgreSQL pre-restore safety backup failed', [
+                    'safety_file' => $safetyFilename,
+                    'exit_code' => $safetyProcess->getExitCode(),
+                    'stderr' => mb_substr($safetyProcess->getErrorOutput(), 0, 500),
+                ]);
+
+                return Command::FAILURE;
+            }
+
+            $safetyHash = (string) hash_file('sha256', $safetyFile);
+            File::put("{$safetyFile}.sha256", "{$safetyHash}  {$safetyFilename}\n");
+            $this->info("Pre-restore safety backup saved: {$safetyFilename}");
+            Log::info("PostgreSQL pre-restore safety backup created: {$safetyFilename}", [
+                'filename' => $safetyFilename,
+                'size_bytes' => File::size($safetyFile),
+                'hash' => $safetyHash,
+            ]);
+        }
+
         $tempDecompressed = null;
         try {
             $targetFile = $selectedFile;
@@ -272,9 +339,9 @@ class RestoreDatabase extends Command
             }
 
             if ($isSqlGz) {
-                $binary = trim((string) shell_exec('command -v psql'));
-                if ($binary === '') {
-                    $this->error('psql binary not found on PATH.');
+                $binary = PostgresToolResolver::resolve('psql', $serverMajor);
+                if ($binary === null || $binary === '') {
+                    $this->error('Compatible psql binary not found.');
 
                     return Command::FAILURE;
                 }
@@ -290,9 +357,9 @@ class RestoreDatabase extends Command
                 }
                 array_push($args, '-d', $pg['database'], '-f', $targetFile);
             } else {
-                $binary = trim((string) shell_exec('command -v pg_restore'));
-                if ($binary === '') {
-                    $this->error('pg_restore binary not found on PATH.');
+                $binary = PostgresToolResolver::resolve('pg_restore', $serverMajor);
+                if ($binary === null || $binary === '') {
+                    $this->error('Compatible pg_restore binary not found.');
 
                     return Command::FAILURE;
                 }
@@ -316,6 +383,8 @@ class RestoreDatabase extends Command
                 $this->error('PostgreSQL restore failed: '.trim($process->getErrorOutput()));
                 Log::critical('PostgreSQL restore failed', [
                     'file' => $selectedFile,
+                    'safety_backup' => $safetyFilename,
+                    'binary' => $binary,
                     'exit_code' => $process->getExitCode(),
                     'stderr' => mb_substr($process->getErrorOutput(), 0, 500),
                 ]);
@@ -331,6 +400,7 @@ class RestoreDatabase extends Command
             Log::info("PostgreSQL database restored from backup: {$selectedFile}", [
                 'tables' => $tableCount,
                 'checksum' => $checksum,
+                'safety_backup' => $safetyFilename,
             ]);
 
             Artisan::call('optimize:clear');
@@ -341,45 +411,5 @@ class RestoreDatabase extends Command
                 @unlink($tempDecompressed);
             }
         }
-    }
-
-    /**
-     * @return array{host: string, port: string, database: string, username: string, password: string, sslmode: string}
-     */
-    private function resolvePostgresConfig(string $connection): array
-    {
-        $url = (string) config("database.connections.{$connection}.url", '');
-        $host = (string) config("database.connections.{$connection}.host", '127.0.0.1');
-        $port = (string) config("database.connections.{$connection}.port", '5432');
-        $database = (string) config("database.connections.{$connection}.database", '');
-        $username = (string) config("database.connections.{$connection}.username", '');
-        $password = (string) config("database.connections.{$connection}.password", '');
-        $sslmode = (string) config("database.connections.{$connection}.sslmode", '');
-
-        if ($url !== '') {
-            $parsed = parse_url($url);
-            if (is_array($parsed)) {
-                $host = (string) ($parsed['host'] ?? $host);
-                $port = isset($parsed['port']) ? (string) $parsed['port'] : $port;
-                $database = isset($parsed['path']) ? ltrim((string) $parsed['path'], '/') : $database;
-                $username = isset($parsed['user']) ? rawurldecode((string) $parsed['user']) : $username;
-                $password = isset($parsed['pass']) ? rawurldecode((string) $parsed['pass']) : $password;
-                if (! empty($parsed['query'])) {
-                    parse_str((string) $parsed['query'], $q);
-                    if (! empty($q['sslmode']) && is_string($q['sslmode'])) {
-                        $sslmode = $q['sslmode'];
-                    }
-                }
-            }
-        }
-
-        return [
-            'host' => $host,
-            'port' => $port,
-            'database' => $database,
-            'username' => $username,
-            'password' => $password,
-            'sslmode' => $sslmode,
-        ];
     }
 }

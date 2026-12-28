@@ -14,7 +14,10 @@ use App\Modules\Payments\Services\PaymentGatewayService;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\AuditLog;
+use App\Support\IsoTime;
 use App\Support\Tenancy\TenantContext;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -166,6 +169,18 @@ class CancelOrderOrSale
 
             $fresh = DB::table('orders')->where('id', $lockedOrder->id)->first();
 
+            AuditLog::write((string) $lockedOrder->tenant_id, $actorId, $finalStatus === 'rejected' ? 'order.rejected' : 'order.cancelled', (string) $lockedOrder->id, [
+                'order_number' => (string) ($fresh->number ?? ''),
+                'target_status' => $finalStatus,
+                'reason' => $fresh->cancel_reason ?? null,
+                'comments' => $fresh->cancel_comments ?? null,
+                'refund_status' => $fresh->refund_status ?? 'none',
+                'refunded_paise' => (int) ($fresh->refunded_paise ?? 0),
+                'gift_card_restored_paise' => (int) ($phase1['gift_card_restored_paise'] ?? 0),
+                'refund_reference' => $refundReference !== '' ? $refundReference : null,
+                'refund_error' => $refundError,
+            ]);
+
             return [
                 'id' => $fresh->id,
                 'kind' => 'order',
@@ -176,12 +191,12 @@ class CancelOrderOrSale
                 'refund_status' => $fresh->refund_status,
                 'refunded_paise' => (int) $fresh->refunded_paise,
                 'gift_card_restored_paise' => (int) ($phase1['gift_card_restored_paise'] ?? 0),
-                'refunded_at' => $fresh->refunded_at,
+                'refunded_at' => IsoTime::toIso($fresh->refunded_at),
                 'refund_reference' => $refundReference !== '' ? $refundReference : null,
                 'refund_error' => $refundError,
                 'cancel_reason' => $fresh->cancel_reason,
                 'cancel_comments' => $fresh->cancel_comments,
-                'cancelled_at' => $fresh->cancelled_at,
+                'cancelled_at' => IsoTime::toIso($fresh->cancelled_at),
             ];
         });
     }
@@ -360,7 +375,21 @@ class CancelOrderOrSale
             'address_snapshot' => json_encode($snapshot),
             'updated_at' => now(),
         ];
+        if (Schema::hasColumn('orders', 'delivery_status') && (string) ($order->fulfillment ?? '') === 'delivery') {
+            $update['delivery_status'] = 'cancelled';
+        }
         DB::table('orders')->where('id', $order->id)->update($update);
+
+        if (Schema::hasTable('deliveries')) {
+            DB::table('deliveries')
+                ->where('order_id', $order->id)
+                ->whereNotIn('status', ['delivered', 'cancelled'])
+                ->update([
+                    'status' => 'cancelled',
+                    'updated_at' => now(),
+                ]);
+        }
+        Cache::forget("delivery_otp:{$order->id}");
 
         if (Schema::hasTable('order_fulfillments')) {
             DB::table('order_fulfillments')
@@ -416,6 +445,19 @@ class CancelOrderOrSale
 
         $fresh = DB::table('orders')->where('id', $order->id)->first();
 
+        AuditLog::write((string) $order->tenant_id, $actorId, $targetStatus === 'rejected' ? 'order.rejected' : 'order.cancelled', (string) $order->id, [
+            'order_number' => (string) ($fresh->number ?? $order->number ?? ''),
+            'previous_status' => (string) $order->status,
+            'target_status' => $targetStatus,
+            'reason' => $reason,
+            'comments' => $comments,
+            'refund_requested' => $refundRequested,
+            'refund_status' => $fresh->refund_status ?? $nextRefundStatus,
+            'refunded_paise' => (int) ($fresh->refunded_paise ?? $nextRefundedPaise),
+            'gift_card_restored_paise' => $giftCardRestoredPaise,
+            'refund_error' => $refundError,
+        ]);
+
         return [
             'needs_gateway_refund' => false,
             'result' => [
@@ -428,12 +470,12 @@ class CancelOrderOrSale
                 'refund_status' => $fresh->refund_status,
                 'refunded_paise' => (int) $fresh->refunded_paise,
                 'gift_card_restored_paise' => $giftCardRestoredPaise,
-                'refunded_at' => $fresh->refunded_at,
+                'refunded_at' => IsoTime::toIso($fresh->refunded_at),
                 'refund_reference' => $refundReference,
                 'refund_error' => $refundError,
                 'cancel_reason' => $fresh->cancel_reason,
                 'cancel_comments' => $fresh->cancel_comments,
-                'cancelled_at' => $fresh->cancelled_at,
+                'cancelled_at' => IsoTime::toIso($fresh->cancelled_at),
             ],
         ];
     }
@@ -532,6 +574,16 @@ class CancelOrderOrSale
             ? 'refunded'
             : (($paidPaise + $giftCardRestoredPaise) >= (int) $sale->total_paise ? 'paid' : (($paidPaise + $giftCardRestoredPaise) > 0 ? 'partial' : 'due'));
 
+        AuditLog::write((string) $sale->tenant_id, $actorId, 'sale.cancelled', (string) $sale->id, [
+            'sale_number' => (string) ($fresh->number ?? $sale->number ?? ''),
+            'reason' => $reason,
+            'comments' => $comments,
+            'refund_requested' => $refundRequested,
+            'refund_status' => $fresh->refund_status ?? 'none',
+            'refunded_paise' => (int) ($fresh->refunded_paise ?? 0),
+            'gift_card_restored_paise' => $giftCardRestoredPaise,
+        ]);
+
         return [
             'id' => $fresh->id,
             'kind' => 'sale',
@@ -542,10 +594,10 @@ class CancelOrderOrSale
             'refund_status' => $fresh->refund_status,
             'refunded_paise' => (int) $fresh->refunded_paise,
             'gift_card_restored_paise' => $giftCardRestoredPaise,
-            'refunded_at' => $fresh->refunded_at,
+            'refunded_at' => IsoTime::toIso($fresh->refunded_at),
             'cancel_reason' => $fresh->cancel_reason,
             'cancel_comments' => $fresh->cancel_comments,
-            'cancelled_at' => $fresh->cancelled_at,
+            'cancelled_at' => IsoTime::toIso($fresh->cancelled_at),
         ];
     }
 

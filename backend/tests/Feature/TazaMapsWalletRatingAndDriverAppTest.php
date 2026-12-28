@@ -935,12 +935,15 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
             ->assertJsonPath('data.cod_collected_paise', 13000)
             ->assertJsonPath('data.proof_photo_url', $podUrl);
 
-        // B1: Mark order 2 as failed -> excluded from active_orders, included in completed_orders & failed_orders
+        // B1: Mark order 2 as failed -> canonical orders.status='delivery_failed', excluded from active_orders & completed_orders, included in failed_orders with failure_note
         $this->withHeader('Authorization', 'Bearer '.$tokenA)
             ->postJson("/api/v1/driver-pwa/orders/{$order2Id}/status", [
                 'status' => 'failed',
                 'note' => 'Customer unreachable at gate',
-            ])->assertOk();
+            ])
+            ->assertOk()
+            ->assertJsonPath('data.status', 'delivery_failed')
+            ->assertJsonPath('data.delivery_status', 'failed');
 
         $feedRes = $this->withHeader('Authorization', 'Bearer '.$tokenA)
             ->getJson('/api/v1/driver-pwa/feed')
@@ -951,11 +954,15 @@ class TazaMapsWalletRatingAndDriverAppTest extends TestCase
         $failedIds = collect($feedRes->json('data.failed_orders'))->pluck('id')->all();
 
         $this->assertNotContains($order2Id, $activeIds);
-        $this->assertContains($order2Id, $completedIds);
+        $this->assertNotContains($order2Id, $completedIds);
         $this->assertContains($order2Id, $failedIds);
         $this->assertContains($order1Id, $completedIds);
-        // Statistics only count genuinely delivered orders (not failed)
+        $failedCard = collect($feedRes->json('data.failed_orders'))->firstWhere('id', $order2Id);
+        $this->assertSame('Customer unreachable at gate', $failedCard['failure_note'] ?? null);
+        // Statistics only count genuinely delivered orders (not failed) + expose real failed_count & on_time_rate_pct
         $this->assertSame(1, (int) $feedRes->json('data.statistics.total_deliveries'));
+        $this->assertSame(1, (int) $feedRes->json('data.statistics.failed_count'));
+        $this->assertSame(50, (int) $feedRes->json('data.statistics.on_time_rate_pct'));
         $this->assertSame(13000, (int) $feedRes->json('data.statistics.cod_cash_in_hand_paise'));
 
         // B5: Driver ledger + Console COD remittance

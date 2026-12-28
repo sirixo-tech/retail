@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST } from "@selfx/types";
 import { Modal, getStatusStyle, notify } from "@selfx/ui";
 import {
   AlertCircle,
@@ -487,6 +488,7 @@ export default function TenantSupportPage() {
             <option value="waiting_customer">Waiting Customer</option>
             <option value="escalated">Escalated</option>
             <option value="resolved">Resolved</option>
+            <option value="closed">Closed</option>
           </select>
           <div className="relative">
             <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -613,6 +615,7 @@ export default function TenantSupportPage() {
                     <option value="open">Status: Open</option>
                     <option value="in_progress">Status: In Progress</option>
                     <option value="waiting_customer">Status: Waiting Customer</option>
+                    <option value="escalated">Status: Escalated</option>
                     <option value="resolved">Status: Resolved</option>
                     <option value="closed">Status: Closed</option>
                   </select>
@@ -660,7 +663,7 @@ export default function TenantSupportPage() {
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Clock size={10} />
-                          {m.created_at.slice(0, 16)}
+                          {formatDateTimeIST(m.created_at)}
                         </span>
                       </div>
                       <p className="whitespace-pre-wrap leading-relaxed">{m.body}</p>

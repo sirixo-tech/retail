@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, todayDateIST } from "@selfx/types";
 import { confirmAction, DateRangePicker, notify } from "@selfx/ui";
 import {
   Ban,
@@ -227,6 +228,7 @@ function AllPurchasesContent() {
       dispatched: 0,
       delivered_grn: 0,
       paid: 0,
+      cancelled: 0,
     };
     for (const po of baseFiltered) {
       const stage = resolveRetailerStage(po);
@@ -235,6 +237,7 @@ function AllPurchasesContent() {
       else if (stage === "ordered") counts.ordered++;
       else if (stage === "dispatched") counts.dispatched++;
       else if (stage === "delivered_grn" || stage === "received") counts.delivered_grn++;
+      else if (stage === "cancelled") counts.cancelled++;
       if ((po.payment_status || "").toLowerCase() === "paid") counts.paid++;
     }
     return [
@@ -245,6 +248,7 @@ function AllPurchasesContent() {
       { id: "dispatched", label: "Dispatched", count: counts.dispatched },
       { id: "delivered_grn", label: "Delivered / GRN", count: counts.delivered_grn },
       { id: "paid", label: "Paid", count: counts.paid },
+      { id: "cancelled", label: "Cancelled", count: counts.cancelled },
     ];
   }, [baseFiltered]);
 
@@ -386,7 +390,7 @@ function AllPurchasesContent() {
       ...visibleRows.map((po) => {
         const meta = getRetailerStatusMeta(po);
         return [
-          `"${new Date(po.created_at).toLocaleDateString("en-IN")}"`,
+          `"${formatDateIST(po.created_at)}"`,
           `"${po.number}"`,
           `"${(po.supplier_name || "").replace(/"/g, '""')}"`,
           `"${(po.store_name || "").replace(/"/g, '""')}"`,
@@ -402,7 +406,7 @@ function AllPurchasesContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `purchases-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `purchases-${todayDateIST()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }

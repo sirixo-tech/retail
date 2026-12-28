@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Chart, DatePicker, PageHeader, StatusBadge, notify } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatInr, todayDateIST } from "@selfx/types";
 import type { EChartsCoreOption } from "echarts";
 import {
   BarChart3,
@@ -35,7 +35,7 @@ const TABS: { id: ReportSection; label: string; icon: typeof BarChart3 }[] = [
 ];
 
 function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  return todayDateIST(d);
 }
 
 function downloadCsv(filename: string, headers: string[], rows: (string | number)[][]) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST } from "@selfx/types";
 import {
   Chart,
   formatCurrency,
@@ -575,7 +576,7 @@ export default function DashboardPage() {
   }, []);
 
   const currentDateLabel = useMemo(() => {
-    return new Date().toLocaleDateString("en-US", {
+    return formatDateIST(new Date(), {
       weekday: "long",
       month: "long",
       day: "numeric",

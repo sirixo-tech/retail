@@ -9,7 +9,9 @@ use App\Modules\Printing\Services\PairingService;
 use App\Modules\Printing\Services\PrinterRegistry;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -159,6 +161,27 @@ class PrinterController
             return $printer;
         });
 
+        ActivityLogger::record(
+            tenantId: $tenantId ? (string) $tenantId : (string) $printer->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'devices',
+            action: 'printer.created',
+            entityType: 'printer',
+            entityId: (string) $printer->id,
+            entityLabel: (string) $printer->name,
+            after: [
+                'name' => $printer->name,
+                'transport' => $printer->transport,
+                'driver' => $printer->driver,
+                'is_active' => $isActive,
+                'is_default' => $isDefault,
+                'is_pos_receipt' => $isPosReceipt,
+                'connection_params' => $params,
+            ],
+            request: $request,
+            storeId: (string) $printer->store_id,
+        );
+
         return ApiResponse::ok($this->presentPrinterForStore($printer), 201);
     }
 
@@ -209,6 +232,18 @@ class PrinterController
                 return ApiResponse::error('resource.not_found', 'Target store not found.', 404);
             }
         }
+
+        $beforePrinter = [
+            'store_id' => (string) $printer->store_id,
+            'name' => $printer->name,
+            'transport' => $printer->transport,
+            'driver' => $printer->driver,
+            'status' => $printer->status,
+            'is_active' => (bool) ($printer->is_active ?? true),
+            'is_default' => (bool) ($printer->is_default ?? false),
+            'is_pos_receipt' => (bool) ($printer->is_pos_receipt ?? true),
+            'connection_params' => is_array($printer->connection_params) ? $printer->connection_params : [],
+        ];
 
         DB::transaction(function () use ($printer, $data, $oldStoreId, $targetStoreId) {
             $existingParams = is_array($printer->connection_params) ? $printer->connection_params : [];
@@ -270,7 +305,34 @@ class PrinterController
                 ->update(['updated_at' => now()]);
         });
 
-        return ApiResponse::ok($this->presentPrinterForStore($printer->fresh()));
+        $freshPrinter = $printer->fresh() ?? $printer;
+        $afterPrinter = [
+            'store_id' => (string) $freshPrinter->store_id,
+            'name' => $freshPrinter->name,
+            'transport' => $freshPrinter->transport,
+            'driver' => $freshPrinter->driver,
+            'status' => $freshPrinter->status,
+            'is_active' => (bool) ($freshPrinter->is_active ?? true),
+            'is_default' => (bool) ($freshPrinter->is_default ?? false),
+            'is_pos_receipt' => (bool) ($freshPrinter->is_pos_receipt ?? true),
+            'connection_params' => is_array($freshPrinter->connection_params) ? $freshPrinter->connection_params : [],
+        ];
+        $diff = SettingsDiffHelper::diff($beforePrinter, $afterPrinter);
+        ActivityLogger::record(
+            tenantId: (string) $freshPrinter->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'devices',
+            action: 'printer.updated',
+            entityType: 'printer',
+            entityId: (string) $freshPrinter->id,
+            entityLabel: (string) $freshPrinter->name,
+            before: $diff['before'],
+            after: $diff['after'],
+            request: $request,
+            storeId: (string) $freshPrinter->store_id,
+        );
+
+        return ApiResponse::ok($this->presentPrinterForStore($freshPrinter));
     }
 
     /**
@@ -288,11 +350,34 @@ class PrinterController
         }
 
         $storeId = (string) $printer->store_id;
+        $beforeDelete = [
+            'name' => $printer->name,
+            'transport' => $printer->transport,
+            'driver' => $printer->driver,
+            'status' => $printer->status,
+        ];
+        $tenantId = (string) $printer->tenant_id;
+        $printerId = (string) $printer->id;
+        $printerName = (string) $printer->name;
         $this->printerRegistry->deletePrinter($printer);
 
         Store::query()->withoutGlobalScopes()
             ->where('id', $storeId)
             ->update(['updated_at' => now()]);
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'devices',
+            action: 'printer.deleted',
+            entityType: 'printer',
+            entityId: $printerId,
+            entityLabel: $printerName,
+            before: $beforeDelete,
+            severity: 'warning',
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok(['message' => 'Printer deleted successfully.']);
     }
@@ -319,6 +404,19 @@ class PrinterController
 
         $dispatch = $this->receiptDispatch ?? app(ReceiptDispatch::class);
         $job = $dispatch->forTestPrint($printer, $store);
+
+        ActivityLogger::record(
+            tenantId: (string) $printer->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'devices',
+            action: 'printer.test_print',
+            entityType: 'printer',
+            entityId: (string) $printer->id,
+            entityLabel: (string) $printer->name,
+            after: ['job_id' => (string) $job->id, 'status' => (string) $job->status],
+            request: $request,
+            storeId: (string) $printer->store_id,
+        );
 
         return ApiResponse::ok([
             'job_id' => $job->id,

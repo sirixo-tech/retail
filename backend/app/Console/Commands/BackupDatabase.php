@@ -2,6 +2,8 @@
 
 namespace App\Console\Commands;
 
+use App\Support\PlatformConfig;
+use App\Support\PostgresToolResolver;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -86,7 +88,7 @@ class BackupDatabase extends Command
 
     private function dumpPostgres(string $connection): int
     {
-        $pg = $this->resolvePostgresConfig($connection);
+        $pg = PostgresToolResolver::resolvePostgresConfig($connection);
         if ($pg['database'] === '' || $pg['database'] === ':memory:') {
             $this->error('backup.wrong_engine');
             $this->error('This server uses Postgres. A sqlite file was not a backup of this database.');
@@ -94,10 +96,11 @@ class BackupDatabase extends Command
             return Command::FAILURE;
         }
 
-        $binary = $this->resolvePgDumpBinary($connection);
-        if ($binary === '') {
+        $serverMajor = PostgresToolResolver::detectServerMajor($connection);
+        $binary = PostgresToolResolver::resolve('pg_dump', $serverMajor);
+        if ($binary === null || $binary === '') {
             $this->error('backup.wrong_engine');
-            $this->error('pg_dump binary not found on PATH.');
+            $this->error('Compatible pg_dump binary not found (server major: '.($serverMajor ?? 'unknown').').');
 
             return Command::FAILURE;
         }
@@ -145,6 +148,7 @@ class BackupDatabase extends Command
             }
             $this->error('backup.pg_dump_failed');
             Log::error('Postgres backup failed', [
+                'binary' => $binary,
                 'exit_code' => $process->getExitCode(),
                 'stderr' => mb_substr($process->getErrorOutput(), 0, 500),
             ]);
@@ -161,99 +165,12 @@ class BackupDatabase extends Command
         $this->info("Backup successfully written to: {$backupFile}");
         $this->line("SHA-256 Checksum: {$hash}");
         Log::info("Postgres backup created successfully: {$backupFile}", [
+            'binary' => $binary,
             'size_bytes' => File::size($backupFile),
             'hash' => $hash,
         ]);
 
         return Command::SUCCESS;
-    }
-
-    /**
-     * Resolve PostgreSQL connection parameters, honoring connections.pgsql.url (DATABASE_URL / DB_URL).
-     *
-     * @return array{host: string, port: string, database: string, username: string, password: string, sslmode: string}
-     */
-    private function resolvePostgresConfig(string $connection): array
-    {
-        $url = (string) config("database.connections.{$connection}.url", '');
-        $host = (string) config("database.connections.{$connection}.host", '127.0.0.1');
-        $port = (string) config("database.connections.{$connection}.port", '5432');
-        $database = (string) config("database.connections.{$connection}.database", '');
-        $username = (string) config("database.connections.{$connection}.username", '');
-        $password = (string) config("database.connections.{$connection}.password", '');
-        $sslmode = (string) config("database.connections.{$connection}.sslmode", '');
-
-        if ($url !== '') {
-            $parsed = parse_url($url);
-            if (is_array($parsed)) {
-                $host = (string) ($parsed['host'] ?? $host);
-                $port = isset($parsed['port']) ? (string) $parsed['port'] : $port;
-                $database = isset($parsed['path']) ? ltrim((string) $parsed['path'], '/') : $database;
-                $username = isset($parsed['user']) ? rawurldecode((string) $parsed['user']) : $username;
-                $password = isset($parsed['pass']) ? rawurldecode((string) $parsed['pass']) : $password;
-                if (! empty($parsed['query'])) {
-                    parse_str((string) $parsed['query'], $q);
-                    if (! empty($q['sslmode']) && is_string($q['sslmode'])) {
-                        $sslmode = $q['sslmode'];
-                    }
-                }
-            }
-        }
-
-        return [
-            'host' => $host,
-            'port' => $port,
-            'database' => $database,
-            'username' => $username,
-            'password' => $password,
-            'sslmode' => $sslmode,
-        ];
-    }
-
-    private function resolvePgDumpBinary(string $connection): string
-    {
-        $serverMajor = 0;
-        try {
-            $row = DB::connection($connection)->selectOne('SHOW server_version_num');
-            $num = (int) ($row->server_version_num ?? 0);
-            if ($num >= 100000) {
-                $serverMajor = intdiv($num, 10000);
-            }
-        } catch (\Throwable) {
-            // Fall through to PATH lookup
-        }
-
-        $candidates = [];
-        if ($serverMajor > 0) {
-            $candidates[] = "/opt/homebrew/opt/postgresql@{$serverMajor}/bin/pg_dump";
-            $candidates[] = "/usr/local/opt/postgresql@{$serverMajor}/bin/pg_dump";
-            $candidates[] = "/usr/lib/postgresql/{$serverMajor}/bin/pg_dump";
-            $candidates[] = '/opt/homebrew/opt/libpq/bin/pg_dump';
-            $candidates[] = '/usr/local/opt/libpq/bin/pg_dump';
-        }
-        $pathBinary = trim((string) shell_exec('command -v pg_dump'));
-        if ($pathBinary !== '') {
-            $candidates[] = $pathBinary;
-        }
-
-        $fallback = '';
-        foreach (array_unique($candidates) as $candidate) {
-            if ($candidate === '' || ! is_executable($candidate)) {
-                continue;
-            }
-            if ($fallback === '') {
-                $fallback = $candidate;
-            }
-            if ($serverMajor <= 0) {
-                return $candidate;
-            }
-            $verOut = trim((string) shell_exec(escapeshellarg($candidate).' --version 2>/dev/null'));
-            if (preg_match('/(\d+)\.\d+/', $verOut, $m) && (int) $m[1] >= $serverMajor) {
-                return $candidate;
-            }
-        }
-
-        return $fallback;
     }
 
     private function backupDir(): string
@@ -264,8 +181,20 @@ class BackupDatabase extends Command
     private function retentionDays(): int
     {
         $opt = $this->option('retention');
+        if ($opt !== null && $opt !== '') {
+            return max(1, (int) $opt);
+        }
 
-        return max(1, (int) ($opt !== null && $opt !== '' ? $opt : config('backup.retention_days', 30)));
+        try {
+            $sched = PlatformConfig::all()['backup_schedule'] ?? null;
+            if (is_array($sched) && isset($sched['retention_days'])) {
+                return max(1, (int) $sched['retention_days']);
+            }
+        } catch (\Throwable) {
+            // Fall back to static config when DB/cache is unavailable
+        }
+
+        return max(1, (int) config('backup.retention_days', 30));
     }
 
     private function writeSidecarAndTimestamp(string $backupDir, string $backupFile, string $hash): void

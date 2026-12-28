@@ -11,6 +11,7 @@ use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
+use App\Support\IsoTime;
 use App\Support\Tenancy\TenantContext;
 use App\Support\Tenancy\TenantScope;
 use Illuminate\Http\JsonResponse;
@@ -1700,7 +1701,7 @@ class KioskAppController extends Controller
                 'items_count' => (float) collect($oLines)->sum('qty'),
                 'items' => $oLines,
                 'lines' => $oLines,
-                'created_at' => (string) $o->created_at,
+                'created_at' => IsoTime::toIso($o->created_at),
             ];
         })->values()->all();
 
@@ -1816,7 +1817,7 @@ class KioskAppController extends Controller
                 'items_count' => (float) collect($oLines)->sum('qty'),
                 'items' => $oLines,
                 'lines' => $oLines,
-                'created_at' => (string) $o->created_at,
+                'created_at' => IsoTime::toIso($o->created_at),
             ];
         })->values()->all();
 

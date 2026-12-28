@@ -9,8 +9,10 @@ use App\Modules\Inventory\Actions\AddStoreItems;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\SafeHttpClient;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
@@ -156,12 +158,21 @@ class IntegrationController
             }
             $mergedFields['shop_domain'] = $normalizedShop;
         }
-        $kept = $this->secret($current);
+        $beforeSecrets = $this->secret($current);
+        $kept = $beforeSecrets;
         foreach ($secrets as $key => $value) {
             if (is_string($value) && $value !== '' && ! str_contains($value, '•')) {
                 $kept[$key] = $value;
             }
         }
+
+        $beforeIntegration = [
+            'fields' => $currentFields,
+            'secrets' => $beforeSecrets,
+            'tuning' => $current['tuning'] ?? $this->defaultTuning($provider),
+            'events' => $current['events'] ?? $this->defaultEvents($provider),
+            'templates' => $current['templates'] ?? [],
+        ];
 
         $bundle[$provider] = [
             'status' => $current['status'] ?? 'disconnected',
@@ -192,6 +203,29 @@ class IntegrationController
             'ok',
             $urlChanged ? 'Credentials saved and store mappings reset for new URL.' : 'Configuration and credentials saved.',
             'outbound'
+        );
+
+        $afterIntegration = [
+            'fields' => $mergedFields,
+            'secrets' => $kept,
+            'tuning' => $bundle[$provider]['tuning'],
+            'events' => $bundle[$provider]['events'],
+            'templates' => $bundle[$provider]['templates'],
+        ];
+        $intDiff = SettingsDiffHelper::diff($beforeIntegration, $afterIntegration, array_keys($kept));
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'integrations',
+            action: 'integration.updated',
+            entityType: 'integration',
+            entityId: (string) $store->id,
+            entityLabel: $provider,
+            before: $intDiff['before'],
+            after: $intDiff['after'],
+            metadata: ['provider' => $provider, 'url_changed' => $urlChanged],
+            request: $request,
+            storeId: (string) $store->id,
         );
 
         return ApiResponse::ok([
@@ -340,6 +374,26 @@ class IntegrationController
             'outbound'
         );
 
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'integrations',
+            action: 'integration.shop_saved',
+            entityType: 'integration_shop',
+            entityId: $shopId,
+            entityLabel: $data['name'].' ('.$shopDomain.')',
+            after: [
+                'provider' => 'shopify',
+                'name' => $data['name'],
+                'shop_domain' => $shopDomain,
+                'status' => $shopEntry['status'],
+            ],
+            status: $probeResult['ok'] ? 'success' : 'failed',
+            severity: $probeResult['ok'] ? 'info' : 'warning',
+            request: $request,
+            storeId: (string) $store->id,
+        );
+
         return ApiResponse::ok([
             'integration' => $this->present('shopify', $current, $store),
             'stats' => $this->buildStats($store, 'shopify', $current),
@@ -372,6 +426,20 @@ class IntegrationController
 
         $this->notifier->log($store->tenant_id, $store->id, $provider, 'store.removed', 'ok', 'Removed connected store '.$shopId.'.', 'outbound');
 
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'integrations',
+            action: 'integration.shop_removed',
+            entityType: 'integration_shop',
+            entityId: $shopId,
+            entityLabel: $provider.':'.$shopId,
+            severity: 'warning',
+            metadata: ['provider' => $provider],
+            request: $request,
+            storeId: (string) $store->id,
+        );
+
         return ApiResponse::ok([
             'integration' => $this->present($provider, $current, $store),
             'stats' => $this->buildStats($store, $provider, $current),
@@ -396,6 +464,20 @@ class IntegrationController
         TenantIntegrationStore::put($store->tenant_id, $provider, $bundle[$provider], $store->id);
 
         $this->notifier->log($store->tenant_id, $store->id, $provider, 'mappings.reset', 'ok', 'Reset all entity link mappings for '.$provider.'.', 'outbound');
+
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'integrations',
+            action: 'integration.mappings_reset',
+            entityType: 'integration',
+            entityId: (string) $store->id,
+            entityLabel: $provider,
+            severity: 'warning',
+            metadata: ['provider' => $provider],
+            request: $request,
+            storeId: (string) $store->id,
+        );
 
         return ApiResponse::ok([
             'message' => 'All entity mappings have been reset.',
@@ -457,6 +539,22 @@ class IntegrationController
             $result['ok'] ? 'ok' : 'error',
             $result['message'],
             'outbound'
+        );
+
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'integrations',
+            action: 'integration.tested',
+            entityType: 'integration',
+            entityId: (string) $store->id,
+            entityLabel: $provider,
+            after: ['ok' => (bool) $result['ok'], 'status' => $record['status'], 'message' => $result['message']],
+            status: $result['ok'] ? 'success' : 'failed',
+            severity: $result['ok'] ? 'info' : 'warning',
+            metadata: ['provider' => $provider],
+            request: $request,
+            storeId: (string) $store->id,
         );
 
         return ApiResponse::ok([

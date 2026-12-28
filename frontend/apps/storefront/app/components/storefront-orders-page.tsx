@@ -25,11 +25,14 @@ import {
   XCircle,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { formatDateTimeIST } from "@selfx/types";
 import {
   formatDriverVehicle,
+  getOrderProgressStepIndex,
   getOrderStatusMeta,
   isOrderFinished,
   normalizeOrderStatus,
+  ORDER_PROGRESS_STEPS,
 } from "../lib/order-status";
 import {
   authHeaders,
@@ -97,29 +100,27 @@ const QUICK_FEEDBACK_TAGS = [
   "Neat packing",
 ] as const;
 
-const PROGRESS_STAGES = [
-  { key: "placed", label: "Placed" },
-  { key: "packed", label: "Packed" },
-  { key: "on_the_way", label: "On the way" },
-  { key: "delivered", label: "Delivered" },
-] as const;
+const PROGRESS_STAGES = ORDER_PROGRESS_STEPS;
 
-function getProgressStageIndex(statusRaw?: string | null): number {
-  const s = normalizeOrderStatus(statusRaw);
-  if (["delivered", "completed", "picked_up"].includes(s)) return 3;
-  if (["out_for_delivery", "dispatched", "arrived"].includes(s)) return 2;
-  if (["packing", "partner_assigned", "ready", "ready_for_pickup"].includes(s)) return 1;
-  return 0;
+function getProgressStageIndex(statusRaw?: string | null, deliveryStatus?: string | null): number {
+  const idx = getOrderProgressStepIndex(statusRaw, deliveryStatus);
+  return idx < 0 ? 0 : idx;
 }
 
-function isDeliveredStatus(statusRaw?: string | null): boolean {
-  const s = normalizeOrderStatus(statusRaw);
+function isDeliveredStatus(statusRaw?: string | null, deliveryStatus?: string | null): boolean {
+  const s = normalizeOrderStatus(statusRaw, deliveryStatus);
   return s === "delivered" || s === "completed" || s === "picked_up";
 }
 
-function isCancelledStatus(statusRaw?: string | null): boolean {
-  const s = normalizeOrderStatus(statusRaw);
-  return s === "cancelled" || s === "rejected" || s === "voided";
+function isCancelledStatus(statusRaw?: string | null, deliveryStatus?: string | null): boolean {
+  const s = normalizeOrderStatus(statusRaw, deliveryStatus);
+  return (
+    s === "cancelled" ||
+    s === "rejected" ||
+    s === "voided" ||
+    s === "delivery_failed" ||
+    s === "expired"
+  );
 }
 
 function canCancelOrder(ord: any): boolean {
@@ -139,16 +140,7 @@ function formatPaymentMethodLabel(method?: string | null): string {
 }
 
 function formatOrderDate(raw?: string | null): string {
-  if (!raw) return "Recent";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return "Recent";
-  return d.toLocaleDateString("en-IN", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTimeIST(raw, { fallback: "Recent" });
 }
 
 function buildTrackHref(ord: any): string {
@@ -222,11 +214,11 @@ export function StorefrontOrdersPage({
     let delivered = 0;
     let returnsCancelled = 0;
     for (const ord of orders) {
-      const finished = isOrderFinished(ord?.status);
+      const finished = isOrderFinished(ord?.status, ord?.delivery_status);
       if (!finished) active++;
-      if (isDeliveredStatus(ord?.status)) delivered++;
+      if (isDeliveredStatus(ord?.status, ord?.delivery_status)) delivered++;
       const ordReturns = mergeOrderReturns(ord, customerReturns);
-      if (isCancelledStatus(ord?.status) || ordReturns.length > 0) {
+      if (isCancelledStatus(ord?.status, ord?.delivery_status) || ordReturns.length > 0) {
         returnsCancelled++;
       }
     }
@@ -243,11 +235,11 @@ export function StorefrontOrdersPage({
     const q = searchQuery.trim().toLowerCase();
     return orders.filter((ord) => {
       const ordReturns = mergeOrderReturns(ord, customerReturns);
-      if (activeTab === "active" && isOrderFinished(ord?.status)) return false;
-      if (activeTab === "delivered" && !isDeliveredStatus(ord?.status)) return false;
+      if (activeTab === "active" && isOrderFinished(ord?.status, ord?.delivery_status)) return false;
+      if (activeTab === "delivered" && !isDeliveredStatus(ord?.status, ord?.delivery_status)) return false;
       if (
         activeTab === "returns_cancelled" &&
-        !isCancelledStatus(ord?.status) &&
+        !isCancelledStatus(ord?.status, ord?.delivery_status) &&
         ordReturns.length === 0
       ) {
         return false;
@@ -263,13 +255,13 @@ export function StorefrontOrdersPage({
 
   const activeSpotlightOrders = useMemo(() => {
     if (activeTab === "delivered" || activeTab === "returns_cancelled") return [];
-    return filteredOrders.filter((ord) => !isOrderFinished(ord?.status));
+    return filteredOrders.filter((ord) => !isOrderFinished(ord?.status, ord?.delivery_status));
   }, [filteredOrders, activeTab]);
 
   const pastGridOrders = useMemo(() => {
     if (activeTab === "active") return [];
     if (activeTab === "all") {
-      return filteredOrders.filter((ord) => isOrderFinished(ord?.status));
+      return filteredOrders.filter((ord) => isOrderFinished(ord?.status, ord?.delivery_status));
     }
     return filteredOrders;
   }, [filteredOrders, activeTab]);
@@ -1330,8 +1322,8 @@ export function StorefrontOrdersPage({
                 <div className="space-y-4">
                   {activeSpotlightOrders.map((ord, idx) => {
                     const orderKey = String(ord?.id || ord?.number || idx);
-                    const ordMeta = getOrderStatusMeta(ord?.status);
-                    const stageIdx = getProgressStageIndex(ord?.status);
+                    const ordMeta = getOrderStatusMeta(ord?.status, ord?.delivery_status);
+                    const stageIdx = getProgressStageIndex(ord?.status, ord?.delivery_status);
                     const ordVehicle = formatDriverVehicle(
                       ord?.delivery_vehicle_type,
                       ord?.delivery_vehicle_number,
@@ -1397,13 +1389,13 @@ export function StorefrontOrdersPage({
                           </span>
                         </div>
 
-                        {/* Row 2: Slim 4-Segment Progress Bar + Order Ref */}
+                        {/* Row 2: Unified 5-Segment Progress Bar (Placed -> Confirmed -> Packing -> On the way -> Delivered) + Order Ref */}
                         <div className="space-y-1.5">
                           <div
-                            className="grid grid-cols-4 gap-1.5"
+                            className="grid grid-cols-5 gap-1.5"
                             role="progressbar"
                             aria-valuemin={1}
-                            aria-valuemax={4}
+                            aria-valuemax={5}
                             aria-valuenow={stageIdx + 1}
                             aria-label={`Order status: ${PROGRESS_STAGES[stageIdx]?.label || ordMeta.shortLabel}`}
                           >
@@ -1547,7 +1539,7 @@ export function StorefrontOrdersPage({
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                   {pastGridOrders.map((ord, idx) => {
                     const orderKey = String(ord?.id || ord?.number || idx);
-                    const ordMeta = getOrderStatusMeta(ord?.status);
+                    const ordMeta = getOrderStatusMeta(ord?.status, ord?.delivery_status);
                     const ordReturns = mergeOrderReturns(ord, customerReturns);
                     const canReturnOrder = canOrderRequestReturn(
                       ord,
@@ -1556,8 +1548,8 @@ export function StorefrontOrdersPage({
                     );
                     const isExpanded = Boolean(expandedOrderIds[orderKey]);
                     const isDownloading = downloadingInvoiceKey === (ord.id || ord.number);
-                    const isDelivered = isDeliveredStatus(ord?.status);
-                    const isCancelled = isCancelledStatus(ord?.status);
+                    const isDelivered = isDeliveredStatus(ord?.status, ord?.delivery_status);
+                    const isCancelled = isCancelledStatus(ord?.status, ord?.delivery_status);
 
                     return (
                       <article
@@ -1638,7 +1630,7 @@ export function StorefrontOrdersPage({
                         {returnsEnabled && ordReturns.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {ordReturns.map((r) => {
-                              const meta = getReturnStatusMeta(r.status, darkMode);
+                              const meta = getReturnStatusMeta(r.status, darkMode, r.refund_status);
                               const code = r.rma_number || r.return_number || "Return";
                               const isRefunded = ["refunded", "closed", "completed"].includes(
                                 String(r.status || "").toLowerCase(),

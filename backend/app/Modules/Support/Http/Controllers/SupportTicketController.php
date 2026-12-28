@@ -4,7 +4,10 @@ namespace App\Modules\Support\Http\Controllers;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\IsoTime;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -644,6 +647,25 @@ class SupportTicketController
 
         $row = DB::table('support_tickets')->where('id', $ticketId)->first();
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $actor?->id ? (string) $actor->id : null,
+            module: 'support',
+            action: 'support_ticket.created',
+            entityType: 'support_ticket',
+            entityId: $ticketId,
+            entityLabel: $ticketNumber,
+            after: [
+                'ticket_number' => $ticketNumber,
+                'category' => $data['category'],
+                'priority' => $data['priority'] ?? 'medium',
+                'status' => 'open',
+                'subject' => trim($data['subject']),
+            ],
+            storeId: $resolvedStoreId,
+            request: $request,
+        );
+
         return ApiResponse::ok($this->presentTicket($row, includeMessages: true, viewerScope: 'tenant'), 201);
     }
 
@@ -666,10 +688,15 @@ class SupportTicketController
             return ApiResponse::error('resource.not_found', 'Ticket not found.', 404);
         }
 
+        $allowedStatuses = ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'];
+        if ($row->status === 'escalated' || $row->handler_level === 'platform') {
+            $allowedStatuses[] = 'escalated';
+        }
+
         $data = $request->validate([
             'body' => ['required', 'string', 'min:1', 'max:4000'],
             'is_internal_note' => ['nullable', 'boolean'],
-            'next_status' => ['nullable', Rule::in(['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'])],
+            'next_status' => ['nullable', Rule::in($allowedStatuses)],
         ]);
 
         $actor = $request->user();
@@ -716,11 +743,22 @@ class SupportTicketController
             return ApiResponse::error('resource.not_found', 'Ticket not found.', 404);
         }
 
+        $allowedStatuses = ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'];
+        if ($row->status === 'escalated' || $row->handler_level === 'platform') {
+            $allowedStatuses[] = 'escalated';
+        }
+
         $data = $request->validate([
-            'status' => ['sometimes', Rule::in(['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'])],
+            'status' => ['sometimes', Rule::in($allowedStatuses)],
             'priority' => ['sometimes', Rule::in(['low', 'medium', 'high', 'urgent'])],
             'resolution_summary' => ['sometimes', 'nullable', 'string', 'max:2000'],
         ]);
+
+        $beforeSnapshot = [
+            'status' => (string) $row->status,
+            'priority' => (string) $row->priority,
+            'resolution_summary' => $row->resolution_summary,
+        ];
 
         $now = now();
         $updates = ['updated_at' => $now];
@@ -737,6 +775,29 @@ class SupportTicketController
 
         DB::table('support_tickets')->where('id', $row->id)->update($updates);
         $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
+
+        $afterSnapshot = [
+            'status' => (string) ($fresh->status ?? $row->status),
+            'priority' => (string) ($fresh->priority ?? $row->priority),
+            'resolution_summary' => $fresh->resolution_summary ?? null,
+        ];
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
+        if ($diff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'support',
+                action: 'support_ticket.updated',
+                entityType: 'support_ticket',
+                entityId: (string) $row->id,
+                entityLabel: (string) $row->ticket_number,
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: ['changed_fields' => array_column($diff['changes'], 'field')],
+                storeId: $row->store_id ? (string) $row->store_id : null,
+                request: $request,
+            );
+        }
 
         return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, viewerScope: 'tenant'));
     }
@@ -782,6 +843,30 @@ class SupportTicketController
         ]);
 
         $fresh = DB::table('support_tickets')->where('id', $row->id)->first();
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $actor?->id ? (string) $actor->id : null,
+            module: 'support',
+            action: 'support_ticket.escalated',
+            entityType: 'support_ticket',
+            entityId: (string) $row->id,
+            entityLabel: (string) $row->ticket_number,
+            severity: 'warning',
+            before: [
+                'handler_level' => (string) $row->handler_level,
+                'status' => (string) $row->status,
+                'priority' => (string) $row->priority,
+            ],
+            after: [
+                'handler_level' => 'platform',
+                'status' => 'escalated',
+                'priority' => (string) ($fresh->priority ?? $row->priority),
+            ],
+            metadata: ['reason' => $reason],
+            storeId: $row->store_id ? (string) $row->store_id : null,
+            request: $request,
+        );
 
         return ApiResponse::ok($this->presentTicket($fresh, includeMessages: true, viewerScope: 'tenant'));
     }
@@ -1011,7 +1096,7 @@ class SupportTicketController
                 'sender_name' => $m->sender_name,
                 'body' => $m->body,
                 'is_internal_note' => (bool) $m->is_internal_note,
-                'created_at' => (string) $m->created_at,
+                'created_at' => IsoTime::toIso($m->created_at),
             ])->values()->all();
 
             return $this->formatRow(
@@ -1051,7 +1136,7 @@ class SupportTicketController
                     'sender_name' => $m->sender_name,
                     'body' => $m->body,
                     'is_internal_note' => (bool) $m->is_internal_note,
-                    'created_at' => (string) $m->created_at,
+                    'created_at' => IsoTime::toIso($m->created_at),
                 ])->values()->all();
         }
 
@@ -1091,16 +1176,16 @@ class SupportTicketController
             'requester_email' => $row->requester_email,
             'requester_phone' => $row->requester_phone,
             'order_number' => $row->order_number,
-            'escalated_at' => $row->escalated_at ? (string) $row->escalated_at : null,
+            'escalated_at' => IsoTime::toIso($row->escalated_at),
             'escalation_reason' => $publicView ? null : $row->escalation_reason,
-            'resolved_at' => $row->resolved_at ? (string) $row->resolved_at : null,
+            'resolved_at' => IsoTime::toIso($row->resolved_at),
             'resolution_summary' => $row->resolution_summary,
             'public_tracking_token' => $publicView ? $row->public_tracking_token : null,
             'messages_count' => count($msgs),
             'last_message_preview' => $msgs !== [] ? Str::limit((string) end($msgs)['body'], 110) : Str::limit((string) $row->description, 110),
             'messages' => $msgs,
-            'created_at' => (string) $row->created_at,
-            'updated_at' => (string) $row->updated_at,
+            'created_at' => IsoTime::toIso($row->created_at),
+            'updated_at' => IsoTime::toIso($row->updated_at),
         ];
     }
 

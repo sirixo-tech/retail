@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Modules\Hrm\Http\Controllers;
 
-use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Hrm\Services\AttendancePolicyService;
 use App\Modules\Notifications\SmsGateway;
+use App\Modules\Pos\Services\PinPolicyService;
+use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\IsoTime;
 use App\Support\PortalTokenRevocation;
 use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
@@ -25,11 +28,14 @@ use Illuminate\Support\Str;
  * - Admins manage/rotate/toggle each store's unique `staff_qr_token`
  * - Staff scan the store QR and authenticate with real Email+Password or Mobile+OTP
  * - Rotating or disabling a store QR immediately invalidates old QR links and active sessions
+ * - Clock-in/out enforces store branch match, geofence, double-scan cooldown, and shift clock-out lock + Manager PIN override
  */
 final class StaffQrController
 {
     public function __construct(
         private readonly SmsGateway $sms,
+        private readonly AttendancePolicyService $attendancePolicy,
+        private readonly PinPolicyService $pinPolicy,
     ) {}
 
     /* ========================================================================
@@ -159,7 +165,7 @@ final class StaffQrController
             'store_code' => (string) ($store->code ?? ''),
             'address' => $this->formatStoreAddress($store),
             'logo_url' => $this->resolveStoreLogo($store),
-            'server_time' => now($tz)->toIso8601String(),
+            'server_time' => IsoTime::toIso(now()),
             'timezone' => $tz,
         ]);
     }
@@ -242,6 +248,9 @@ final class StaffQrController
         }
         if ($match['terminated']) {
             return ApiResponse::error('auth.disabled', 'This staff account has been terminated.', 403);
+        }
+        if ($match['portal_disabled']) {
+            return ApiResponse::error('auth.portal_disabled', 'Staff QR Check-In access is disabled for your profile.', 403);
         }
 
         $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
@@ -345,6 +354,9 @@ final class StaffQrController
         if (! $match || $match['terminated']) {
             return ApiResponse::error('auth.unauthorized', 'Staff account is no longer active.', 403);
         }
+        if ($match['portal_disabled']) {
+            return ApiResponse::error('auth.portal_disabled', 'Staff QR Check-In access is disabled for your profile.', 403);
+        }
 
         $emp = $this->resolveOrCreateHrmEmployee($tenantId, $store, $match['user'], $match['profile']);
         if ($emp instanceof JsonResponse) {
@@ -379,16 +391,20 @@ final class StaffQrController
         [$store, $user, $emp] = $auth;
 
         $tenantId = (string) $store->tenant_id;
+        $storeModel = $this->hydrateStoreModel($store);
+        $tz = $this->safeTimezone($store->timezone ?? null);
+        $nowLocal = IsoTime::nowLocal($tz);
+        $today = $nowLocal->toDateString();
+        $todayRange = IsoTime::dateRangeToUtc($today, $today, $tz);
+        $fourteenDaysRange = IsoTime::dateRangeToUtc($nowLocal->copy()->subDays(14)->toDateString(), $today, $tz);
+        $monthRange = IsoTime::dateRangeToUtc($nowLocal->copy()->startOfMonth()->toDateString(), $nowLocal->copy()->endOfMonth()->toDateString(), $tz);
+
         $shift = $emp->office_shift_id
             ? DB::table('hrm_office_shifts')->where('id', $emp->office_shift_id)->where('tenant_id', $tenantId)->first()
             : null;
         if ($shift && is_string($shift->weekly_schedule)) {
             $shift->weekly_schedule = json_decode($shift->weekly_schedule, true);
         }
-
-        $today = now()->toDateString();
-        $fourteenDaysAgo = now()->subDays(14)->startOfDay();
-        $monthStart = now()->startOfMonth();
 
         $baseAttQuery = DB::table('attendance_punches')
             ->where('tenant_id', $tenantId)
@@ -397,37 +413,45 @@ final class StaffQrController
             });
 
         $recentLogs = (clone $baseAttQuery)
-            ->where('punched_in_at', '>=', $fourteenDaysAgo)
+            ->when($fourteenDaysRange['from'] !== null, fn ($q) => $q->where('punched_in_at', '>=', $fourteenDaysRange['from']))
             ->orderByDesc('punched_in_at')
             ->limit(30)
             ->get()
-            ->map(function ($p) {
-                $p->worked_minutes = $this->computeWorkedMinutes($p);
-
-                return $p;
-            })
+            ->map(fn ($p): array => $this->attendancePolicy->formatPunch($p))
             ->values();
 
-        $openPunch = (clone $baseAttQuery)
+        $openPunchRaw = (clone $baseAttQuery)
             ->whereNull('punched_out_at')
             ->orderByDesc('punched_in_at')
             ->first();
 
+        $openPunchShift = $shift;
+        if ($openPunchRaw && ! empty($openPunchRaw->office_shift_id) && (! $shift || (string) $shift->id !== (string) $openPunchRaw->office_shift_id)) {
+            $openPunchShift = DB::table('hrm_office_shifts')
+                ->where('id', $openPunchRaw->office_shift_id)
+                ->where('tenant_id', $tenantId)
+                ->first() ?? $shift;
+        }
+
+        $clockOutLock = ($openPunchRaw !== null && $storeModel !== null)
+            ? $this->attendancePolicy->computeClockOutLock($openPunchRaw, $openPunchShift, $storeModel)
+            : null;
+        $openPunch = $openPunchRaw !== null ? $this->attendancePolicy->formatPunch($openPunchRaw) : null;
+
         $todayPunches = (clone $baseAttQuery)
-            ->where(function ($q) use ($today): void {
-                $q->where('work_date', $today)->orWhere('punched_in_at', '>=', now()->startOfDay());
+            ->where(function ($q) use ($today, $todayRange): void {
+                $q->where('work_date', $today);
+                if ($todayRange['from'] !== null) {
+                    $q->orWhere('punched_in_at', '>=', $todayRange['from']);
+                }
             })
             ->orderByDesc('punched_in_at')
             ->get()
-            ->map(function ($p) {
-                $p->worked_minutes = $this->computeWorkedMinutes($p);
-
-                return $p;
-            })
+            ->map(fn ($p): array => $this->attendancePolicy->formatPunch($p))
             ->values();
 
         $monthPunches = (clone $baseAttQuery)
-            ->where('punched_in_at', '>=', $monthStart)
+            ->when($monthRange['from'] !== null, fn ($q) => $q->where('punched_in_at', '>=', $monthRange['from']))
             ->get();
 
         $presentDates = [];
@@ -435,7 +459,7 @@ final class StaffQrController
         $halfDates = [];
         $totalWorkedMinutes = 0;
         foreach ($monthPunches as $mp) {
-            $d = (string) ($mp->work_date ?: Carbon::parse((string) $mp->punched_in_at)->toDateString());
+            $d = (string) ($mp->work_date ?: Carbon::parse((string) $mp->punched_in_at, 'UTC')->setTimezone($tz)->toDateString());
             if (in_array((string) $mp->status, ['present', 'late', 'half_day'], true)) {
                 $presentDates[$d] = true;
             }
@@ -445,7 +469,7 @@ final class StaffQrController
             if ((string) $mp->status === 'half_day') {
                 $halfDates[$d] = true;
             }
-            $totalWorkedMinutes += $this->computeWorkedMinutes($mp);
+            $totalWorkedMinutes += $this->attendancePolicy->computeWorkedMinutes($mp);
         }
 
         // Ensure default leave types exist for tenant
@@ -457,15 +481,29 @@ final class StaffQrController
             ->orderBy('name')
             ->get();
 
-        $allYearApproved = DB::table('hrm_leave_requests')
+        // Consistent leave balance with applyLeave(): count BOTH pending + approved clamped to current year in store TZ
+        $yearStart = $nowLocal->copy()->startOfYear()->startOfDay();
+        $yearEnd = $nowLocal->copy()->endOfYear()->startOfDay();
+        $yearLeaves = DB::table('hrm_leave_requests')
             ->where('tenant_id', $tenantId)
             ->where('employee_id', $emp->id)
-            ->where('status', 'approved')
-            ->where('start_date', '>=', now()->startOfYear()->toDateString())
-            ->get();
+            ->whereIn('status', ['pending', 'approved'])
+            ->where('start_date', '<=', $yearEnd->toDateString())
+            ->where('end_date', '>=', $yearStart->toDateString())
+            ->get(['leave_type_id', 'start_date', 'end_date', 'total_days', 'is_half_day', 'status']);
 
-        $leaveTypeBalances = $leaveTypes->map(function ($lt) use ($allYearApproved): array {
-            $used = (float) $allYearApproved->where('leave_type_id', $lt->id)->sum('total_days');
+        $leaveTypeBalances = $leaveTypes->map(function ($lt) use ($yearLeaves, $yearStart, $yearEnd): array {
+            $approvedDays = 0.0;
+            $pendingDays = 0.0;
+            foreach ($yearLeaves->where('leave_type_id', $lt->id) as $lr) {
+                $clamped = $this->clampedLeaveDays($lr, $yearStart, $yearEnd);
+                if ((string) $lr->status === 'approved') {
+                    $approvedDays += $clamped;
+                } else {
+                    $pendingDays += $clamped;
+                }
+            }
+            $used = round($approvedDays + $pendingDays, 1);
 
             return [
                 'id' => (string) $lt->id,
@@ -473,8 +511,10 @@ final class StaffQrController
                 'code' => $lt->code,
                 'is_paid' => (bool) $lt->is_paid,
                 'days_per_year' => (int) $lt->days_per_year,
+                'approved_days' => round($approvedDays, 1),
+                'pending_days' => round($pendingDays, 1),
                 'used_days' => $used,
-                'remaining_days' => max(0.0, (float) $lt->days_per_year - $used),
+                'remaining_days' => max(0.0, round((float) $lt->days_per_year - $used, 1)),
             ];
         })->values();
 
@@ -488,20 +528,53 @@ final class StaffQrController
                 'hrm_leave_requests.*',
                 'hrm_leave_types.name as leave_type_name',
                 'hrm_leave_types.is_paid',
-            ]);
+            ])
+            ->map(function ($lr): array {
+                $arr = (array) $lr;
+                $arr['reviewed_at'] = IsoTime::toIso($lr->reviewed_at ?? null);
+                $arr['created_at'] = IsoTime::toIso($lr->created_at ?? null);
+                $arr['updated_at'] = IsoTime::toIso($lr->updated_at ?? null);
+
+                return $arr;
+            })
+            ->values();
 
         $payrolls = DB::table('hrm_payrolls')
             ->where('tenant_id', $tenantId)
             ->where('employee_id', $emp->id)
             ->orderByDesc('pay_month')
             ->limit(12)
-            ->get();
+            ->get()
+            ->map(function ($pr): array {
+                $arr = (array) $pr;
+                $arr['paid_at'] = IsoTime::toIso($pr->paid_at ?? null);
+                $arr['created_at'] = IsoTime::toIso($pr->created_at ?? null);
+                $arr['updated_at'] = IsoTime::toIso($pr->updated_at ?? null);
+
+                return $arr;
+            })
+            ->values();
 
         $contracts = DB::table('hrm_contracts')
             ->where('tenant_id', $tenantId)
             ->where('employee_id', $emp->id)
             ->orderByDesc('start_date')
-            ->get();
+            ->get()
+            ->map(function ($c): array {
+                $arr = (array) $c;
+                $arr['created_at'] = IsoTime::toIso($c->created_at ?? null);
+                $arr['updated_at'] = IsoTime::toIso($c->updated_at ?? null);
+
+                return $arr;
+            })
+            ->values();
+
+        $policyCfg = $storeModel !== null
+            ? array_merge(
+                $this->attendancePolicy->getStoreAttendanceSettings($storeModel),
+                ['has_manager_pin' => $this->pinPolicy->hasConfiguredPin($storeModel)]
+            )
+            : null;
 
         return ApiResponse::ok([
             'store' => $this->formatStoreSummary($store),
@@ -512,11 +585,17 @@ final class StaffQrController
                 'start_time' => (string) $shift->start_time,
                 'end_time' => (string) $shift->end_time,
                 'grace_minutes' => (int) ($shift->grace_minutes ?? 15),
+                'min_shift_minutes' => isset($shift->min_shift_minutes) && $shift->min_shift_minutes !== null ? (int) $shift->min_shift_minutes : null,
+                'early_clockout_grace_minutes' => isset($shift->early_clockout_grace_minutes) && $shift->early_clockout_grace_minutes !== null ? (int) $shift->early_clockout_grace_minutes : 15,
+                'lock_clockout_until_shift_end' => ! property_exists($shift, 'lock_clockout_until_shift_end') || $shift->lock_clockout_until_shift_end === null ? true : (bool) $shift->lock_clockout_until_shift_end,
                 'weekly_schedule' => $shift->weekly_schedule,
             ] : null,
+            'clockout_lock' => $clockOutLock,
+            'attendance_policy' => $policyCfg,
             'attendance' => [
                 'is_clocked_in' => $openPunch !== null,
                 'open_punch' => $openPunch,
+                'clockout_lock' => $clockOutLock,
                 'today_punches' => $todayPunches,
                 'recent_logs' => $recentLogs,
                 'month_summary' => [
@@ -550,83 +629,9 @@ final class StaffQrController
             'device_info' => ['nullable', 'string', 'max:190'],
         ]);
 
-        $tenantId = (string) $store->tenant_id;
-
-        // FLOW-36: Enforce branch assignment check (non-owners assigned to specific stores cannot clock in at another branch)
-        $assignedIds = app(PermissionResolver::class)->assignedStoreIds((string) $user->id, $tenantId);
-        if ($assignedIds !== null && ! in_array((string) $store->id, $assignedIds, true)) {
-            return ApiResponse::error(
-                'permission.branch_denied',
-                'You are not assigned to this branch and cannot clock in here.',
-                403
-            );
-        }
-
-        // FLOW-36: Enforce store Haversine geofence radius when geofencing is enabled on the store
-        $storeSettings = is_string($store->settings ?? null)
-            ? (json_decode((string) $store->settings, true) ?: [])
-            : (is_array($store->settings ?? null) ? $store->settings : []);
-        $geoCfg = is_array($storeSettings['hrm'] ?? null)
-            ? $storeSettings['hrm']
-            : (is_array($storeSettings['staff_qr'] ?? null) ? $storeSettings['staff_qr'] : []);
-        $geofenceEnabled = (bool) ($geoCfg['geofence_enabled'] ?? false);
-        $rawStoreLat = $store->lat ?? $store->latitude ?? null;
-        $rawStoreLng = $store->lng ?? $store->longitude ?? null;
-        $storeLat = $rawStoreLat !== null && is_numeric($rawStoreLat) ? (float) $rawStoreLat : null;
-        $storeLng = $rawStoreLng !== null && is_numeric($rawStoreLng) ? (float) $rawStoreLng : null;
-        if ($geofenceEnabled && $storeLat !== null && $storeLng !== null) {
-            if (! isset($data['latitude']) || ! isset($data['longitude'])) {
-                return ApiResponse::error(
-                    'attendance.geofence_location_required',
-                    'GPS location is required to clock in at this store.',
-                    422
-                );
-            }
-            $maxRadiusM = max(25, (int) ($geoCfg['geofence_radius_meters'] ?? 250));
-            $distanceM = $this->haversineMeters($storeLat, $storeLng, (float) $data['latitude'], (float) $data['longitude']);
-            if ($distanceM > $maxRadiusM) {
-                return ApiResponse::error(
-                    'attendance.outside_geofence',
-                    'You are '.round($distanceM).'m away from this store (maximum allowed radius is '.$maxRadiusM.'m).',
-                    422
-                );
-            }
-        }
-
-        $existingOpen = DB::table('attendance_punches')
-            ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($emp, $user): void {
-                $q->where('employee_id', $emp->id)->orWhere('user_id', $user->id);
-            })
-            ->whereNull('punched_out_at')
-            ->first();
-
-        if ($existingOpen) {
-            return ApiResponse::error(
-                'attendance.already_clocked_in',
-                'You are already clocked in. Clock out before starting a new shift.',
-                422
-            );
-        }
-
-        $status = 'present';
-        $tz = $this->safeTimezone($store->timezone ?? null);
-        $nowTz = now($tz);
-        if (! empty($emp->office_shift_id)) {
-            $shift = DB::table('hrm_office_shifts')
-                ->where('id', $emp->office_shift_id)
-                ->where('tenant_id', $tenantId)
-                ->first();
-            if ($shift && ! empty($shift->start_time)) {
-                try {
-                    $shiftStart = Carbon::parse($nowTz->toDateString().' '.$shift->start_time, $tz);
-                    $grace = max(0, (int) ($shift->grace_minutes ?? 15));
-                    if ($nowTz->greaterThan($shiftStart->copy()->addMinutes($grace))) {
-                        $status = 'late';
-                    }
-                } catch (\Throwable) {
-                }
-            }
+        $storeModel = $this->hydrateStoreModel($store);
+        if (! $storeModel) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
 
         $deviceInfo = trim((string) ($data['device_info'] ?? ''));
@@ -634,28 +639,24 @@ final class StaffQrController
             $deviceInfo = mb_substr((string) ($request->userAgent() ?? ''), 0, 190);
         }
 
-        $id = (string) Str::uuid7();
-        $now = now();
-        DB::table('attendance_punches')->insert([
-            'id' => $id,
-            'tenant_id' => $tenantId,
-            'store_id' => (string) $store->id,
-            'user_id' => (string) $user->id,
-            'employee_id' => (string) $emp->id,
-            'office_shift_id' => $emp->office_shift_id,
-            'work_date' => $nowTz->toDateString(),
-            'status' => $status,
+        $result = $this->attendancePolicy->clockIn($storeModel, $user, $emp, [
             'source' => 'store_qr',
-            'latitude' => isset($data['latitude']) ? (float) $data['latitude'] : null,
-            'longitude' => isset($data['longitude']) ? (float) $data['longitude'] : null,
-            'notes' => isset($data['notes']) ? trim((string) $data['notes']) : null,
-            'device_info' => $deviceInfo !== '' ? $deviceInfo : null,
-            'punched_in_at' => $now,
-            'created_at' => $now,
-            'updated_at' => $now,
+            'latitude' => $data['latitude'] ?? null,
+            'longitude' => $data['longitude'] ?? null,
+            'notes' => $data['notes'] ?? null,
+            'device_info' => $deviceInfo,
         ]);
 
-        return ApiResponse::ok(DB::table('attendance_punches')->where('id', $id)->first(), 201);
+        if (! ($result['ok'] ?? false)) {
+            return ApiResponse::error(
+                (string) $result['code'],
+                (string) $result['message'],
+                (int) $result['status'],
+                $result['meta'] ?? [],
+            );
+        }
+
+        return ApiResponse::ok($result['punch'], 201);
     }
 
     public function punchOut(Request $request, string $qrToken): JsonResponse
@@ -667,49 +668,37 @@ final class StaffQrController
         [$store, $user, $emp] = $auth;
 
         $data = $request->validate([
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
             'notes' => ['nullable', 'string', 'max:250'],
+            'manager_pin' => ['nullable', 'string', 'max:12'],
+            'override_reason' => ['nullable', 'string', 'max:255'],
         ]);
 
-        $tenantId = (string) $store->tenant_id;
-
-        $open = DB::table('attendance_punches')
-            ->where('tenant_id', $tenantId)
-            ->where(function ($q) use ($emp, $user): void {
-                $q->where('employee_id', $emp->id)->orWhere('user_id', $user->id);
-            })
-            ->whereNull('punched_out_at')
-            ->orderByDesc('punched_in_at')
-            ->first();
-
-        if (! $open) {
-            return ApiResponse::error('attendance.not_clocked_in', 'No active clock-in shift found.', 422);
+        $storeModel = $this->hydrateStoreModel($store);
+        if (! $storeModel) {
+            return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
 
-        $now = now();
-        $workedMinutes = max(0, (int) Carbon::parse((string) $open->punched_in_at)->diffInMinutes($now));
-        $nextStatus = (string) ($open->status ?: 'present');
-        if (! empty($open->office_shift_id) && $workedMinutes < 240 && $nextStatus === 'present') {
-            $nextStatus = 'half_day';
+        $result = $this->attendancePolicy->clockOut($storeModel, $user, $emp, [
+            'source' => 'store_qr',
+            'latitude' => $data['latitude'] ?? null,
+            'longitude' => $data['longitude'] ?? null,
+            'notes' => $data['notes'] ?? null,
+            'manager_pin' => $data['manager_pin'] ?? null,
+            'override_reason' => $data['override_reason'] ?? null,
+        ]);
+
+        if (! ($result['ok'] ?? false)) {
+            return ApiResponse::error(
+                (string) $result['code'],
+                (string) $result['message'],
+                (int) $result['status'],
+                $result['meta'] ?? [],
+            );
         }
 
-        $updates = [
-            'punched_out_at' => $now,
-            'status' => $nextStatus,
-            'updated_at' => $now,
-        ];
-        if (! empty($data['notes'])) {
-            $existingNotes = trim((string) ($open->notes ?? ''));
-            $append = trim((string) $data['notes']);
-            $updates['notes'] = mb_substr($existingNotes !== '' ? "{$existingNotes} | Out: {$append}" : $append, 0, 255);
-        }
-
-        DB::table('attendance_punches')->where('id', $open->id)->update($updates);
-
-        $fresh = DB::table('attendance_punches')->where('id', $open->id)->first();
-        $response = (array) $fresh;
-        $response['worked_minutes'] = $workedMinutes;
-
-        return ApiResponse::ok($response);
+        return ApiResponse::ok($result['punch']);
     }
 
     public function applyLeave(Request $request, string $qrToken): JsonResponse
@@ -762,7 +751,7 @@ final class StaffQrController
             );
         }
 
-        // FLOW-36: Enforce annual leave balance against configured days_per_year
+        // FLOW-36: Enforce annual leave balance against configured days_per_year (same clamping as hub())
         $allowance = (int) ($lt->days_per_year ?? 0);
         if ($allowance > 0) {
             $yearStart = Carbon::parse($data['start_date'])->startOfYear();
@@ -778,16 +767,21 @@ final class StaffQrController
 
             $usedDays = 0.0;
             foreach ($existing as $el) {
-                $s = Carbon::parse($el->start_date)->max($yearStart)->startOfDay();
-                $e = Carbon::parse($el->end_date)->min($yearEnd)->startOfDay();
-                $usedDays += ! empty($el->is_half_day) ? 0.5 : (float) ($s->diffInDays($e) + 1);
+                $usedDays += $this->clampedLeaveDays($el, $yearStart, $yearEnd);
             }
-            if (($usedDays + $days) > (float) $allowance + 0.0001) {
+            $requestedInYear = $this->clampedLeaveDays((object) [
+                'start_date' => $data['start_date'],
+                'end_date' => $data['end_date'],
+                'total_days' => $days,
+                'is_half_day' => $isHalfDay,
+            ], $yearStart, $yearEnd);
+
+            if (($usedDays + $requestedInYear) > (float) $allowance + 0.0001) {
                 $remaining = max(0.0, round((float) $allowance - $usedDays, 1));
 
                 return ApiResponse::error(
                     'leave.insufficient_balance',
-                    "Insufficient {$lt->name} balance ({$remaining} day(s) remaining, {$days} requested).",
+                    "Insufficient {$lt->name} balance ({$remaining} day(s) remaining, {$requestedInYear} requested).",
                     422
                 );
             }
@@ -804,14 +798,23 @@ final class StaffQrController
             'start_date' => $data['start_date'],
             'end_date' => $data['end_date'],
             'total_days' => $days,
-            'is_half_day' => (bool) ($data['is_half_day'] ?? false),
+            'is_half_day' => $isHalfDay,
             'reason' => $data['reason'] ?? null,
             'status' => 'pending',
             'created_at' => $now,
             'updated_at' => $now,
         ]);
 
-        return ApiResponse::ok(DB::table('hrm_leave_requests')->where('id', $id)->first(), 201);
+        $created = DB::table('hrm_leave_requests')->where('id', $id)->first();
+        if ($created) {
+            $arr = (array) $created;
+            $arr['created_at'] = IsoTime::toIso($created->created_at ?? null);
+            $arr['updated_at'] = IsoTime::toIso($created->updated_at ?? null);
+
+            return ApiResponse::ok($arr, 201);
+        }
+
+        return ApiResponse::ok($created, 201);
     }
 
     public function cancelLeave(Request $request, string $qrToken, string $leaveRequest): JsonResponse
@@ -859,12 +862,24 @@ final class StaffQrController
             return ApiResponse::error('resource.not_found', 'Payslip not found.', 404);
         }
 
-        return ApiResponse::ok($row);
+        $arr = (array) $row;
+        $arr['paid_at'] = IsoTime::toIso($row->paid_at ?? null);
+        $arr['created_at'] = IsoTime::toIso($row->created_at ?? null);
+        $arr['updated_at'] = IsoTime::toIso($row->updated_at ?? null);
+
+        return ApiResponse::ok($arr);
     }
 
     /* ========================================================================
      * INTERNAL HELPERS
      * ====================================================================== */
+
+    private function hydrateStoreModel(object $store): ?Store
+    {
+        return app(TenantContext::class)->withoutTenantScope(
+            static fn (): ?Store => Store::query()->withoutGlobalScopes()->where('id', $store->id)->first()
+        );
+    }
 
     private function resolveQrStore(string $qrToken): \stdClass|JsonResponse
     {
@@ -974,18 +989,11 @@ final class StaffQrController
         if (! $emp) {
             return ApiResponse::error('auth.unauthorized', 'Employee record is inactive.', 401);
         }
+        if (property_exists($emp, 'portal_enabled') && ! (bool) $emp->portal_enabled) {
+            return ApiResponse::error('auth.portal_disabled', 'Staff QR Check-In access is disabled for your profile.', 403);
+        }
 
         return [$store, $user, $emp];
-    }
-
-    private function haversineMeters(float $lat1, float $lon1, float $lat2, float $lon2): float
-    {
-        $r = 6371000.0;
-        $dLat = deg2rad($lat2 - $lat1);
-        $dLon = deg2rad($lon2 - $lon1);
-        $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLon / 2) ** 2;
-
-        return 2 * $r * asin(min(1.0, sqrt($a)));
     }
 
     private function resolveOrCreateHrmEmployee(string $tenantId, object $store, object $user, object $staffProfile): \stdClass|JsonResponse
@@ -1001,6 +1009,9 @@ final class StaffQrController
         if ($emp) {
             if ($emp->status === 'terminated') {
                 return ApiResponse::error('auth.disabled', 'This employee record has been terminated.', 403);
+            }
+            if (property_exists($emp, 'portal_enabled') && ! (bool) $emp->portal_enabled) {
+                return ApiResponse::error('auth.portal_disabled', 'Staff QR Check-In access is disabled for your profile.', 403);
             }
             if (empty($emp->user_id)) {
                 DB::table('hrm_employees')->where('id', $emp->id)->update([
@@ -1023,7 +1034,7 @@ final class StaffQrController
             ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
             ->where('model_has_roles.tenant_id', $tenantId)
             ->where('model_has_roles.model_id', $user->id)
-            ->value('roles.name') ?? 'cashier';
+            ->value('roles.name');
 
         $seq = DB::table('hrm_employees')->where('tenant_id', $tenantId)->count() + 1;
         $code = 'EMP-'.str_pad((string) $seq, 4, '0', STR_PAD_LEFT);
@@ -1032,6 +1043,7 @@ final class StaffQrController
             $code = 'EMP-'.str_pad((string) $seq, 4, '0', STR_PAD_LEFT);
         }
 
+        $tz = $this->safeTimezone($store->timezone ?? null);
         $empId = (string) Str::uuid7();
         $now = now();
         DB::table('hrm_employees')->insert([
@@ -1044,9 +1056,9 @@ final class StaffQrController
             'email' => strtolower(trim((string) $user->email)),
             'phone' => $user->phone_e164 ?: null,
             'date_of_birth' => null,
-            'joining_date' => $now->toDateString(),
+            'joining_date' => IsoTime::todayLocal($tz),
             'store_id' => (string) $store->id,
-            'role_name' => (string) $roleName,
+            'role_name' => is_string($roleName) && trim($roleName) !== '' ? strtolower(trim($roleName)) : null,
             'employment_type' => 'full_time',
             'base_salary_paise' => 0,
             'portal_password_hash' => null,
@@ -1061,7 +1073,7 @@ final class StaffQrController
     }
 
     /**
-     * @return array{user: object, profile: object, terminated: bool}|null
+     * @return array{user: object, profile: object, terminated: bool, portal_disabled: bool}|null
      */
     private function findActiveStaffByPhone(string $tenantId, string $last10, string $e164): ?array
     {
@@ -1086,6 +1098,7 @@ final class StaffQrController
                 'u.id as user_id',
                 'sp.id as profile_id',
                 'he.status as hrm_status',
+                'he.portal_enabled as hrm_portal_enabled',
             ]);
 
         if (! $row) {
@@ -1102,6 +1115,7 @@ final class StaffQrController
             'user' => $user,
             'profile' => $profile,
             'terminated' => $row->hrm_status === 'terminated',
+            'portal_disabled' => $row->hrm_portal_enabled !== null && ! (bool) $row->hrm_portal_enabled,
         ];
     }
 
@@ -1175,7 +1189,7 @@ final class StaffQrController
             'store_code' => (string) ($store->code ?? ''),
             'staff_qr_token' => (string) ($store->staff_qr_token ?? ''),
             'staff_qr_enabled' => (bool) ($store->staff_qr_enabled ?? true),
-            'staff_qr_rotated_at' => $store->staff_qr_rotated_at,
+            'staff_qr_rotated_at' => IsoTime::toIso($store->staff_qr_rotated_at ?? null),
         ];
     }
 
@@ -1213,6 +1227,10 @@ final class StaffQrController
             $fullName = (string) $user->name;
         }
 
+        $roleName = $emp->role_name !== null && trim((string) $emp->role_name) !== ''
+            ? strtolower(trim((string) $emp->role_name))
+            : null;
+
         return [
             'user_id' => (string) $user->id,
             'employee_id' => (string) $emp->id,
@@ -1220,7 +1238,7 @@ final class StaffQrController
             'employee_code' => (string) ($emp->employee_code ?? ''),
             'email' => (string) ($user->email ?: ($emp->email ?? '')),
             'phone' => $emp->phone ?: ($user->phone_e164 ?? null),
-            'role_name' => (string) ($emp->role_name ?? 'cashier'),
+            'role_name' => $roleName,
             'designation' => $designation,
             'department' => $department,
             'branch_name' => $branchName,
@@ -1255,15 +1273,6 @@ final class StaffQrController
         return null;
     }
 
-    private function computeWorkedMinutes(object $punch): int
-    {
-        if (empty($punch->punched_in_at) || empty($punch->punched_out_at)) {
-            return 0;
-        }
-
-        return max(0, (int) Carbon::parse((string) $punch->punched_in_at)->diffInMinutes(Carbon::parse((string) $punch->punched_out_at)));
-    }
-
     private function ensureDefaultLeaveTypes(string $tenantId): void
     {
         if (DB::table('hrm_leave_types')->where('tenant_id', $tenantId)->count() > 0) {
@@ -1291,6 +1300,25 @@ final class StaffQrController
         }
     }
 
+    private function clampedLeaveDays(object $leave, Carbon $windowStart, Carbon $windowEnd): float
+    {
+        $start = Carbon::parse((string) $leave->start_date)->startOfDay();
+        $end = Carbon::parse((string) $leave->end_date)->startOfDay();
+        $wStart = $windowStart->copy()->startOfDay();
+        $wEnd = $windowEnd->copy()->startOfDay();
+
+        if ($end->lt($wStart) || $start->gt($wEnd)) {
+            return 0.0;
+        }
+        if (! empty($leave->is_half_day)) {
+            return 0.5;
+        }
+        $clampedStart = $start->max($wStart);
+        $clampedEnd = $end->min($wEnd);
+
+        return (float) ($clampedStart->diffInDays($clampedEnd) + 1);
+    }
+
     /**
      * @return array{last10: string, e164: string}|null
      */
@@ -1315,26 +1343,11 @@ final class StaffQrController
         if ($trimmed !== '') {
             $candidate = trim(explode(' ', $trimmed)[0]);
             if ($candidate !== '') {
-                try {
-                    new \DateTimeZone($candidate);
-
-                    return $candidate;
-                } catch (\Throwable) {
-                }
+                return IsoTime::resolveTimezone($candidate);
             }
         }
 
-        $fallback = trim(explode(' ', trim((string) config('app.timezone', 'Asia/Kolkata')))[0]);
-        if ($fallback !== '') {
-            try {
-                new \DateTimeZone($fallback);
-
-                return $fallback;
-            } catch (\Throwable) {
-            }
-        }
-
-        return 'Asia/Kolkata';
+        return IsoTime::resolveTimezone(null);
     }
 
     private function otpCacheKey(string $storeId, string $last10): string
@@ -1344,22 +1357,6 @@ final class StaffQrController
 
     private function resolveTenantId(Request $request): string
     {
-        $fromToken = (string) ($request->attributes->get('token_tenant_id') ?? '');
-        if ($fromToken !== '') {
-            return $fromToken;
-        }
-        $fromSession = $request->hasSession() ? (string) ($request->session()->get('tenant_id') ?? '') : '';
-        if ($fromSession !== '') {
-            return $fromSession;
-        }
-        $fromCtx = (string) (app(TenantContext::class)->id() ?? '');
-        if ($fromCtx !== '') {
-            return $fromCtx;
-        }
-        if ($request->user()) {
-            return (string) (DB::table('staff_profiles')->where('user_id', $request->user()->id)->value('tenant_id') ?? '');
-        }
-
-        return '';
+        return (string) ($this->attendancePolicy->resolveTenantId($request) ?? '');
     }
 }

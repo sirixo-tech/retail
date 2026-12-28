@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatInr, todayDateIST } from "@selfx/types";
 import { Modal, PaginationBar, StatusBadge, confirmAction, notify as globalNotify } from "@selfx/ui";
 import {
   Activity,
@@ -470,7 +470,7 @@ function CustomersHubContent() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `customers-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `customers-${todayDateIST()}.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch {

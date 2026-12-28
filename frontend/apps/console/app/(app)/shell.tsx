@@ -356,11 +356,6 @@ const groups: NavGroup[] = [
         ],
       },
       {
-        href: "/activity",
-        label: "Activity",
-        icon: Activity,
-      },
-      {
         href: "/settings",
         label: "Settings",
         icon: Settings,
@@ -371,6 +366,7 @@ const groups: NavGroup[] = [
           { href: "/settings/localization", label: "Localization", icon: Languages },
           { href: "/settings/gateways", label: "Payments", icon: CreditCard },
           { href: "/settings/whitelabel", label: "Custom Domain", icon: Globe },
+          { href: "/settings/activity", label: "Activity Log", icon: Activity },
           { href: "/integrations", label: "Integrations", icon: Plug },
           { href: "/billing", label: "Billing", icon: DollarSign },
         ],
@@ -559,6 +555,7 @@ const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/settings/gateways": ["settings.gateways", "settings.manage"],
   "/settings/localization": ["settings.manage", "settings.store", "storefront.manage"],
   "/settings/whitelabel": ["settings.manage"],
+  "/settings/activity": ["activity.view", "reports.view", "settings.manage"],
   "/settings": ["settings.manage", "settings.store"],
   "/billing": ["settings.billing", "settings.manage"],
   "/support": ["*"],
@@ -619,11 +616,11 @@ const ROUTE_MODULE_KEYS: Array<[string, string]> = [
   ["/franchises", "franchise"],
   ["/franchise-portal", "franchise"],
   ["/branches", "branches"],
-  ["/staff", "branches"],
   ["/hrm", "hrm"],
   ["/attendance", "hrm"],
   ["/reports/ai", "ai_assistant"],
   ["/reports", "reports"],
+  ["/settings/activity", "activity"],
   ["/activity", "activity"],
   ["/integrations", "integrations"],
   ["/apps", "integrations"],
@@ -1624,7 +1621,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
               return null;
             }
             const itemMod = moduleKeyForHref(item.href);
-            if (itemMod && businessModules[itemMod] === false) {
+            // Allow Team (/branches parent) to still render its Staff & Permissions children when multi-branch is off.
+            if (itemMod && businessModules[itemMod] === false && !(item.href === "/branches" && item.children?.length)) {
               return null;
             }
 

@@ -59,16 +59,21 @@ class ReceivePurchase
             $receiptId = (string) Str::uuid7();
             $payable = 0;
 
-            DB::table('purchase_orders')->insert([
+            $poNumber = 'PO-'.str_pad((string) $count, 6, '0', STR_PAD_LEFT);
+            $poInsert = [
                 'id' => $orderId,
                 'tenant_id' => $store->tenant_id,
                 'supplier_id' => $supplierId,
                 'store_id' => $store->id,
-                'number' => 'PO-'.str_pad((string) $count, 6, '0', STR_PAD_LEFT),
+                'number' => $poNumber,
                 'status' => 'received',
                 'created_at' => now(),
                 'updated_at' => now(),
-            ]);
+            ];
+            if (Schema::hasColumn('purchase_orders', 'lifecycle_stage')) {
+                $poInsert['lifecycle_stage'] = 'payment_clearance';
+            }
+            DB::table('purchase_orders')->insert($poInsert);
 
             $grnRow = [
                 'id' => $receiptId,
@@ -178,9 +183,28 @@ class ReceivePurchase
                 'created_at' => now(),
             ]);
 
+            ActivityLogger::record(
+                tenantId: (string) $store->tenant_id,
+                actorId: $actorId,
+                module: 'purchases',
+                action: 'purchase.received',
+                entityType: 'purchase_order',
+                entityId: $orderId,
+                entityLabel: $poNumber,
+                after: [
+                    'number' => $poNumber,
+                    'status' => 'received',
+                    'lifecycle_stage' => 'payment_clearance',
+                    'supplier_id' => $supplierId,
+                    'payable_paise' => $payable,
+                    'lines_count' => count($lines),
+                ],
+                storeId: (string) $store->id,
+            );
+
             return [
                 'purchase_order_id' => $orderId,
-                'number' => 'PO-'.str_pad((string) $count, 6, '0', STR_PAD_LEFT),
+                'number' => $poNumber,
                 'supplier_id' => $supplierId,
                 'payable_paise' => $payable,
             ];

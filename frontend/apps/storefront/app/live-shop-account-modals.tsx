@@ -10,6 +10,7 @@ import {
   Tag,
   X,
 } from "lucide-react";
+import { formatDateTimeIST } from "@selfx/types";
 import type { StorefrontCurrencyMeta } from "./lib/storefront-i18n";
 import {
   formatPaise,
@@ -676,7 +677,7 @@ export function LiveShopReturnsModal({
           ) : (
             <div className="space-y-3">
               {customerReturns.map((ret) => {
-                const statusMeta = getReturnStatusMeta(ret.status, unifiedPalette.isDark);
+                const statusMeta = getReturnStatusMeta(ret.status, unifiedPalette.isDark, ret.refund_status);
                 const statusLower = String(ret.status || "").toLowerCase();
                 const rmaCode = ret.rma_number || ret.return_number || ret.id.slice(0, 8);
                 const reqTypeLabel =
@@ -726,14 +727,7 @@ export function LiveShopReturnsModal({
                           </span>
                         </div>
                         <div className="text-[10.5px]" style={{ color: unifiedPalette.muted }}>
-                          Requested{" "}
-                          {new Date(ret.created_at).toLocaleString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          Requested {formatDateTimeIST(ret.created_at)}
                         </div>
                       </div>
 

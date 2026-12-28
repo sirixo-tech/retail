@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, DatePicker, Modal, getStatusStyle, notify, type StatusColorKey } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatDateTimeIST, formatInr, formatTimeIST, parseServerDate } from "@selfx/types";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -207,6 +207,7 @@ type OrderDetail = {
     vehicle_number?: string | null;
   } | null;
   has_delivery_otp?: boolean;
+  otp_required?: boolean | null;
   address?: string | null;
   city?: string | null;
   pincode?: string | null;
@@ -252,28 +253,18 @@ function readXsrfToken(): string {
 
 function formatDateTime(iso?: string | null): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-IN", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return formatDateTimeIST(iso, { fallback: iso });
 }
 
 function formatTimeShort(iso?: string | null): string {
   if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+  return formatTimeIST(iso, { fallback: "" });
 }
 
 function formatDurationMinutes(startIso?: string | null, endIso?: string | null): string {
   if (!startIso) return "—";
-  const start = new Date(startIso).getTime();
-  const end = endIso ? new Date(endIso).getTime() : Date.now();
+  const start = parseServerDate(startIso)?.getTime() ?? NaN;
+  const end = endIso ? (parseServerDate(endIso)?.getTime() ?? NaN) : Date.now();
   if (Number.isNaN(start) || Number.isNaN(end)) return "—";
   const mins = Math.max(1, Math.round((end - start) / 60000));
   if (mins < 60) return `${mins} min`;
@@ -959,7 +950,8 @@ export default function OrderDetailPage() {
   }
 
   const stLower = (order.status || "").toLowerCase();
-  const isCancelled = stLower === "cancelled" || stLower === "rejected" || stLower === "voided";
+  const isCancelled = stLower === "cancelled" || stLower === "rejected" || stLower === "voided" || stLower === "expired";
+  const isDeliveryFailed = stLower === "delivery_failed";
   const isCompleted = stLower === "delivered" || stLower === "picked_up" || stLower === "completed";
   const isPickup = order.fulfillment === "pickup";
   const isDelivery = order.fulfillment === "delivery";
@@ -1057,20 +1049,26 @@ export default function OrderDetailPage() {
         to: "out_for_delivery",
         hint: "Mark order as out for delivery with rider.",
       };
+    } else if (stLower === "delivery_failed") {
+      nextAction = {
+        label: "Re-dispatch (Back to Ready)",
+        to: "ready",
+        hint: "Previous delivery attempt failed. Re-queue to Ready, assign another rider, or cancel and refund.",
+      };
     } else if (
       stLower === "ready_for_pickup" ||
       stLower === "out_for_delivery" ||
       stLower === "arrived" ||
       stLower === "ready"
     ) {
+      const requiresOtp = isDelivery && order.otp_required !== false && Boolean(order.has_delivery_otp);
       nextAction = {
         label: isPickup ? "Confirm customer pickup" : "Mark delivered",
         to: isPickup ? "picked_up" : "delivered",
-        hint:
-          isDelivery && order.has_delivery_otp
-            ? "Requires customer's 6-digit delivery OTP to complete handoff."
-            : "Complete final order handoff.",
-        needsOtp: isDelivery && Boolean(order.has_delivery_otp),
+        hint: requiresOtp
+          ? "Requires customer's 6-digit delivery OTP to complete handoff."
+          : "Complete final order handoff.",
+        needsOtp: requiresOtp,
       };
     }
   }
@@ -1887,7 +1885,7 @@ export default function OrderDetailPage() {
 
                 {/* Rider Assignment Section (for delivery orders) */}
                 {isDelivery && !isCancelled && (
-                  <div className="rounded-xl border border-line bg-bg/40 p-3.5 space-y-3">
+                  <div id="rider-assignment" className="rounded-xl border border-line bg-bg/40 p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <Bike size={15} className="text-accent" />
@@ -2005,6 +2003,46 @@ export default function OrderDetailPage() {
                       className="flex h-10 w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-line bg-bg px-3 text-[13.5px] font-semibold text-muted opacity-60"
                     >
                       <span>Start packing</span>
+                    </button>
+                  </div>
+                </div>
+              ) : isDeliveryFailed ? (
+                <div className="space-y-3">
+                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-left text-[13.5px] text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <div>
+                      <p className="font-semibold">Delivery attempt failed</p>
+                      <p className="mt-0.5 text-[12.5px] opacity-90">
+                        Re-dispatch back to Ready, assign a different rider, or cancel and refund the customer.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void runTransition("ready")}
+                    className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-amber-600 text-[14px] font-semibold text-white shadow-xs transition hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    <RotateCcw size={15} />
+                    <span>Re-dispatch (Back to Ready)</span>
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        document.getElementById("rider-assignment")?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                      className="h-9.5 cursor-pointer rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink transition hover:bg-surface-muted"
+                    >
+                      Re-assign Rider
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setCancelModalOpen(true)}
+                      className="h-9.5 cursor-pointer rounded-xl border border-rose-200 bg-rose-50 px-3 text-[12.5px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200"
+                    >
+                      Cancel &amp; Refund
                     </button>
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import { todayDateIST } from "@selfx/types";
 import { confirmAction, DatePicker, DateRangePicker, notify } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -142,7 +143,7 @@ export function DamagesWorkspace({
   const [loading, setLoading] = useState(true);
 
   // Create form state
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayDateIST());
   const [storeId, setStoreId] = useState(defaultStoreId || "");
   const [supplierId, setSupplierId] = useState("");
   const [supplierError, setSupplierError] = useState<string | null>(null);

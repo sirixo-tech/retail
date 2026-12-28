@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { confirmAction, DatePicker, notify } from "@selfx/ui";
+import { formatDateIST, parseServerDate } from "@selfx/types";
+import { confirmAction, DatePicker, notify, StatusBadge } from "@selfx/ui";
 import {
   Check,
   Clock,
@@ -21,16 +22,22 @@ import {
   ToggleRight,
 } from "lucide-react";
 
+type CouponEffectiveStatus = "active" | "paused" | "expired" | "cap_reached";
+
 interface Coupon {
   id: string;
   code: string;
-  kind: "percent" | "fixed";
+  kind: "percent" | "fixed" | "bogo" | "buy_x_get_y" | string;
   value: number;
   description?: string;
   min_order_rupees?: number;
   max_discount_rupees?: number;
   per_customer_limit?: number | null;
+  buy_qty?: number | null;
+  get_qty?: number | null;
+  rule_json?: Record<string, unknown> | null;
   status: string;
+  effective_status?: CouponEffectiveStatus | string;
   max_redemptions: number | null;
   redeemed_count: number;
   expires_at: string | null;
@@ -40,8 +47,29 @@ interface Coupon {
 interface CouponSummary {
   total_coupons: number;
   active_coupons: number;
+  expired_coupons?: number;
+  cap_reached_coupons?: number;
+  paused_coupons?: number;
   total_redemptions: number;
   total_discount_granted_paise: number;
+}
+
+function resolveCouponEffectiveStatus(c: Coupon): CouponEffectiveStatus {
+  const eff = (c.effective_status || "").toLowerCase();
+  if (eff === "active" || eff === "paused" || eff === "expired" || eff === "cap_reached") {
+    return eff;
+  }
+  const raw = (c.status || "").toLowerCase();
+  if (raw === "paused") return "paused";
+  if (raw === "expired") return "expired";
+  if (c.expires_at) {
+    const dt = parseServerDate(c.expires_at);
+    if (dt && dt.getTime() < Date.now()) return "expired";
+  }
+  if (c.max_redemptions !== null && c.max_redemptions > 0 && c.redeemed_count >= c.max_redemptions) {
+    return "cap_reached";
+  }
+  return "active";
 }
 
 function getCsrfToken(): string {
@@ -239,10 +267,20 @@ export default function OnlineStoreCouponsPage() {
       if (res.ok) {
         const json = await res.json();
         const nextStatus = json.data?.status;
+        const nextEff = json.data?.effective_status;
         setCoupons((prev) =>
-          prev.map((c) => (c.id === id ? { ...c, status: nextStatus || (c.status === "active" ? "paused" : "active") } : c)),
+          prev.map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  status: nextStatus || (c.status === "active" ? "paused" : "active"),
+                  effective_status: nextEff ?? undefined,
+                }
+              : c,
+          ),
         );
         notify.success(`Coupon ${nextStatus === "active" ? "activated" : "paused"}.`);
+        void fetchCoupons();
       } else {
         notify.error("Failed to update coupon status.");
       }
@@ -284,14 +322,33 @@ export default function OnlineStoreCouponsPage() {
 
   const filteredCoupons = useMemo(() => {
     return coupons.filter((c) => {
-      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      const eff = resolveCouponEffectiveStatus(c);
+      if (statusFilter !== "all" && eff !== statusFilter) return false;
       if (!searchQuery.trim()) return true;
-      return c.code.toLowerCase().includes(searchQuery.toLowerCase().trim());
+      const q = searchQuery.toLowerCase().trim();
+      return (
+        c.code.toLowerCase().includes(q) ||
+        (c.description || "").toLowerCase().includes(q)
+      );
     });
   }, [coupons, statusFilter, searchQuery]);
 
-  const activeCount = coupons.filter((c) => c.status === "active").length;
-  const pausedCount = coupons.filter((c) => c.status !== "active").length;
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let paused = 0;
+    let expired = 0;
+    let cap_reached = 0;
+    for (const c of coupons) {
+      const eff = resolveCouponEffectiveStatus(c);
+      if (eff === "active") active += 1;
+      else if (eff === "paused") paused += 1;
+      else if (eff === "expired") expired += 1;
+      else if (eff === "cap_reached") cap_reached += 1;
+    }
+    return { active, paused, expired, cap_reached };
+  }, [coupons]);
+
+  const activeCount = statusCounts.active;
 
   return (
     <div className="space-y-5">
@@ -387,8 +444,10 @@ export default function OnlineStoreCouponsPage() {
           <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface-muted/60 p-1">
             {[
               { id: "all", label: "All", count: coupons.length },
-              { id: "active", label: "Active", count: activeCount },
-              { id: "paused", label: "Paused", count: pausedCount },
+              { id: "active", label: "Active", count: statusCounts.active },
+              { id: "paused", label: "Paused", count: statusCounts.paused },
+              { id: "expired", label: "Expired", count: statusCounts.expired },
+              { id: "cap_reached", label: "Cap Reached", count: statusCounts.cap_reached },
             ].map((tab) => {
               const active = statusFilter === tab.id;
               return (
@@ -448,10 +507,12 @@ export default function OnlineStoreCouponsPage() {
               </thead>
               <tbody className="divide-y divide-line text-[13px]">
                 {filteredCoupons.map((coupon) => {
-                  const isExpired = coupon.expires_at && new Date(coupon.expires_at) < new Date();
-                  const isMaxedOut = coupon.max_redemptions !== null && coupon.redeemed_count >= coupon.max_redemptions;
+                  const effectiveStatus = resolveCouponEffectiveStatus(coupon);
+                  const kindKey = (coupon.kind || "").toLowerCase();
+                  const buyQty = coupon.buy_qty ?? Number(coupon.rule_json?.buy_qty ?? 1) ?? 1;
+                  const getQty = coupon.get_qty ?? Number(coupon.rule_json?.get_qty ?? 1) ?? 1;
                   const percentUsed =
-                    coupon.max_redemptions !== null
+                    coupon.max_redemptions !== null && coupon.max_redemptions > 0
                       ? Math.min(100, Math.round((coupon.redeemed_count / coupon.max_redemptions) * 100))
                       : null;
 
@@ -480,16 +541,36 @@ export default function OnlineStoreCouponsPage() {
 
                       {/* Discount Kind & Value */}
                       <td className="px-4 py-4">
-                        {coupon.kind === "percent" ? (
-                          <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-accent-soft px-2.5 py-0.5 text-[12px] font-semibold text-accent">
-                            <Percent className="size-3" />
-                            {coupon.value}% OFF
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[12px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
-                            ₹{coupon.value} FLAT OFF
-                          </span>
-                        )}
+                        <div className="space-y-1">
+                          {kindKey === "percent" ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-accent-soft px-2.5 py-0.5 text-[12px] font-semibold text-accent">
+                              <Percent className="size-3" />
+                              {coupon.value}% OFF
+                            </span>
+                          ) : kindKey === "bogo" ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[12px] font-semibold text-violet-700 dark:border-violet-900/60 dark:bg-violet-950/35 dark:text-violet-300">
+                              <Gift className="size-3" />
+                              BOGO · Buy {buyQty} Get {getQty} Free
+                            </span>
+                          ) : kindKey === "buy_x_get_y" ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[12px] font-semibold text-violet-700 dark:border-violet-900/60 dark:bg-violet-950/35 dark:text-violet-300">
+                              <Gift className="size-3" />
+                              Buy {buyQty} Get {getQty}
+                              {coupon.value > 0 && coupon.value < 100
+                                ? ` @ ${coupon.value}% OFF`
+                                : " Free"}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[12px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
+                              ₹{coupon.value} FLAT OFF
+                            </span>
+                          )}
+                          {coupon.description ? (
+                            <p className="max-w-[240px] truncate text-[11px] text-muted" title={coupon.description}>
+                              {coupon.description}
+                            </p>
+                          ) : null}
+                        </div>
                       </td>
 
                       {/* Usage / Redemptions */}
@@ -524,7 +605,7 @@ export default function OnlineStoreCouponsPage() {
                         {coupon.expires_at ? (
                           <div className="flex items-center gap-1.5 text-[12px] text-ink">
                             <Clock className="size-3.5 text-muted" />
-                            <span>Expires {coupon.expires_at}</span>
+                            <span>Expires {formatDateIST(coupon.expires_at)}</span>
                           </div>
                         ) : (
                           <span className="text-[12px] text-muted">Never expires</span>
@@ -533,24 +614,7 @@ export default function OnlineStoreCouponsPage() {
 
                       {/* Status */}
                       <td className="px-4 py-4">
-                        {isExpired ? (
-                          <span className="inline-flex items-center rounded-lg border border-line bg-surface-muted px-2.5 py-0.5 text-[11.5px] font-medium text-muted">
-                            Expired
-                          </span>
-                        ) : isMaxedOut ? (
-                          <span className="inline-flex items-center rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11.5px] font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-300">
-                            Cap Reached
-                          </span>
-                        ) : coupon.status === "active" ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11.5px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
-                            <span className="size-1.5 rounded-full bg-emerald-500" />
-                            Active
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11.5px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-300">
-                            Paused
-                          </span>
-                        )}
+                        <StatusBadge status={effectiveStatus} />
                       </td>
 
                       {/* Actions */}

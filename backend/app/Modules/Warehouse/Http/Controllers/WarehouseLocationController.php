@@ -4,7 +4,9 @@ namespace App\Modules\Warehouse\Http\Controllers;
 
 use App\Http\Controllers\Controller;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -226,7 +228,30 @@ class WarehouseLocationController extends Controller
             }
         });
 
-        return ApiResponse::ok(DB::table('warehouse_locations')->where('id', $id)->first(), 201);
+        $created = DB::table('warehouse_locations')->where('id', $id)->first();
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'warehouse',
+            action: 'warehouse.location_created',
+            entityType: 'warehouse_location',
+            entityId: $id,
+            entityLabel: $zone.' / '.$code,
+            after: [
+                'zone' => $zone,
+                'aisle' => $aisle,
+                'rack' => $rack,
+                'shelf' => $shelf,
+                'bin' => $bin,
+                'code' => $code,
+                'location_type' => $data['location_type'],
+                'is_default_pick' => $isDefaultPick,
+            ],
+            request: $request,
+            storeId: (string) $store->id,
+        );
+
+        return ApiResponse::ok($created, 201);
     }
 
     public function update(Request $request, string $storeId, string $locationId): JsonResponse
@@ -290,6 +315,19 @@ class WarehouseLocationController extends Controller
             }
         }
 
+        $beforeLoc = [
+            'zone' => $existing->zone,
+            'aisle' => $existing->aisle,
+            'rack' => $existing->rack,
+            'shelf' => $existing->shelf,
+            'bin' => $existing->bin,
+            'code' => $existing->code,
+            'name' => $existing->name ?? null,
+            'location_type' => $existing->location_type,
+            'max_capacity_units' => $existing->max_capacity_units !== null ? (float) $existing->max_capacity_units : null,
+            'is_default_pick' => (bool) $existing->is_default_pick,
+            'is_active' => (bool) $existing->is_active,
+        ];
         DB::transaction(function () use ($tenantId, $storeId, $locationId, $existing, $data): void {
             if (! empty($data['is_default_pick'])) {
                 $zone = (string) ($data['zone'] ?? $existing->zone);
@@ -349,7 +387,40 @@ class WarehouseLocationController extends Controller
             }
         });
 
-        return ApiResponse::ok(DB::table('warehouse_locations')->where('id', $locationId)->first());
+        $updatedLoc = DB::table('warehouse_locations')->where('id', $locationId)->first();
+        if ($updatedLoc) {
+            $afterLoc = [
+                'zone' => $updatedLoc->zone,
+                'aisle' => $updatedLoc->aisle,
+                'rack' => $updatedLoc->rack,
+                'shelf' => $updatedLoc->shelf,
+                'bin' => $updatedLoc->bin,
+                'code' => $updatedLoc->code,
+                'name' => $updatedLoc->name ?? null,
+                'location_type' => $updatedLoc->location_type,
+                'max_capacity_units' => $updatedLoc->max_capacity_units !== null ? (float) $updatedLoc->max_capacity_units : null,
+                'is_default_pick' => (bool) $updatedLoc->is_default_pick,
+                'is_active' => (bool) $updatedLoc->is_active,
+            ];
+            $locDiff = SettingsDiffHelper::diff($beforeLoc, $afterLoc);
+            if ($locDiff['changes'] !== []) {
+                ActivityLogger::record(
+                    tenantId: $tenantId,
+                    actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                    module: 'warehouse',
+                    action: 'warehouse.location_updated',
+                    entityType: 'warehouse_location',
+                    entityId: $locationId,
+                    entityLabel: $updatedLoc->zone.' / '.$updatedLoc->code,
+                    before: $locDiff['before'],
+                    after: $locDiff['after'],
+                    request: $request,
+                    storeId: $storeId,
+                );
+            }
+        }
+
+        return ApiResponse::ok($updatedLoc);
     }
 
     public function destroy(Request $request, string $storeId, string $locationId): JsonResponse
@@ -409,6 +480,24 @@ class WarehouseLocationController extends Controller
                 }
             }
         });
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'warehouse',
+            action: 'warehouse.location_deleted',
+            entityType: 'warehouse_location',
+            entityId: $locationId,
+            entityLabel: $existing->zone.' / '.$existing->code,
+            before: [
+                'zone' => $existing->zone,
+                'code' => $existing->code,
+                'location_type' => $existing->location_type,
+            ],
+            severity: 'warning',
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok(['deleted' => true]);
     }

@@ -4,6 +4,7 @@ namespace App\Modules\Integrations\Http\Controllers;
 
 use App\Modules\Integrations\Support\TenantIntegrationStore;
 use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\PlatformConfig;
 use Illuminate\Http\JsonResponse;
@@ -59,6 +60,20 @@ class ChannelMessagingController
             $sent = (bool) ($res['sent'] ?? (($res['status'] ?? '') === 'sent'));
             $this->recordTestOutcome($tenantId, 'email', $sent, $sent ? null : (string) ($res['detail'] ?? ''));
 
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'integrations',
+                action: 'messaging.test_sent',
+                entityType: 'channel',
+                entityLabel: 'email',
+                after: ['provider' => 'email', 'to' => $data['to'], 'sent' => $sent],
+                status: $sent ? 'success' : 'failed',
+                severity: $sent ? 'info' : 'warning',
+                request: $request,
+                storeId: $storeId !== '' ? $storeId : null,
+            );
+
             if (! $sent) {
                 return ApiResponse::error(
                     'email.test_failed',
@@ -87,6 +102,20 @@ class ChannelMessagingController
             $res = $notifier->sendWhatsApp($tenantId, (string) $data['to'], $msg, $baseOpts);
             $sent = (bool) ($res['sent'] ?? (($res['status'] ?? '') === 'sent'));
             $this->recordTestOutcome($tenantId, 'whatsapp', $sent, $sent ? null : (string) ($res['detail'] ?? ''));
+
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'integrations',
+                action: 'messaging.test_sent',
+                entityType: 'channel',
+                entityLabel: 'whatsapp',
+                after: ['provider' => 'whatsapp', 'to' => $data['to'], 'sent' => $sent],
+                status: $sent ? 'success' : 'failed',
+                severity: $sent ? 'info' : 'warning',
+                request: $request,
+                storeId: $storeId !== '' ? $storeId : null,
+            );
 
             if (! $sent) {
                 return ApiResponse::error(
@@ -117,6 +146,20 @@ class ChannelMessagingController
             $res = $notifier->sendSms($tenantId, (string) $data['to'], $msg, $baseOpts);
             $sent = (bool) ($res['sent'] ?? in_array($res['status'] ?? '', ['sent', 'logged'], true));
             $this->recordTestOutcome($tenantId, 'sms', $sent, $sent ? null : (string) ($res['detail'] ?? ''));
+
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'integrations',
+                action: 'messaging.test_sent',
+                entityType: 'channel',
+                entityLabel: 'sms',
+                after: ['provider' => 'sms', 'to' => $data['to'], 'sent' => $sent],
+                status: $sent ? 'success' : 'failed',
+                severity: $sent ? 'info' : 'warning',
+                request: $request,
+                storeId: $storeId !== '' ? $storeId : null,
+            );
 
             if (! $sent) {
                 return ApiResponse::error(
@@ -243,6 +286,17 @@ class ChannelMessagingController
                     'last_synced_at' => now(),
                     'updated_at' => now(),
                 ]);
+
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'integrations',
+                action: 'messaging.whatsapp_templates_synced',
+                entityType: 'channel',
+                entityLabel: 'whatsapp',
+                after: ['synced_count' => count($list)],
+                request: $request,
+            );
 
             return ApiResponse::ok(['synced_count' => count($list), 'templates' => $list]);
         } catch (\Throwable $e) {

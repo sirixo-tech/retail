@@ -27,6 +27,7 @@ use App\Support\BrandConfig;
 use App\Support\BusinessFeatures;
 use App\Support\BusinessModules;
 use App\Support\ErrorCode;
+use App\Support\IsoTime;
 use App\Support\PhoneNumber;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
@@ -1181,9 +1182,10 @@ class PosAppController
 
         $role = $this->permissions->roleForUser((string) $staffUser->id, $tenantId) ?? 'staff';
         $perms = $this->permissions->permissionsForUser((string) $staffUser->id, $tenantId, $storeId !== '' ? $storeId : null);
+        $isOwner = $role === 'owner' || in_array('*', $perms, true);
 
-        // SEC-07: Issue a short-lived POS-scoped token (12h) rather than a 14-day wildcard '*' owner token
-        $allowedPosAbilities = [
+        // Require at least one POS/store-ops permission for non-owners to quick-switch on POS terminal
+        $posEntryAbilities = [
             'pos.sell',
             'pos.shift',
             'pos.returns',
@@ -1193,19 +1195,25 @@ class PosAppController
             'orders.view',
             'customers.view',
             'catalog.view',
+            'inventory.view',
+            'inventory.adjust',
+            'reports.view',
         ];
-        $grantedPosAbilities = in_array('*', $perms, true)
-            ? $allowedPosAbilities
-            : array_values(array_intersect($perms, $allowedPosAbilities));
-        if ($grantedPosAbilities === []) {
+        if (! $isOwner && array_intersect($perms, $posEntryAbilities) === []) {
             return ApiResponse::error('permission.denied', 'This staff account does not have POS permissions.', 403);
         }
 
+        // Preserve role-gated permissions on PIN quick-switch (matching issueStaffLoginResponse)
+        // so Owners/Managers/Inventory staff keep full access to Reports V2 & Inventory APIs,
+        // while Cashiers retain strictly their Cashier role permissions and short-lived 12h expiry!
+        $baseAbilities = $isOwner
+            ? ['*']
+            : array_values(array_unique(array_merge($perms, ['device:pos_terminal'])));
+
         $abilities = array_values(array_unique(array_merge(
-            ['device:pos_terminal'],
-            $grantedPosAbilities,
+            $baseAbilities,
             ['tenant:'.$tenantId],
-            $storeId !== '' ? ['store:'.$storeId] : [],
+            (! $isOwner && $storeId !== '') ? ['store:'.$storeId] : [],
             $terminalId !== '' ? ['counter:'.$terminalId, 'terminal:'.$terminalId] : [],
         )));
 
@@ -1215,13 +1223,13 @@ class PosAppController
 
         return ApiResponse::ok([
             'token' => $newToken->plainTextToken,
-            'expires_at' => $pinExpiresAt->copy()->utc()->toIso8601String(),
+            'expires_at' => IsoTime::toIso($pinExpiresAt),
             'user' => [
                 'id' => (string) $staffUser->id,
                 'name' => (string) $staffUser->name,
                 'email' => (string) $staffUser->email,
                 'role' => $role,
-                'is_owner' => $role === 'owner' || in_array('*', $perms, true),
+                'is_owner' => $isOwner,
                 'permissions' => $perms,
             ],
         ]);

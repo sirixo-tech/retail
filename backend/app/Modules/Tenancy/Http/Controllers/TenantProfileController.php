@@ -3,9 +3,10 @@
 namespace App\Modules\Tenancy\Http\Controllers;
 
 use App\Modules\Integrations\Support\TenantIntegrationStore;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use App\Support\PlatformConfig;
+use App\Support\SettingsDiffHelper;
 use App\Support\TenantSettings;
 use App\Support\WorkflowNotifier;
 use Illuminate\Http\JsonResponse;
@@ -159,7 +160,11 @@ class TenantProfileController
             }
         }
 
-        $saved = TenantSettings::merge($tenantId, $data);
+        $beforeProfile = TenantSettings::forTenant($tenantId);
+        $savedRaw = TenantSettings::merge($tenantId, $data);
+        $profileDiff = SettingsDiffHelper::diff($beforeProfile, $savedRaw);
+
+        $saved = $savedRaw;
         if (! empty($saved['supplier_email']['smtp_password'])) {
             $saved['supplier_email']['smtp_password'] = '••••••••';
         }
@@ -167,7 +172,23 @@ class TenantProfileController
         $saved['online_traffic_eta_tiebreaker'] = (bool) ($saved['online_traffic_eta_tiebreaker'] ?? false);
         $saved['show_tracking_live_map'] = (bool) ($saved['show_tracking_live_map'] ?? true);
         $saved['google_maps_configured'] = PlatformConfig::mapsKey() !== null;
-        AuditLog::write($tenantId, $request->user()?->id, 'tenant.profile_saved', $saved['operating_profile'] ?? null);
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'tenant.profile_saved',
+            entityType: 'tenant_profile',
+            entityId: $tenantId,
+            entityLabel: (string) ($saved['operating_profile'] ?? 'Tenant Profile'),
+            before: $profileDiff['before'],
+            after: $profileDiff['after'],
+            metadata: [
+                'operating_profile' => $saved['operating_profile'] ?? null,
+                'changed_fields' => array_column($profileDiff['changes'], 'field'),
+            ],
+            request: $request,
+        );
 
         return ApiResponse::ok($saved);
     }
@@ -241,12 +262,31 @@ class TenantProfileController
         $tenant = DB::table('tenants')->where('id', $tenantId)->first();
         $settings = $tenant && is_string($tenant->settings) ? (json_decode($tenant->settings, true) ?: []) : [];
         $settings['profile'] = is_array($settings['profile'] ?? null) ? $settings['profile'] : [];
+        $beforeMatrix = self::mergeSupplierNotificationDefaults(
+            is_array($settings['profile']['supplier_order_events'] ?? null) ? $settings['profile']['supplier_order_events'] : []
+        );
         $settings['profile']['supplier_order_events'] = $merged;
 
         DB::table('tenants')->where('id', $tenantId)->update([
             'settings' => json_encode($settings),
             'updated_at' => now(),
         ]);
+
+        $matrixDiff = SettingsDiffHelper::diff($beforeMatrix, $merged);
+        if ($matrixDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'tenant.supplier_notifications_updated',
+                entityType: 'supplier_notifications',
+                entityId: $tenantId,
+                entityLabel: 'Supplier Notification Matrix',
+                before: $matrixDiff['before'],
+                after: $matrixDiff['after'],
+                request: $request,
+            );
+        }
 
         return ApiResponse::ok([
             'events' => $merged,

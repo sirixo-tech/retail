@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateTimeIST, formatInr } from "@selfx/types";
 import { Percent, Receipt, ShoppingBag, Tag, TrendingUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -66,7 +66,7 @@ export default function CompleteSalesReportPage() {
         heading: "Invoices Drill-Down",
         headers: ["Date", "Invoice #", "Channel", "Location", "Customer", "Cashier", "Total"],
         rows: (data.invoices ?? []).map((r: any) => [
-          r.created_at ? new Date(r.created_at).toLocaleString("en-IN") : "—",
+          r.created_at ? formatDateTimeIST(r.created_at) : "—",
           String(r.number ?? "—"),
           String(r.channel ?? "—").toUpperCase(),
           String(r.location_name ?? "—"),
@@ -163,7 +163,7 @@ export default function CompleteSalesReportPage() {
       <ReportDataTable
         title="Invoices Drill-Down"
         columns={[
-          { key: "created_at", label: "Date", render: (r) => new Date(r.created_at).toLocaleString("en-IN") },
+          { key: "created_at", label: "Date", render: (r) => formatDateTimeIST(r.created_at) },
           { key: "number", label: "Invoice #", render: (r) => <span className="font-mono font-semibold text-accent">{r.number}</span> },
           { key: "channel", label: "Channel", render: (r) => <span className="rounded bg-bg px-2 py-0.5 text-[11px] font-semibold uppercase">{r.channel}</span> },
           { key: "location_name", label: "Location" },

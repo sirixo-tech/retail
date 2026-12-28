@@ -13,9 +13,11 @@ use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreSettings;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Modules\Tenancy\Services\StoreAvailabilityService;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
@@ -332,6 +334,7 @@ class StoreReceiptSettingsController
             }
         }
 
+        $beforeAudit = $this->receiptSettingsAuditSnapshot($model);
         $settings = $model->settings ?? [];
         $slugSyncPlan = null;
         if (array_key_exists('receipt_footer', $data)) {
@@ -1037,6 +1040,29 @@ class StoreReceiptSettingsController
         $resolvedLoc = LocalizationHelper::resolveStoreLocalization($model);
         $taxConfig = $this->buildTaxConfigPayload($model);
 
+        $afterAudit = $this->receiptSettingsAuditSnapshot($model);
+        $settingsDiff = SettingsDiffHelper::diff($beforeAudit, $afterAudit);
+        if ($settingsDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: (string) $model->tenant_id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'store.receipt_settings_updated',
+                entityType: 'store_settings',
+                entityId: (string) $model->id,
+                entityLabel: (string) $model->name,
+                before: $settingsDiff['before'],
+                after: $settingsDiff['after'],
+                metadata: [
+                    'sections' => array_keys($data),
+                    'changed_fields' => array_column($settingsDiff['changes'], 'field'),
+                    'changed_count' => count($settingsDiff['changes']),
+                ],
+                request: $request,
+                storeId: (string) $model->id,
+            );
+        }
+
         return ApiResponse::ok([
             'receipt_footer' => (string) ($settings['receipt_footer'] ?? ''),
             'pos_settings' => $this->sanitizePosSettings(is_array($settings['pos'] ?? null) ? $settings['pos'] : null),
@@ -1116,12 +1142,30 @@ class StoreReceiptSettingsController
             }
         }
 
+        $beforeHours = $this->hoursFor($model);
         try {
             $result = app(StoreAvailabilityService::class)->update($model, $data);
         } catch (ValidationException $e) {
             $first = collect($e->errors())->flatten()->first() ?: 'Invalid schedule settings.';
 
             return ApiResponse::error('validation.failed', (string) $first, 422);
+        }
+
+        $hoursDiff = SettingsDiffHelper::diff(is_array($beforeHours) ? $beforeHours : [], is_array($result) ? $result : []);
+        if ($hoursDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: (string) $model->tenant_id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'store.hours_updated',
+                entityType: 'store_hours',
+                entityId: (string) $model->id,
+                entityLabel: (string) $model->name,
+                before: $hoursDiff['before'],
+                after: $hoursDiff['after'],
+                request: $request,
+                storeId: (string) $model->id,
+            );
         }
 
         return ApiResponse::ok($result);
@@ -1138,9 +1182,24 @@ class StoreReceiptSettingsController
             'is_open' => ['required', 'boolean'],
         ]);
 
-        return ApiResponse::ok(
-            app(StoreAvailabilityService::class)->setManualOpen($model, (bool) $data['is_open']),
+        $beforeOpen = (bool) ($this->hoursFor($model)['is_open'] ?? true);
+        $updated = app(StoreAvailabilityService::class)->setManualOpen($model, (bool) $data['is_open']);
+
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'store.ordering_status_updated',
+            entityType: 'store_hours',
+            entityId: (string) $model->id,
+            entityLabel: (string) $model->name,
+            before: ['is_open' => $beforeOpen],
+            after: ['is_open' => (bool) $data['is_open']],
+            request: $request,
+            storeId: (string) $model->id,
         );
+
+        return ApiResponse::ok($updated);
     }
 
     public function addZone(Request $request, string $store): JsonResponse
@@ -1401,5 +1460,37 @@ class StoreReceiptSettingsController
         $clean['has_pos_pin'] = $hasSupervisorPin;
 
         return $clean;
+    }
+
+    /**
+     * Build a clean diff snapshot of all store receipt, POS, printer, online store, tax, and localization settings.
+     *
+     * @return array<string, mixed>
+     */
+    private function receiptSettingsAuditSnapshot(Store $model): array
+    {
+        $rawSettings = is_array($model->settings) ? $model->settings : [];
+        $posSettings = is_array($rawSettings['pos'] ?? null) ? $rawSettings['pos'] : [];
+        $pinHash = $posSettings['supervisor_pin_hash'] ?? null;
+        $cleanSettings = $rawSettings;
+        if (is_array($cleanSettings['pos'] ?? null)) {
+            $cleanSettings['pos'] = $this->sanitizePosSettings($cleanSettings['pos']);
+            if ($pinHash !== null && $pinHash !== '') {
+                $cleanSettings['pos']['supervisor_pin'] = (string) $pinHash;
+            }
+        }
+
+        return [
+            'name' => $model->name,
+            'public_slug' => $model->public_slug,
+            'gstin' => $model->gstin,
+            'state_code' => $model->state_code,
+            'gst_pricing_mode' => $model->gst_pricing_mode,
+            'default_gst_bps' => $model->default_gst_bps,
+            'round_to_rupee' => (bool) $model->round_to_rupee,
+            'order_prefix' => $model->order_prefix,
+            'timezone' => $model->timezone,
+            'settings' => $cleanSettings,
+        ];
     }
 }

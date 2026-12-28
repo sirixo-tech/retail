@@ -210,21 +210,30 @@ class LoginUser
 
             // ARCH-001: Wrap pre-tenant staff_profiles/stores/franchises lookups in withoutTenantScope()
             $preAuth = $tenantContext->withoutTenantScope(function () use ($user, $branchId, $storeId, $slug, $terminalId, $terminalPin) {
-                $profiles = DB::table('staff_profiles')
+                $allProfiles = DB::table('staff_profiles')
                     ->join('tenants', 'tenants.id', '=', 'staff_profiles.tenant_id')
                     ->where('staff_profiles.user_id', $user->id)
                     ->whereNull('tenants.deleted_at')
                     ->where('tenants.status', '!=', 'suspended')
                     ->select([
                         'staff_profiles.tenant_id',
+                        'staff_profiles.status as staff_status',
                         'tenants.name as tenant_name',
                         'tenants.slug as tenant_slug',
                         'tenants.kind as tenant_kind',
                     ])
                     ->get();
 
-                if ($profiles->isEmpty()) {
+                if ($allProfiles->isEmpty()) {
                     return ApiResponse::error('auth.invalid_credentials', 'No active store associated with this account.', 401);
+                }
+
+                $profiles = $allProfiles
+                    ->filter(static fn ($p): bool => (string) ($p->staff_status ?? 'active') === 'active')
+                    ->values();
+
+                if ($profiles->isEmpty()) {
+                    return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
                 }
 
                 $selectedTenantId = null;
@@ -234,9 +243,12 @@ class LoginUser
                 if ($branchId) {
                     $branchRow = DB::table('stores')
                         ->where(fn ($q) => $q->where('id', $branchId)->orWhere('code', strtoupper($branchId)))
-                        ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
+                        ->whereIn('tenant_id', $allProfiles->pluck('tenant_id'))
                         ->first();
                     if ($branchRow) {
+                        if (! $profiles->contains('tenant_id', $branchRow->tenant_id)) {
+                            return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+                        }
                         $selectedTenantId = $branchRow->tenant_id;
                         $selectedStoreId = $branchRow->id;
                     }
@@ -245,25 +257,37 @@ class LoginUser
                 // 2. Check store_id (can be either a branch UUID in `stores` OR a tenant UUID in `tenants`)
                 if (! $selectedTenantId && $storeId) {
                     $store = DB::table('stores')->where('id', $storeId)->first();
-                    if ($store && $profiles->contains('tenant_id', $store->tenant_id)) {
+                    if ($store && $allProfiles->contains('tenant_id', $store->tenant_id)) {
+                        if (! $profiles->contains('tenant_id', $store->tenant_id)) {
+                            return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+                        }
                         $selectedTenantId = $store->tenant_id;
                         $selectedStoreId = $store->id;
-                    } elseif ($profiles->contains('tenant_id', $storeId)) {
+                    } elseif ($allProfiles->contains('tenant_id', $storeId)) {
+                        if (! $profiles->contains('tenant_id', $storeId)) {
+                            return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+                        }
                         $selectedTenantId = $storeId;
                     }
                 }
 
                 // 3. Fallback to slug if provided
                 if (! $selectedTenantId && $slug) {
-                    $matchedProfile = $profiles->firstWhere('tenant_slug', strtolower($slug));
-                    if ($matchedProfile) {
-                        $selectedTenantId = $matchedProfile->tenant_id;
+                    $matchedAll = $allProfiles->firstWhere('tenant_slug', strtolower($slug));
+                    if ($matchedAll) {
+                        if ((string) ($matchedAll->staff_status ?? 'active') !== 'active') {
+                            return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+                        }
+                        $selectedTenantId = $matchedAll->tenant_id;
                     } else {
                         $st = DB::table('stores')
                             ->where('public_slug', strtolower($slug))
-                            ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
+                            ->whereIn('tenant_id', $allProfiles->pluck('tenant_id'))
                             ->first();
                         if ($st) {
+                            if (! $profiles->contains('tenant_id', $st->tenant_id)) {
+                                return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
+                            }
                             $selectedTenantId = $st->tenant_id;
                             $selectedStoreId = $st->id;
                         }
@@ -280,6 +304,30 @@ class LoginUser
                     );
                 }
 
+                // Decision #16: Block Console/POS login for staff pending role assignment (0 model_has_roles rows)
+                $resolver = app(PermissionResolver::class);
+                if ($selectedTenantId) {
+                    if ($resolver->roleForUser((string) $user->id, (string) $selectedTenantId) === null) {
+                        return ApiResponse::error(
+                            'auth.pending_role_assignment',
+                            'Your staff account is pending role assignment by your Store Admin.',
+                            403
+                        );
+                    }
+                } else {
+                    $profilesWithRole = $profiles
+                        ->filter(static fn ($p): bool => $resolver->roleForUser((string) $user->id, (string) $p->tenant_id) !== null)
+                        ->values();
+                    if ($profilesWithRole->isEmpty()) {
+                        return ApiResponse::error(
+                            'auth.pending_role_assignment',
+                            'Your staff account is pending role assignment by your Store Admin.',
+                            403
+                        );
+                    }
+                    $profiles = $profilesWithRole;
+                }
+
                 $franchiseStoreIds = DB::table('franchises')
                     ->whereIn('tenant_id', $profiles->pluck('tenant_id'))
                     ->whereNotNull('store_id')
@@ -291,7 +339,6 @@ class LoginUser
                     $selectedStoreId = null;
                 }
 
-                $resolver = app(PermissionResolver::class);
                 $assignedByTenant = [];
                 foreach ($profiles->pluck('tenant_id')->unique() as $profileTenantId) {
                     $assignedByTenant[(string) $profileTenantId] = $resolver->assignedStoreIds(
@@ -363,6 +410,14 @@ class LoginUser
 
                 if (! $selectedTenantId) {
                     return ApiResponse::error('auth.invalid_credentials', 'Those details do not match.', 401);
+                }
+
+                if ($resolver->roleForUser((string) $user->id, (string) $selectedTenantId) === null) {
+                    return ApiResponse::error(
+                        'auth.pending_role_assignment',
+                        'Your staff account is pending role assignment by your Store Admin.',
+                        403
+                    );
                 }
 
                 $selectedTenantStatus = DB::table('tenants')->where('id', $selectedTenantId)->value('status');
@@ -629,7 +684,10 @@ class LoginUser
         }
 
         if ($user?->kind !== 'platform') {
-            $allowedTenants = DB::table('staff_profiles')->where('user_id', $user?->id)->pluck('tenant_id');
+            $allowedTenants = DB::table('staff_profiles')
+                ->where('user_id', $user?->id)
+                ->where('status', 'active')
+                ->pluck('tenant_id');
             $tenantId = session('tenant_id');
             if ($store->tenant_id !== $tenantId && ! $allowedTenants->contains($store->tenant_id)) {
                 return ApiResponse::error('auth.forbidden', 'Branch does not belong to this store account.', 403);

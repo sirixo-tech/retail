@@ -1,6 +1,7 @@
 "use client";
 
 import { Phone, Send, X } from "lucide-react";
+import { formatTimeIST } from "@selfx/types";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { authHeaders } from "../lib/storefront-client";
 import { useSmartPoll } from "../lib/use-smart-poll";
@@ -205,7 +206,7 @@ export function DeliveryChatModal({
                     {message.body}
                   </div>
                   <p className="mt-1 px-1 text-[10px] text-slate-400">
-                    {message.created_at ? new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}
+                    {message.created_at ? formatTimeIST(message.created_at, { fallback: "" }) : ""}
                   </p>
                 </div>
               );

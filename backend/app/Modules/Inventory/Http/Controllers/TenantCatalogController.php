@@ -17,8 +17,10 @@ use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Services\BatchManagementService;
 use App\Support\ActiveItemPrice;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\SettingsDiffHelper;
 use App\Support\SimpleXlsx;
 use App\Support\SpreadsheetSanitizer;
 use App\Support\Tenancy\TenantContext;
@@ -161,6 +163,24 @@ class TenantCatalogController
             }
         });
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.category_created',
+            entityType: 'category',
+            entityId: $id,
+            entityLabel: (string) $data['name'],
+            after: [
+                'name' => $data['name'],
+                'code' => $code,
+                'status' => $resolvedStatus,
+                'online_visible' => $resolvedOnlineVisible,
+                'kiosk_visible' => $resolvedKioskVisible,
+            ],
+            request: $request,
+        );
+
         return ApiResponse::ok([
             'id' => $id,
             'code' => $code,
@@ -248,12 +268,44 @@ class TenantCatalogController
             $updateRow['translations'] = $data['translations'] !== null ? json_encode($data['translations']) : null;
         }
 
+        $beforeCat = [
+            'name' => $row->name,
+            'code' => $row->code,
+            'parent_id' => $row->parent_id,
+            'status' => $row->status ?? 'active',
+            'online_visible' => (bool) ($row->online_visible ?? true),
+            'sort_order' => (int) ($row->sort_order ?? 0),
+        ];
         DB::transaction(function () use ($category, $updateRow, $tenantId, $syncKioskVisible): void {
             DB::table('tenant_categories')->where('id', $category)->update($updateRow);
             if ($syncKioskVisible !== null) {
                 $this->setCategoryKioskVisible($tenantId, $category, $syncKioskVisible);
             }
         });
+
+        $afterCat = [
+            'name' => $updateRow['name'],
+            'code' => $updateRow['code'],
+            'parent_id' => $updateRow['parent_id'],
+            'status' => $nextStatus,
+            'online_visible' => $nextOnlineVisible,
+            'sort_order' => $updateRow['sort_order'],
+        ];
+        $catDiff = SettingsDiffHelper::diff($beforeCat, $afterCat);
+        if ($catDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.category_updated',
+                entityType: 'category',
+                entityId: $category,
+                entityLabel: (string) $updateRow['name'],
+                before: $catDiff['before'],
+                after: $catDiff['after'],
+                request: $request,
+            );
+        }
 
         return ApiResponse::ok([
             'id' => $category,
@@ -280,6 +332,19 @@ class TenantCatalogController
             return ApiResponse::error('conflict.in_use', 'Cannot delete this category while products or sub-categories are attached to it.', 409);
         }
         DB::table('tenant_categories')->where('id', $category)->delete();
+
+        ActivityLogger::record(
+            tenantId: $this->tenant($request),
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.category_deleted',
+            entityType: 'category',
+            entityId: $category,
+            entityLabel: (string) ($row->name ?? $category),
+            before: ['name' => $row->name ?? null, 'code' => $row->code ?? null],
+            severity: 'warning',
+            request: $request,
+        );
 
         return ApiResponse::ok(['id' => $category]);
     }
@@ -360,6 +425,23 @@ class TenantCatalogController
         }
         DB::table('tenant_brands')->insert($insertRow);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.brand_created',
+            entityType: 'brand',
+            entityId: $id,
+            entityLabel: (string) $data['name'],
+            after: [
+                'name' => $data['name'],
+                'code' => $code,
+                'status' => $resolvedStatus,
+                'is_featured' => (bool) ($data['is_featured'] ?? false),
+            ],
+            request: $request,
+        );
+
         return ApiResponse::ok([
             'id' => $id,
             'name' => $data['name'],
@@ -429,7 +511,37 @@ class TenantCatalogController
                 $updateRow['kiosk_visible'] = (bool) $data['kiosk_visible'];
             }
         }
+        $beforeBrand = [
+            'name' => $row->name,
+            'code' => $row->code ?? null,
+            'status' => $row->status ?? 'active',
+            'is_featured' => (bool) ($row->is_featured ?? false),
+            'website' => $row->website ?? null,
+        ];
         DB::table('tenant_brands')->where('id', $brand)->update($updateRow);
+
+        $afterBrand = [
+            'name' => $updateRow['name'],
+            'code' => $updateRow['code'],
+            'status' => $nextStatus,
+            'is_featured' => $updateRow['is_featured'],
+            'website' => $updateRow['website'],
+        ];
+        $brandDiff = SettingsDiffHelper::diff($beforeBrand, $afterBrand);
+        if ($brandDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.brand_updated',
+                entityType: 'brand',
+                entityId: $brand,
+                entityLabel: (string) $updateRow['name'],
+                before: $brandDiff['before'],
+                after: $brandDiff['after'],
+                request: $request,
+            );
+        }
 
         return ApiResponse::ok([
             'id' => $brand,
@@ -441,13 +553,27 @@ class TenantCatalogController
     public function destroyBrand(Request $request, string $brand): JsonResponse
     {
         $tenantId = $this->tenant($request);
-        if (! DB::table('tenant_brands')->where('tenant_id', $tenantId)->where('id', $brand)->exists()) {
+        $brandRow = DB::table('tenant_brands')->where('tenant_id', $tenantId)->where('id', $brand)->first();
+        if (! $brandRow) {
             return ApiResponse::error('resource.not_found', 'Brand not found.', 404);
         }
         if (DB::table('store_items')->where('brand_id', $brand)->whereNull('deleted_at')->exists()) {
             return ApiResponse::error('conflict.in_use', 'Cannot delete this brand while products are attached to it.', 409);
         }
         DB::table('tenant_brands')->where('id', $brand)->delete();
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.brand_deleted',
+            entityType: 'brand',
+            entityId: $brand,
+            entityLabel: (string) ($brandRow->name ?? $brand),
+            before: ['name' => $brandRow->name ?? null, 'code' => $brandRow->code ?? null],
+            severity: 'warning',
+            request: $request,
+        );
 
         return ApiResponse::ok(['id' => $brand]);
     }
@@ -508,6 +634,22 @@ class TenantCatalogController
             'updated_at' => now(),
         ]);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.unit_created',
+            entityType: 'unit',
+            entityId: $id,
+            entityLabel: $data['name'].' ('.$data['short_name'].')',
+            after: [
+                'name' => $data['name'],
+                'short_name' => $data['short_name'],
+                'allow_decimal' => (bool) ($data['allow_decimal'] ?? false),
+            ],
+            request: $request,
+        );
+
         return ApiResponse::ok(['id' => $id, 'name' => $data['name'], 'short_name' => $data['short_name']], 201);
     }
 
@@ -542,7 +684,16 @@ class TenantCatalogController
         if ($data['short_name'] !== $row->short_name && DB::table('tenant_units')->where('tenant_id', $tenantId)->where('short_name', $data['short_name'])->where('id', '!=', $unit)->exists()) {
             return ApiResponse::error('conflict.duplicate', 'That unit short name is already used.', 422);
         }
-        DB::table('tenant_units')->where('id', $unit)->update([
+        $beforeUnit = [
+            'name' => $row->name,
+            'short_name' => $row->short_name,
+            'base_unit_id' => $row->base_unit_id,
+            'operator' => $row->operator,
+            'operation_value' => $row->operation_value,
+            'allow_decimal' => (bool) ($row->allow_decimal ?? false),
+            'status' => $row->status ?? 'active',
+        ];
+        $unitUpdates = [
             'name' => $data['name'],
             'short_name' => $data['short_name'],
             'base_unit_id' => array_key_exists('base_unit_id', $data) ? $data['base_unit_id'] : $row->base_unit_id,
@@ -551,20 +702,52 @@ class TenantCatalogController
             'allow_decimal' => isset($data['allow_decimal']) ? (bool) $data['allow_decimal'] : (bool) ($row->allow_decimal ?? false),
             'status' => $data['status'] ?? ($row->status ?? 'active'),
             'updated_at' => now(),
-        ]);
+        ];
+        DB::table('tenant_units')->where('id', $unit)->update($unitUpdates);
+
+        $unitDiff = SettingsDiffHelper::diff($beforeUnit, array_diff_key($unitUpdates, ['updated_at' => true]));
+        if ($unitDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.unit_updated',
+                entityType: 'unit',
+                entityId: $unit,
+                entityLabel: $data['name'].' ('.$data['short_name'].')',
+                before: $unitDiff['before'],
+                after: $unitDiff['after'],
+                request: $request,
+            );
+        }
 
         return ApiResponse::ok(['id' => $unit]);
     }
 
     public function destroyUnit(Request $request, string $unit): JsonResponse
     {
-        if (! DB::table('tenant_units')->where('tenant_id', $this->tenant($request))->where('id', $unit)->exists()) {
+        $tenantId = $this->tenant($request);
+        $unitRow = DB::table('tenant_units')->where('tenant_id', $tenantId)->where('id', $unit)->first();
+        if (! $unitRow) {
             return ApiResponse::error('resource.not_found', 'Unit not found.', 404);
         }
         if (DB::table('tenant_units')->where('base_unit_id', $unit)->exists() || DB::table('store_items')->where('unit_id', $unit)->whereNull('deleted_at')->exists()) {
             return ApiResponse::error('conflict.in_use', 'Cannot delete this unit while child units or products are attached to it.', 409);
         }
         DB::table('tenant_units')->where('id', $unit)->delete();
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.unit_deleted',
+            entityType: 'unit',
+            entityId: $unit,
+            entityLabel: (string) ($unitRow->name ?? $unit),
+            before: ['name' => $unitRow->name ?? null, 'short_name' => $unitRow->short_name ?? null],
+            severity: 'warning',
+            request: $request,
+        );
 
         return ApiResponse::ok(['id' => $unit]);
     }
@@ -1199,6 +1382,28 @@ class TenantCatalogController
             }
         }
 
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.product_created',
+            entityType: 'store_item',
+            entityId: ! empty($created['id']) ? (string) $created['id'] : null,
+            entityLabel: (string) ($data['name'].' ('.$data['sku'].')'),
+            after: [
+                'name' => $data['name'],
+                'sku' => $data['sku'],
+                'selling_price_paise' => (int) $data['selling_price_paise'],
+                'mrp_paise' => isset($data['mrp_paise']) ? (int) $data['mrp_paise'] : null,
+                'cost_paise' => isset($data['cost_paise']) ? (int) $data['cost_paise'] : null,
+                'gst_bps' => isset($data['gst_bps']) ? (int) $data['gst_bps'] : null,
+                'online_visible' => (bool) ($data['online_visible'] ?? true),
+                'is_available' => (bool) ($data['is_available'] ?? true),
+            ],
+            request: $request,
+            storeId: (string) $store->id,
+        );
+
         return ApiResponse::ok($created, 201);
     }
 
@@ -1212,6 +1417,24 @@ class TenantCatalogController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'Product not found.', 404);
         }
+        $beforeActivePrice = ActiveItemPrice::forItem((string) $row->id);
+        $beforeProduct = [
+            'name' => $row->name_override ?: $row->sku,
+            'sku' => $row->sku,
+            'category_id' => $row->category_id,
+            'brand_id' => $row->brand_id,
+            'unit_id' => $row->unit_id,
+            'status' => $row->status,
+            'online_visible' => (bool) $row->online_visible,
+            'is_available' => (bool) ($row->is_available ?? true),
+            'is_returnable' => (bool) ($row->is_returnable ?? true),
+            'cost_paise' => (int) ($row->cost_paise ?? 0),
+            'gst_bps' => (int) ($row->gst_bps ?? 0),
+            'hsn_code' => $row->hsn_code,
+            'reorder_point' => (float) ($row->reorder_point ?? 0),
+            'selling_price_paise' => $beforeActivePrice ? (int) $beforeActivePrice->selling_price_paise : null,
+            'mrp_paise' => $beforeActivePrice ? (int) $beforeActivePrice->mrp_paise : null,
+        ];
         $data = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:180'],
             'sku' => ['sometimes', 'required', 'string', 'max:64'],
@@ -1780,6 +2003,41 @@ class TenantCatalogController
         } catch (\Throwable) {
         }
 
+        $afterActivePrice = ActiveItemPrice::forItem((string) $row->id);
+        $afterProduct = [
+            'name' => $row->name_override ?: $row->sku,
+            'sku' => $row->sku,
+            'category_id' => $row->category_id,
+            'brand_id' => $row->brand_id,
+            'unit_id' => $row->unit_id,
+            'status' => $row->status,
+            'online_visible' => (bool) $row->online_visible,
+            'is_available' => (bool) ($row->is_available ?? true),
+            'is_returnable' => (bool) ($row->is_returnable ?? true),
+            'cost_paise' => (int) ($row->cost_paise ?? 0),
+            'gst_bps' => (int) ($row->gst_bps ?? 0),
+            'hsn_code' => $row->hsn_code,
+            'reorder_point' => (float) ($row->reorder_point ?? 0),
+            'selling_price_paise' => $afterActivePrice ? (int) $afterActivePrice->selling_price_paise : null,
+            'mrp_paise' => $afterActivePrice ? (int) $afterActivePrice->mrp_paise : null,
+        ];
+        $prodDiff = SettingsDiffHelper::diff($beforeProduct, $afterProduct);
+        if ($prodDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: (string) $store->tenant_id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.product_updated',
+                entityType: 'store_item',
+                entityId: (string) $row->id,
+                entityLabel: (string) (($row->name_override ?: $row->sku).' ('.$row->sku.')'),
+                before: $prodDiff['before'],
+                after: $prodDiff['after'],
+                request: $request,
+                storeId: (string) $store->id,
+            );
+        }
+
         return ApiResponse::ok([
             'id' => $row->id,
             'sku' => $row->sku,
@@ -1871,6 +2129,7 @@ class TenantCatalogController
         }
 
         $sku = (string) $row->sku;
+        $deletedName = (string) ($row->name_override ?: $row->sku);
         DB::transaction(function () use ($row): void {
             DB::table('store_item_barcodes')->where('store_item_id', $row->id)->delete();
             $row->delete();
@@ -1879,6 +2138,20 @@ class TenantCatalogController
             app(TryOnCatalogSync::class)->deleteItemIfAuto($store, $sku);
         } catch (\Throwable) {
         }
+
+        ActivityLogger::record(
+            tenantId: (string) $store->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.product_deleted',
+            entityType: 'store_item',
+            entityId: $item,
+            entityLabel: $deletedName.' ('.$sku.')',
+            before: ['name' => $deletedName, 'sku' => $sku],
+            severity: 'warning',
+            request: $request,
+            storeId: (string) $store->id,
+        );
 
         return ApiResponse::ok(['id' => $item]);
     }

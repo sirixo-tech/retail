@@ -1,5 +1,7 @@
 "use client";
 
+import { formatDateIST, parseServerDate } from "@selfx/types";
+
 export type PromoType =
   | "discount"
   | "bogo"
@@ -11,6 +13,13 @@ export type PromoType =
 
 export type RetailPromoType = Exclude<PromoType, "discount">;
 export type PromoStatus = "active" | "draft" | "paused";
+export type EffectivePromoStatus =
+  | "active"
+  | "scheduled"
+  | "draft"
+  | "paused"
+  | "expired"
+  | "cap_reached";
 export type DiscountType = "percent" | "fixed";
 export type PromoScope = "any" | "same" | "item" | "category" | "brand";
 export type PromoChannel = "all" | "pos" | "online" | "kiosk";
@@ -29,6 +38,7 @@ export interface PromotionRecord {
   code: string | null;
   promo_type: PromoType;
   status?: PromoStatus | null;
+  effective_status?: EffectivePromoStatus | string | null;
   discount_type?: DiscountType | null;
   discount_amount_paise?: number | null;
   channels: PromoChannel[] | null;
@@ -267,6 +277,41 @@ export function resolvePromoStatus(p: Pick<PromotionRecord, "status" | "is_activ
   return p.is_active ? "active" : "paused";
 }
 
+export function resolveEffectivePromoStatus(
+  p: Pick<
+    PromotionRecord,
+    "status" | "is_active" | "effective_status" | "starts_at" | "ends_at" | "max_redemptions" | "redemption_count"
+  >,
+): EffectivePromoStatus {
+  const rawEff = (p.effective_status || "").toLowerCase();
+  if (
+    rawEff === "active" ||
+    rawEff === "scheduled" ||
+    rawEff === "draft" ||
+    rawEff === "paused" ||
+    rawEff === "expired" ||
+    rawEff === "cap_reached"
+  ) {
+    return rawEff;
+  }
+  const base = resolvePromoStatus(p);
+  if (base === "draft") return "draft";
+  if (base === "paused") return "paused";
+  const nowMs = Date.now();
+  if (p.ends_at) {
+    const endDt = parseServerDate(p.ends_at);
+    if (endDt && endDt.getTime() < nowMs) return "expired";
+  }
+  if (p.max_redemptions && p.max_redemptions > 0 && (p.redemption_count ?? 0) >= p.max_redemptions) {
+    return "cap_reached";
+  }
+  if (p.starts_at) {
+    const startDt = parseServerDate(p.starts_at);
+    if (startDt && startDt.getTime() > nowMs) return "scheduled";
+  }
+  return "active";
+}
+
 export function formatRupeesFromPaise(paise: number | null | undefined): string | null {
   if (paise == null || !Number.isFinite(paise) || paise <= 0) return null;
   const rupees = paise / 100;
@@ -294,15 +339,8 @@ export function formatPercentNumber(val: number): string {
 
 export function formatIsoDatePretty(iso?: string | null): string {
   if (!iso) return "";
-  const datePart = iso.slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return datePart;
-  const [y, m, d] = datePart.split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  return dt.toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  const formatted = formatDateIST(iso);
+  return formatted === "—" ? iso.slice(0, 10) : formatted;
 }
 
 export function isWarehouseLocation(loc: StoreLocation): boolean {

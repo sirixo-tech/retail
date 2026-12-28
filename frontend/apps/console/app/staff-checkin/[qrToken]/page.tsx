@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatTimeIST, parseServerDate, todayDateIST } from "@selfx/types";
 import { DatePicker, notify } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -14,6 +15,7 @@ import {
   EyeOff,
   FileText,
   KeyRound,
+  Lock,
   LogIn,
   LogOut,
   Mail,
@@ -56,18 +58,33 @@ function formatDuration(ms: number): string {
   return `${String(hrs).padStart(2, "0")}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
 }
 
+function formatCountdownCompact(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${String(secs).padStart(2, "0")}s`;
+  return `${secs}s`;
+}
+
+function formatMinutesLabel(mins: number): string {
+  const m = Math.max(0, Math.round(mins));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h === 0) return `${rem}m`;
+  if (rem === 0) return `${h}h`;
+  return `${h}h ${rem}m`;
+}
+
 function formatTimeShort(iso?: string | null): string {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true });
+  return formatTimeIST(iso, { fallback: String(iso) });
 }
 
 function formatDatePretty(iso?: string | null): string {
   if (!iso) return "—";
-  const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return formatDateIST(iso, { fallback: String(iso) });
 }
 
 function statusPillClass(status?: string | null): string {
@@ -158,15 +175,23 @@ export default function StaffCheckInHubPage() {
   const [activeTab, setActiveTab] = useState<HubTab>("attendance");
   const [dashLoading, setDashLoading] = useState(false);
   const [dashboard, setDashboard] = useState<any | null>(null);
+  const [dashboardLoadedAt, setDashboardLoadedAt] = useState<number>(() => Date.now());
 
   // Attendance punch state
   const [punchNote, setPunchNote] = useState("");
   const [punchBusy, setPunchBusy] = useState(false);
 
+  // Emergency early clock-out (Manager PIN override) modal state
+  const [overrideModalOpen, setOverrideModalOpen] = useState(false);
+  const [overridePin, setOverridePin] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [overrideBusy, setOverrideBusy] = useState(false);
+
   // Leave request state
   const [leaveTypeId, setLeaveTypeId] = useState("");
-  const [leaveStart, setLeaveStart] = useState(() => new Date().toISOString().slice(0, 10));
-  const [leaveEnd, setLeaveEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [leaveStart, setLeaveStart] = useState(() => todayDateIST());
+  const [leaveEnd, setLeaveEnd] = useState(() => todayDateIST());
   const [leaveHalfDay, setLeaveHalfDay] = useState(false);
   const [leaveReason, setLeaveReason] = useState("");
   const [leaveBusy, setLeaveBusy] = useState(false);
@@ -257,6 +282,7 @@ export default function StaffCheckInHubPage() {
         const body = await res.json().catch(() => null);
         if (res.ok && body?.data) {
           setDashboard(body.data);
+          setDashboardLoadedAt(Date.now());
           const balances = Array.isArray(body.data?.leaves?.leave_types)
             ? body.data.leaves.leave_types
             : Array.isArray(body.data?.leave_balances)
@@ -417,6 +443,9 @@ export default function StaffCheckInHubPage() {
       const body = await res.json().catch(() => null);
       if (!res.ok) {
         notify.error(body?.error?.message || body?.message || `Could not clock ${action}.`);
+        if (res.status === 423) {
+          await loadDashboard(sessionToken);
+        }
         return;
       }
       setPunchNote("");
@@ -426,6 +455,59 @@ export default function StaffCheckInHubPage() {
       notify.error("Network error while recording attendance.");
     } finally {
       setPunchBusy(false);
+    }
+  }
+
+  async function handleEarlyClockOutOverride(e: FormEvent) {
+    e.preventDefault();
+    if (!sessionToken || !qrToken) return;
+    setOverrideError(null);
+    const cleanPin = overridePin.trim();
+    const cleanReason = overrideReason.trim();
+    if (!/^\d{4}$/.test(cleanPin)) {
+      setOverrideError("Enter a valid 4-digit Manager PIN.");
+      return;
+    }
+    if (cleanReason.length < 3) {
+      setOverrideError("Please enter a brief reason for early clock-out.");
+      return;
+    }
+
+    setOverrideBusy(true);
+    try {
+      const geo = await getOptionalGeo();
+      const res = await fetch(`/api/v1/staff-qr/${encodeURIComponent(qrToken)}/attendance/out`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-Staff-Qr-Token": sessionToken,
+        },
+        body: JSON.stringify({
+          manager_pin: cleanPin,
+          override_reason: cleanReason,
+          notes: punchNote.trim() || null,
+          ...geo,
+        }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = body?.error?.message || body?.message || "Invalid Manager PIN or early clock-out rejected.";
+        setOverrideError(msg);
+        notify.error(msg);
+        return;
+      }
+      setOverrideModalOpen(false);
+      setOverridePin("");
+      setOverrideReason("");
+      setOverrideError(null);
+      setPunchNote("");
+      notify.success("Early clock-out approved with Manager PIN.");
+      await loadDashboard(sessionToken);
+    } catch {
+      setOverrideError("Network error while recording early clock-out.");
+    } finally {
+      setOverrideBusy(false);
     }
   }
 
@@ -610,14 +692,71 @@ export default function StaffCheckInHubPage() {
 
   const runningDuration = useMemo(() => {
     if (!openPunch?.punched_in_at) return null;
-    const startMs = new Date(openPunch.punched_in_at).getTime();
-    if (Number.isNaN(startMs)) return null;
-    return formatDuration(nowTick.getTime() - startMs);
+    const startDate = parseServerDate(openPunch.punched_in_at);
+    if (!startDate) return null;
+    return formatDuration(nowTick.getTime() - startDate.getTime());
   }, [openPunch, nowTick]);
+
+  const clockoutLockRaw = dashboard?.clockout_lock ?? attendanceObj?.clockout_lock ?? null;
+
+  const liveClockoutLock = useMemo(() => {
+    if (!openPunch || !clockoutLockRaw) {
+      return {
+        locked: false,
+        remainingSeconds: 0,
+        lockedUntilLocal: null as string | null,
+        expectedShiftMinutes: 0,
+        elapsedMinutes: 0,
+        progressPct: 0,
+        reason: null as string | null,
+      };
+    }
+
+    const startDate = parseServerDate(openPunch.punched_in_at);
+    const liveElapsedMinutes = startDate
+      ? Math.max(0, Math.floor((nowTick.getTime() - startDate.getTime()) / 60000))
+      : Number(clockoutLockRaw.elapsed_minutes ?? 0);
+
+    const expectedShiftMinutes = Math.max(0, Number(clockoutLockRaw.expected_shift_minutes ?? 0));
+
+    let remainingSeconds = 0;
+    if (clockoutLockRaw.locked) {
+      const lockUntilDate = parseServerDate(clockoutLockRaw.locked_until);
+      if (lockUntilDate) {
+        remainingSeconds = Math.max(0, Math.ceil((lockUntilDate.getTime() - nowTick.getTime()) / 1000));
+      } else {
+        const elapsedSinceFetch = Math.max(0, Math.floor((nowTick.getTime() - dashboardLoadedAt) / 1000));
+        remainingSeconds = Math.max(0, Number(clockoutLockRaw.remaining_seconds ?? 0) - elapsedSinceFetch);
+      }
+    }
+
+    const locked = Boolean(clockoutLockRaw.locked && remainingSeconds > 0);
+    const lockedUntilLocal =
+      clockoutLockRaw.locked_until_local ||
+      (clockoutLockRaw.locked_until ? formatTimeIST(clockoutLockRaw.locked_until, { showTzSuffix: true }) : null);
+
+    const progressPct =
+      expectedShiftMinutes > 0
+        ? Math.min(100, Math.max(0, Math.round((liveElapsedMinutes / expectedShiftMinutes) * 100)))
+        : locked
+          ? 15
+          : 100;
+
+    return {
+      locked,
+      remainingSeconds,
+      lockedUntilLocal,
+      expectedShiftMinutes,
+      elapsedMinutes: liveElapsedMinutes,
+      progressPct,
+      reason: typeof clockoutLockRaw.reason === "string" ? clockoutLockRaw.reason : null,
+    };
+  }, [openPunch, clockoutLockRaw, nowTick, dashboardLoadedAt]);
 
   const liveClockStr = useMemo(
     () =>
       nowTick.toLocaleTimeString("en-IN", {
+        timeZone: "Asia/Kolkata",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
@@ -629,6 +768,7 @@ export default function StaffCheckInHubPage() {
   const liveDateStr = useMemo(
     () =>
       nowTick.toLocaleDateString("en-IN", {
+        timeZone: "Asia/Kolkata",
         weekday: "long",
         day: "numeric",
         month: "short",
@@ -1131,6 +1271,76 @@ export default function StaffCheckInHubPage() {
                     {punchBusy ? <RefreshCw size={18} className="animate-spin" /> : <LogIn size={18} />}
                     <span>{punchBusy ? "Recording Clock-In..." : "Clock In Now"}</span>
                   </button>
+                ) : liveClockoutLock.locked ? (
+                  <div className="space-y-3">
+                    {/* Shift Progress & Lock Card */}
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/75 p-4 dark:border-amber-800/60 dark:bg-amber-950/35 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5">
+                          <span className="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-200">
+                            <Lock size={15} />
+                          </span>
+                          <div>
+                            <p className="text-xs font-bold text-amber-900 dark:text-amber-100">
+                              Shift in progress &middot; Self clock-out unlocks at{" "}
+                              {liveClockoutLock.lockedUntilLocal || "shift end"} (
+                              {formatCountdownCompact(liveClockoutLock.remainingSeconds)} remaining)
+                            </p>
+                            {liveClockoutLock.reason ? (
+                              <p className="mt-0.5 text-[11px] text-amber-800/85 dark:text-amber-300/85">
+                                {liveClockoutLock.reason}
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                          {liveClockoutLock.progressPct}%
+                        </span>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-amber-200/70 dark:bg-amber-900/50">
+                          <div
+                            className="h-full rounded-full bg-amber-600 transition-all duration-500 dark:bg-amber-400"
+                            style={{ width: `${Math.max(4, liveClockoutLock.progressPct)}%` }}
+                          />
+                        </div>
+                        {liveClockoutLock.expectedShiftMinutes > 0 ? (
+                          <div className="flex items-center justify-between text-[10.5px] font-medium text-amber-800/80 dark:text-amber-300/80">
+                            <span>Elapsed: {formatMinutesLabel(liveClockoutLock.elapsedMinutes)}</span>
+                            <span>Shift target: {formatMinutesLabel(liveClockoutLock.expectedShiftMinutes)}</span>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled
+                      className="flex h-13 w-full items-center justify-center gap-2.5 rounded-2xl border border-line bg-surface-muted text-[14.5px] font-semibold text-muted cursor-not-allowed"
+                    >
+                      <Lock size={17} />
+                      <span>
+                        Clock Out Now &middot; Unlocks in {formatCountdownCompact(liveClockoutLock.remainingSeconds)}
+                      </span>
+                    </button>
+
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOverridePin("");
+                          setOverrideReason("");
+                          setOverrideError(null);
+                          setOverrideModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold text-muted transition hover:bg-surface-muted hover:text-ink cursor-pointer"
+                      >
+                        <KeyRound size={13} />
+                        Emergency Early Clock-Out (Manager PIN)
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -1670,6 +1880,101 @@ export default function StaffCheckInHubPage() {
               </button>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {/* Emergency Early Clock-Out (Manager PIN) Modal */}
+      {overrideModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!overrideBusy) setOverrideModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={handleEarlyClockOutOverride}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between border-b border-line pb-3">
+              <div className="flex items-start gap-2.5">
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-300">
+                  <KeyRound size={16} />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-ink">Emergency Early Clock-Out</h3>
+                  <p className="mt-0.5 text-[11.5px] text-muted">
+                    Ask your store manager to authorize early clock-out with their 4-digit PIN.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={overrideBusy}
+                onClick={() => setOverrideModalOpen(false)}
+                aria-label="Close modal"
+                className="grid size-7 place-items-center rounded-full text-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {overrideError ? (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span>{overrideError}</span>
+              </div>
+            ) : null}
+
+            <div className="space-y-3">
+              <label className="block text-xs font-semibold text-ink">
+                Manager 4-Digit PIN *
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  required
+                  autoComplete="one-time-code"
+                  value={overridePin}
+                  onChange={(e) => setOverridePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  placeholder="••••"
+                  className="mt-1 h-11 w-full rounded-xl border border-line bg-surface px-3 text-center font-mono text-lg tracking-[0.4em] text-ink outline-none focus:border-accent"
+                />
+              </label>
+
+              <label className="block text-xs font-semibold text-ink">
+                Reason for Early Clock-Out *
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={250}
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="e.g. Medical emergency, approved half-day release..."
+                  className="mt-1 w-full rounded-xl border border-line bg-surface p-3 text-xs font-normal text-ink outline-none focus:border-accent"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                disabled={overrideBusy}
+                onClick={() => setOverrideModalOpen(false)}
+                className="h-9 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={overrideBusy}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+              >
+                {overrideBusy ? <RefreshCw size={13} className="animate-spin" /> : <LogOut size={13} />}
+                {overrideBusy ? "Verifying..." : "Approve Early Clock-Out"}
+              </button>
+            </div>
+          </form>
         </div>
       ) : null}
     </main>

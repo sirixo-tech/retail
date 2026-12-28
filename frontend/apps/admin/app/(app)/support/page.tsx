@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST } from "@selfx/types";
 import { ErrorStateBanner, notify } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -675,7 +676,7 @@ export default function SuperAdminSupportPage() {
                               ) : null}
                             </div>
                             <span className="text-slate-400">
-                              {new Date(m.created_at).toLocaleString()}
+                              {formatDateTimeIST(m.created_at, { showTzSuffix: true })}
                             </span>
                           </div>
                           <p className="whitespace-pre-wrap text-slate-700 leading-relaxed">

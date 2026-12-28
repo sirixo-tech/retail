@@ -1,5 +1,13 @@
 export type OrderStatusTone = "amber" | "sky" | "indigo" | "emerald" | "rose" | "slate";
 
+export const ORDER_PROGRESS_STEPS = [
+  { key: "placed", label: "Placed" },
+  { key: "confirmed", label: "Confirmed" },
+  { key: "packing", label: "Packing" },
+  { key: "on_the_way", label: "On the way" },
+  { key: "delivered", label: "Delivered" },
+] as const;
+
 export interface OrderStatusMeta {
   key: string;
   heroTitle: string;
@@ -7,30 +15,62 @@ export interface OrderStatusMeta {
   subtitle: string;
   tone: OrderStatusTone;
   badgeClass: string;
-  stepIndex: number; // -1 for cancelled/rejected/voided; 0 awaiting/placed; 1 accepted; 2 packing; 3 partner_assigned/ready; 4 out_for_delivery/arrived; 5 delivered
+  /**
+   * Unified 5-step progress index matching user_app & Storefront 1:1:
+   * -1 = terminal negative (cancelled / rejected / voided / delivery_failed / expired)
+   *  0 = Placed (awaiting_payment / placed)
+   *  1 = Confirmed (accepted / confirmed)
+   *  2 = Packing (packing / partner_assigned / ready / ready_for_pickup)
+   *  3 = On the way (out_for_delivery / dispatched / arrived)
+   *  4 = Delivered (delivered / completed / picked_up)
+   */
+  stepIndex: number;
   isTerminal: boolean;
   isNegative: boolean;
   isRiderActive: boolean;
 }
 
-export function normalizeOrderStatus(raw?: string | null): string {
-  return String(raw || "placed").trim().toLowerCase();
+export function normalizeOrderStatus(
+  raw?: string | null,
+  deliveryStatus?: string | null,
+): string {
+  const s = String(raw || "").trim().toLowerCase();
+  const ds = String(deliveryStatus || "").trim().toLowerCase();
+  if (s === "delivery_failed" || ds === "failed" || ds === "delivery_failed") {
+    return "delivery_failed";
+  }
+  return s || "placed";
 }
 
-export function isOrderFinished(raw?: string | null): boolean {
-  const s = normalizeOrderStatus(raw);
+export function isOrderFinished(
+  raw?: string | null,
+  deliveryStatus?: string | null,
+): boolean {
+  const s = normalizeOrderStatus(raw, deliveryStatus);
   return (
     s === "delivered" ||
     s === "picked_up" ||
     s === "completed" ||
     s === "cancelled" ||
     s === "rejected" ||
-    s === "voided"
+    s === "voided" ||
+    s === "delivery_failed" ||
+    s === "expired"
   );
 }
 
-export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
-  const s = normalizeOrderStatus(raw);
+export function getOrderProgressStepIndex(
+  raw?: string | null,
+  deliveryStatus?: string | null,
+): number {
+  return getOrderStatusMeta(raw, deliveryStatus).stepIndex;
+}
+
+export function getOrderStatusMeta(
+  raw?: string | null,
+  deliveryStatus?: string | null,
+): OrderStatusMeta {
+  const s = normalizeOrderStatus(raw, deliveryStatus);
   switch (s) {
     case "awaiting_payment":
       return {
@@ -93,13 +133,12 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
         subtitle: "A delivery partner has been assigned to pick up your order",
         tone: "indigo",
         badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200/80",
-        stepIndex: 3,
+        stepIndex: 2,
         isTerminal: false,
         isNegative: false,
         isRiderActive: false,
       };
     case "ready":
-    case "ready_for_pickup":
       return {
         key: "ready",
         heroTitle: "Ready for Dispatch",
@@ -107,7 +146,20 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
         subtitle: "Your packed order is ready for pickup and dispatch",
         tone: "sky",
         badgeClass: "bg-sky-50 text-sky-700 border-sky-200/80",
-        stepIndex: 3,
+        stepIndex: 2,
+        isTerminal: false,
+        isNegative: false,
+        isRiderActive: false,
+      };
+    case "ready_for_pickup":
+      return {
+        key: "ready_for_pickup",
+        heroTitle: "Ready for Store Pickup",
+        shortLabel: "Ready for Pickup",
+        subtitle: "Your order is packed and waiting at the store pickup counter",
+        tone: "sky",
+        badgeClass: "bg-sky-50 text-sky-700 border-sky-200/80",
+        stepIndex: 2,
         isTerminal: false,
         isNegative: false,
         isRiderActive: false,
@@ -121,7 +173,7 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
         subtitle: "Your delivery partner is on the way to your location",
         tone: "sky",
         badgeClass: "bg-blue-50 text-blue-700 border-blue-200/80",
-        stepIndex: 4,
+        stepIndex: 3,
         isTerminal: false,
         isNegative: false,
         isRiderActive: true,
@@ -134,14 +186,26 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
         subtitle: "Your delivery partner has reached your drop-off location",
         tone: "emerald",
         badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200/80",
-        stepIndex: 4,
+        stepIndex: 3,
         isTerminal: false,
         isNegative: false,
         isRiderActive: true,
       };
+    case "picked_up":
+      return {
+        key: "picked_up",
+        heroTitle: "Order Picked Up",
+        shortLabel: "Picked Up",
+        subtitle: "Collected at the store — thank you for shopping with us",
+        tone: "emerald",
+        badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200/80",
+        stepIndex: 4,
+        isTerminal: true,
+        isNegative: false,
+        isRiderActive: false,
+      };
     case "delivered":
     case "completed":
-    case "picked_up":
       return {
         key: "delivered",
         heroTitle: "Delivered",
@@ -149,9 +213,35 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
         subtitle: "Delivered safely — thank you for shopping with us",
         tone: "emerald",
         badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200/80",
-        stepIndex: 5,
+        stepIndex: 4,
         isTerminal: true,
         isNegative: false,
+        isRiderActive: false,
+      };
+    case "delivery_failed":
+      return {
+        key: "delivery_failed",
+        heroTitle: "Delivery Failed",
+        shortLabel: "Delivery Failed",
+        subtitle: "We couldn't complete delivery for this order. Please contact store support for redelivery or refund.",
+        tone: "rose",
+        badgeClass: "bg-rose-50 text-rose-700 border-rose-200/80",
+        stepIndex: -1,
+        isTerminal: true,
+        isNegative: true,
+        isRiderActive: false,
+      };
+    case "expired":
+      return {
+        key: "expired",
+        heroTitle: "Order Expired",
+        shortLabel: "Expired",
+        subtitle: "This order expired before payment or store confirmation could be completed.",
+        tone: "rose",
+        badgeClass: "bg-rose-50 text-rose-700 border-rose-200/80",
+        stepIndex: -1,
+        isTerminal: true,
+        isNegative: true,
         isRiderActive: false,
       };
     case "cancelled":
@@ -195,12 +285,16 @@ export function getOrderStatusMeta(raw?: string | null): OrderStatusMeta {
       };
     default:
       return {
-        key: s || "placed",
-        heroTitle: "Order Placed — Waiting for Store Confirmation",
-        shortLabel: s ? s.replace(/_/g, " ") : "Order Placed",
+        key: s || "processing",
+        heroTitle: s
+          ? s.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())
+          : "Order Update",
+        shortLabel: s
+          ? s.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())
+          : "Order Update",
         subtitle: "Your order is being processed by the store",
-        tone: "amber",
-        badgeClass: "bg-amber-50 text-amber-800 border-amber-200/80",
+        tone: "slate",
+        badgeClass: "bg-slate-100 text-slate-700 border-slate-200/80",
         stepIndex: 0,
         isTerminal: false,
         isNegative: false,

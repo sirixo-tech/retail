@@ -447,15 +447,19 @@ class PortalsStaffQrAndProductAiTest extends TestCase
             ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/in")
             ->assertStatus(422);
 
-        // Clock Out returns updated punch & worked_minutes
+        // Clock Out returns updated punch & worked_minutes (using owner Manager PIN override if within shift lock window)
+        $this->postJson('/api/v1/staff/pin', ['pin' => '4321'])->assertOk();
         $outRes = $this->withHeaders(['X-Staff-Qr-Token' => $sessionToken])
-            ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/out")
+            ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/out", [
+                'manager_pin' => '4321',
+                'override_reason' => 'Approved early dismissal',
+            ])
             ->assertOk();
         $this->assertNotNull($outRes->json('data.punched_out_at'));
         $this->assertIsInt($outRes->json('data.worked_minutes'));
 
-        // HRM attendance filters work (source=store_qr, search=Neha, date)
-        $today = now()->toDateString();
+        // HRM attendance filters work (source=store_qr, search=Neha, date in store IST timezone)
+        $today = now('Asia/Kolkata')->toDateString();
         $attRows = $this->getJson("/api/v1/hrm/attendance?source=store_qr&search=Neha&from_date={$today}&to_date={$today}")
             ->assertOk()
             ->json('data');
@@ -518,14 +522,19 @@ class PortalsStaffQrAndProductAiTest extends TestCase
     {
         $this->bootTenant();
 
-        // Missing password for brand-new user fails with 422 (no DOB password fallback!)
-        $this->postJson('/api/v1/hrm/employees', [
+        // Decision #16: Omitting password & role_name creates a Pending Role employee (0 model_has_roles, no DOB password!)
+        $pendingEmp = $this->postJson('/api/v1/hrm/employees', [
             'first_name' => 'NoPass',
             'last_name' => 'Staff',
             'email' => 'nopass@apexretail.test',
             'date_of_birth' => '1992-01-01',
-            'role_name' => 'cashier',
-        ])->assertStatus(422);
+        ])->assertCreated();
+        $pendingUserId = (string) $pendingEmp->json('data.user_id');
+        $this->assertNull($pendingEmp->json('data.role_name'));
+        $this->assertFalse((bool) $pendingEmp->json('data.role_assigned'));
+        $this->assertSame(0, DB::table('model_has_roles')->where('tenant_id', $this->tenantId)->where('model_id', $pendingUserId)->count());
+        $this->assertNotNull(DB::table('users')->where('id', $pendingUserId)->value('email_verified_at'));
+        $this->assertTrue((bool) DB::table('users')->where('id', $pendingUserId)->value('must_change_password'));
 
         // Creating with explicit password & 10-digit phone syncs E.164 to users.phone_e164 and leaves portal_password_hash null
         $emp = $this->postJson('/api/v1/hrm/employees', [

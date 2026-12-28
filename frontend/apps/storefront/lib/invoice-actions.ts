@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST } from "@selfx/types";
 import { authHeaders } from "../app/lib/storefront-client";
 
 export interface StorefrontInvoiceUrlOpts {
@@ -377,23 +378,10 @@ function formatMoney(paise: number, currencySymbol = "₹"): string {
 
 function formatOrderDate(raw?: string | null): string {
   if (!raw) {
-    return new Date().toLocaleString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return formatDateTimeIST(new Date());
   }
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw;
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const formatted = formatDateTimeIST(raw, { fallback: "" });
+  return formatted || raw;
 }
 
 function resolveAddressText(order: PrintableStorefrontOrder): string {

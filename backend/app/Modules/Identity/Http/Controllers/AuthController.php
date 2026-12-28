@@ -1159,6 +1159,7 @@ class AuthController
             'sms_gateway_active' => $gateway->canSendArbitrary(),
             'firebase_phone_auth_enabled' => $gateway->isFirebasePhoneAuthEnabled(),
             'firebase' => $gateway->publicFirebase(),
+            'user_app_appearance' => BrandConfig::userAppAppearance(),
         ]);
     }
 

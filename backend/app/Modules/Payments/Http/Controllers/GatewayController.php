@@ -3,8 +3,9 @@
 namespace App\Modules\Payments\Http\Controllers;
 
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
+use App\Support\SettingsDiffHelper;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -69,6 +70,16 @@ class GatewayController
             return ApiResponse::error('resource.not_found', 'Store not found.', 404);
         }
         $existing = $this->providerRow($storeId, $provider);
+        $beforeStore = Store::query()->find($storeId);
+        $beforeGwCfg = is_array($beforeStore?->settings['gateway_configs'][$provider] ?? null)
+            ? $this->stripSecretConfigKeys($beforeStore->settings['gateway_configs'][$provider])
+            : [];
+        $beforeSnapshot = [
+            'provider' => $provider,
+            'status' => $existing?->status ?? 'disabled',
+            'mode' => $existing?->mode ?? 'live',
+            'config' => $beforeGwCfg,
+        ];
         $mode = $data['mode'] ?? ($existing?->mode ?? (app()->environment('testing') ? 'test' : 'live'));
         if (in_array($provider, self::PREPAID, true) && $data['status'] === 'active' && ! $this->hasCredentials($storeId, $provider)) {
             return ApiResponse::error('validation.failed', 'Save the merchant id and secret before turning this gateway on.', 422);
@@ -144,12 +155,31 @@ class GatewayController
             }
         }
 
-        AuditLog::write(
-            (string) $request->session()->get('tenant_id'),
-            $request->user()?->id,
-            'gateway.updated',
-            $storeId,
-            ['provider' => $provider, 'status' => $data['status'] ?? null, 'mode' => $data['mode'] ?? null],
+        $afterStore = Store::query()->find($storeId);
+        $afterGwCfg = is_array($afterStore?->settings['gateway_configs'][$provider] ?? null)
+            ? $this->stripSecretConfigKeys($afterStore->settings['gateway_configs'][$provider])
+            : $beforeGwCfg;
+        $afterSnapshot = [
+            'provider' => $provider,
+            'status' => $data['status'],
+            'mode' => $mode,
+            'config' => $afterGwCfg,
+        ];
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
+
+        ActivityLogger::record(
+            tenantId: (string) $request->session()->get('tenant_id'),
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'gateway.updated',
+            entityType: 'payment_gateway',
+            entityId: (string) ($existing?->id ?? $storeId),
+            entityLabel: strtoupper($provider),
+            before: $diff['before'],
+            after: $diff['after'],
+            metadata: ['provider' => $provider, 'status' => $data['status'] ?? null, 'mode' => $mode],
+            request: $request,
+            storeId: $storeId,
         );
 
         return ApiResponse::ok($this->rows($storeId));
@@ -231,12 +261,36 @@ class GatewayController
             $storeModel->settings = $settings;
             $storeModel->save();
         }
-        AuditLog::write(
-            (string) $request->session()->get('tenant_id'),
-            $request->user()->id,
-            'gateway.credentials_saved',
-            $storeId,
-            ['provider' => $provider, 'mode' => $mode],
+        $beforeCredSnapshot = [
+            'provider' => $provider,
+            'mode' => $existing?->mode ?? null,
+            'key_id' => $previous['key_id'] ?? null,
+            'key_secret' => $previous['key_secret'] ?? null,
+            'config' => $previousConfig,
+        ];
+        $afterCredSnapshot = [
+            'provider' => $provider,
+            'mode' => $mode,
+            'key_id' => $data['key_id'],
+            'key_secret' => $secret,
+            'config' => $mergedEncryptedConfig,
+        ];
+        $credDiff = SettingsDiffHelper::diff($beforeCredSnapshot, $afterCredSnapshot);
+
+        ActivityLogger::record(
+            tenantId: (string) $request->session()->get('tenant_id'),
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'gateway.credentials_saved',
+            entityType: 'payment_gateway',
+            entityId: (string) ($existing?->id ?? $storeId),
+            entityLabel: strtoupper($provider),
+            before: $credDiff['before'],
+            after: $credDiff['after'],
+            severity: 'warning',
+            metadata: ['provider' => $provider, 'mode' => $mode],
+            request: $request,
+            storeId: $storeId,
         );
 
         return ApiResponse::ok($this->rows($storeId));

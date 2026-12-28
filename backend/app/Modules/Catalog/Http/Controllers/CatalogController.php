@@ -17,7 +17,9 @@ use App\Modules\Catalog\Support\Gtin;
 use App\Modules\Catalog\Support\ProviderSchemaRegistry;
 use App\Modules\Catalog\Support\SourceEndpoint;
 use App\Services\ImageUploadService;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -192,6 +194,24 @@ class CatalogController
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
 
+        ActivityLogger::record(
+            tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.product_created',
+            entityType: 'master_product',
+            entityId: (string) $product->id,
+            entityLabel: (string) $product->name,
+            after: [
+                'name' => $product->name,
+                'status' => $product->status,
+                'reference_mrp_paise' => $product->reference_mrp_paise,
+                'category_id' => $product->category_id,
+                'brand_id' => $product->brand_id,
+            ],
+            request: $request,
+        );
+
         return ApiResponse::ok($this->resource($product->load(['identifiers', 'category', 'brand', 'taxClass'])), 201);
     }
 
@@ -222,22 +242,71 @@ class CatalogController
             $data['brand_id'] = $this->products->brandId((string) $data['brand'], true);
         }
 
+        $beforeProd = [
+            'name' => $model->name,
+            'category_id' => $model->category_id,
+            'brand_id' => $model->brand_id,
+            'tax_class_id' => $model->tax_class_id,
+            'description' => $model->description,
+            'reference_mrp_paise' => $model->reference_mrp_paise,
+            'image_url' => $model->image_url,
+        ];
+
         try {
             $updated = $this->products->update($model, $data);
         } catch (InvalidArgumentException $e) {
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
 
+        $afterProd = [
+            'name' => $updated->name,
+            'category_id' => $updated->category_id,
+            'brand_id' => $updated->brand_id,
+            'tax_class_id' => $updated->tax_class_id,
+            'description' => $updated->description,
+            'reference_mrp_paise' => $updated->reference_mrp_paise,
+            'image_url' => $updated->image_url,
+        ];
+        $diff = SettingsDiffHelper::diff($beforeProd, $afterProd);
+        if ($diff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.product_updated',
+                entityType: 'master_product',
+                entityId: (string) $updated->id,
+                entityLabel: (string) $updated->name,
+                before: $diff['before'],
+                after: $diff['after'],
+                request: $request,
+            );
+        }
+
         return ApiResponse::ok($this->resource($updated));
     }
 
-    public function destroy(string $product): JsonResponse
+    public function destroy(Request $request, string $product): JsonResponse
     {
         $model = Product::query()->find($product);
         if (! $model) {
             return ApiResponse::error('resource.not_found', 'Product not found.', 404);
         }
+        $name = (string) $model->name;
         $model->delete();
+
+        ActivityLogger::record(
+            tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.product_deleted',
+            entityType: 'master_product',
+            entityId: $product,
+            entityLabel: $name,
+            before: ['name' => $name],
+            severity: 'warning',
+            request: $request,
+        );
 
         return ApiResponse::ok(['deleted' => true, 'id' => $product]);
     }
@@ -360,6 +429,18 @@ class CatalogController
             ['name' => trim($data['name']), 'path' => $slug]
         );
 
+        ActivityLogger::record(
+            tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.category_created',
+            entityType: 'category',
+            entityId: (string) $category->id,
+            entityLabel: (string) $category->name,
+            after: ['name' => $category->name, 'slug' => $category->slug],
+            request: $request,
+        );
+
         return ApiResponse::ok($category, 201);
     }
 
@@ -378,6 +459,18 @@ class CatalogController
         $brand = Brand::query()->firstOrCreate(
             ['slug' => $slug],
             ['name' => trim($data['name'])]
+        );
+
+        ActivityLogger::record(
+            tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.brand_created',
+            entityType: 'brand',
+            entityId: (string) $brand->id,
+            entityLabel: (string) $brand->name,
+            after: ['name' => $brand->name, 'slug' => $brand->slug],
+            request: $request,
         );
 
         return ApiResponse::ok($brand, 201);
@@ -417,13 +510,26 @@ class CatalogController
             return ApiResponse::error('validation.failed', 'A licence note is required before enabling this catalog source.', 422);
         }
 
+        $beforeSnapshot = [
+            'enabled' => (bool) $source->enabled,
+            'licence_note' => $source->licence_note,
+            'config' => is_array($source->config) ? $source->config : [],
+            'has_secret' => ! empty($source->secret),
+        ];
+
         $existingConfig = is_array($source->config) ? $source->config : [];
         $config = isset($data['config'])
             ? array_merge($existingConfig, $data['config'])
             : $existingConfig;
 
+        $secretUpdated = false;
         if (isset($data['config'])) {
             $secretKeys = $this->secretKeysForProvider($provider);
+            foreach ($secretKeys as $sk) {
+                if (isset($config[$sk]) && trim((string) $config[$sk]) !== '' && ! str_contains((string) $config[$sk], '••') && ! str_contains((string) $config[$sk], '****')) {
+                    $secretUpdated = true;
+                }
+            }
             $secret = $this->sealSecrets($config, $source->secret, $secretKeys);
             foreach ($secretKeys as $sk) {
                 unset($config[$sk]);
@@ -450,7 +556,35 @@ class CatalogController
         ]);
         $source->save();
 
-        return ApiResponse::ok($this->presentSource($source->fresh()));
+        $freshSource = $source->fresh();
+        $afterSnapshot = [
+            'enabled' => (bool) $freshSource->enabled,
+            'licence_note' => $freshSource->licence_note,
+            'config' => is_array($freshSource->config) ? $freshSource->config : [],
+            'has_secret' => ! empty($freshSource->secret),
+        ];
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
+        if ($diff['changes'] !== [] || $secretUpdated) {
+            ActivityLogger::record(
+                tenantId: $request->hasSession() ? ($request->session()->get('tenant_id') ?: null) : null,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'catalog',
+                action: 'catalog.source_updated',
+                entityType: 'external_source',
+                entityId: (string) $freshSource->id,
+                entityLabel: (string) $provider,
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: [
+                    'provider' => $provider,
+                    'changed_fields' => array_column($diff['changes'], 'field'),
+                    'secret_updated' => $secretUpdated,
+                ],
+                request: $request,
+            );
+        }
+
+        return ApiResponse::ok($this->presentSource($freshSource));
     }
 
     public function pullSource(Request $request, string $provider): JsonResponse

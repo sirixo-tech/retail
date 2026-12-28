@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { formatDateIST, offsetDateIST } from "@selfx/types";
 import {
   ArrowLeft,
   CalendarDays,
@@ -72,19 +73,14 @@ function buildNextDays(count = 4): { iso: string; title: string; dateShort: stri
   const out: { iso: string; title: string; dateShort: string }[] = [];
   const now = new Date();
   for (let i = 0; i < count; i++) {
-    const d = new Date(now);
-    d.setDate(now.getDate() + i);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const dd = String(d.getDate()).padStart(2, "0");
-    const iso = `${yyyy}-${mm}-${dd}`;
-    const dateShort = d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+    const iso = offsetDateIST(i, now);
+    const dateShort = formatDateIST(iso, { day: "numeric", month: "short", year: undefined });
     const title =
       i === 0
         ? "Today"
         : i === 1
           ? "Tomorrow"
-          : d.toLocaleDateString("en-IN", { weekday: "short" });
+          : formatDateIST(iso, { weekday: "short", day: undefined, month: undefined, year: undefined });
     out.push({ iso, title, dateShort });
   }
   return out;

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatDateTimeIST } from "@selfx/types";
 import { GoogleSignInButton } from "@selfx/ui";
 import {
   ArrowLeft,
@@ -634,7 +635,7 @@ export default function AccountPage() {
   }, [hydrate]);
 
   const hasActiveOrders = useMemo(
-    () => orders.some((o) => !isOrderFinished(o.status)),
+    () => orders.some((o) => !isOrderFinished(o.status, o.delivery_status)),
     [orders],
   );
 
@@ -1399,13 +1400,7 @@ export default function AccountPage() {
                                       {entry.note || (isDebit ? "Points redeemed" : "Points earned")}
                                     </div>
                                     <div className="text-[11px]" style={{ color: palette.muted }}>
-                                      {new Date(entry.created_at).toLocaleString("en-IN", {
-                                        day: "numeric",
-                                        month: "short",
-                                        year: "numeric",
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                      })}
+                                      {formatDateTimeIST(entry.created_at)}
                                       {entry.channel ? ` · ${entry.channel.toUpperCase()}` : ""}
                                     </div>
                                   </div>
@@ -1537,7 +1532,7 @@ export default function AccountPage() {
               ) : (
                 <div className="space-y-3">
                   {orders.map((ord) => {
-                    const statusMeta = getOrderStatusMeta(ord.status);
+                    const statusMeta = getOrderStatusMeta(ord.status, ord.delivery_status);
                     const driverVehicle = formatDriverVehicle(
                       ord.delivery_vehicle_type,
                       ord.delivery_vehicle_number,
@@ -1567,13 +1562,7 @@ export default function AccountPage() {
                             </span>
                           </div>
                           <div className="mt-0.5 text-[11px]" style={{ color: palette.muted }}>
-                            {new Date(ord.created_at).toLocaleString("en-IN", {
-                              day: "numeric",
-                              month: "short",
-                              year: "numeric",
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}{" "}
+                            {formatDateTimeIST(ord.created_at)}{" "}
                             · {ord.payment_method.toUpperCase()} ({ord.payment_status})
                           </div>
                         </div>
@@ -1607,7 +1596,7 @@ export default function AccountPage() {
                               </span>
                             ) : null}
                           </div>
-                          {!isOrderFinished(ord.status) ? (
+                          {!isOrderFinished(ord.status, ord.delivery_status) ? (
                             ord.masked_calling_enabled || (ord.can_call_driver && !ord.delivery_staff_phone) ? (
                               <button
                                 type="button"
@@ -1684,7 +1673,7 @@ export default function AccountPage() {
                       {returnsEnabled && ordReturns.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {ordReturns.map((r) => {
-                            const meta = getReturnStatusMeta(r.status, palette.isDark);
+                            const meta = getReturnStatusMeta(r.status, palette.isDark, r.refund_status);
                             const code = r.rma_number || r.return_number || "Return";
                             const isRefunded = ["refunded", "closed", "completed"].includes(
                               String(r.status || "").toLowerCase(),
@@ -1913,7 +1902,7 @@ export default function AccountPage() {
                   <div className="mt-0.5 opacity-90">
                     Submitted{" "}
                     {deletionRequest.requested_at
-                      ? new Date(deletionRequest.requested_at).toLocaleDateString("en-IN")
+                      ? formatDateIST(deletionRequest.requested_at, { fallback: "recently" })
                       : "recently"}
                     {deletionRequest.reason ? ` · Reason: ${deletionRequest.reason}` : ""}. You can
                     withdraw this request anytime before approval.
@@ -2305,7 +2294,7 @@ export default function AccountPage() {
               ) : (
                 <div className="space-y-3">
                   {customerReturns.map((ret) => {
-                    const statusMeta = getReturnStatusMeta(ret.status, palette.isDark);
+                    const statusMeta = getReturnStatusMeta(ret.status, palette.isDark, ret.refund_status);
                     const statusLower = String(ret.status || "").toLowerCase();
                     const rmaCode = ret.rma_number || ret.return_number || ret.id.slice(0, 8);
                     const reqTypeLabel =
@@ -2341,14 +2330,7 @@ export default function AccountPage() {
                               </span>
                             </div>
                             <div className="text-[10.5px]" style={{ color: palette.muted }}>
-                              Requested{" "}
-                              {new Date(ret.created_at).toLocaleString("en-IN", {
-                                day: "numeric",
-                                month: "short",
-                                year: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
+                              Requested {formatDateTimeIST(ret.created_at)}
                             </div>
                           </div>
 

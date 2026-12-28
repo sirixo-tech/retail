@@ -2,9 +2,13 @@
 
 namespace App\Modules\Promotions\Http\Controllers;
 
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\IsoTime;
+use App\Support\SettingsDiffHelper;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -27,7 +31,7 @@ class CouponController
             }
         }
 
-        $rows = DB::table('coupons')
+        $allRows = DB::table('coupons')
             ->where('tenant_id', $tenantId)
             ->orderByDesc('created_at')
             ->orderBy('code')
@@ -35,10 +39,18 @@ class CouponController
             ->map(fn ($r): array => $this->present($r))
             ->values();
 
+        $statusFilter = strtolower(trim((string) $request->query('status', '')));
+        $rows = ($statusFilter !== '' && $statusFilter !== 'all')
+            ? $allRows->filter(fn (array $r): bool => $r['effective_status'] === $statusFilter)->values()
+            : $allRows;
+
         if ($request->query('with_summary')) {
-            $totalCoupons = $rows->count();
-            $activeCoupons = $rows->where('status', 'active')->count();
-            $totalRedemptions = (int) $rows->sum('redeemed_count');
+            $totalCoupons = $allRows->count();
+            $activeCoupons = $allRows->where('effective_status', 'active')->count();
+            $expiredCoupons = $allRows->where('effective_status', 'expired')->count();
+            $capReachedCoupons = $allRows->where('effective_status', 'cap_reached')->count();
+            $pausedCoupons = $allRows->where('effective_status', 'paused')->count();
+            $totalRedemptions = (int) $allRows->sum('redeemed_count');
             $totalDiscountGranted = Schema::hasTable('coupon_redemptions')
                 ? (int) DB::table('coupon_redemptions')
                     ->where('tenant_id', $tenantId)
@@ -54,6 +66,9 @@ class CouponController
                 'summary' => [
                     'total_coupons' => $totalCoupons,
                     'active_coupons' => $activeCoupons,
+                    'expired_coupons' => $expiredCoupons,
+                    'cap_reached_coupons' => $capReachedCoupons,
+                    'paused_coupons' => $pausedCoupons,
                     'total_redemptions' => $totalRedemptions,
                     'total_discount_granted_paise' => $totalDiscountGranted,
                 ],
@@ -144,8 +159,21 @@ class CouponController
 
         DB::table('coupons')->insert($insert);
         $created = DB::table('coupons')->where('id', $id)->first();
+        $presented = $this->present($created);
 
-        return ApiResponse::ok($this->present($created), 201);
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'coupon.created',
+            entityType: 'coupon',
+            entityId: $id,
+            entityLabel: $code,
+            after: $presented,
+            request: $request,
+        );
+
+        return ApiResponse::ok($presented, 201);
     }
 
     public function update(Request $request, string $id): JsonResponse
@@ -214,10 +242,30 @@ class CouponController
             $update['rule_json'] = $data['rule_json'] !== null ? json_encode($data['rule_json']) : null;
         }
 
+        $beforeSnapshot = $this->present($coupon);
+
         DB::table('coupons')->where('tenant_id', $tenantId)->where('id', $id)->update($update);
         $fresh = DB::table('coupons')->where('id', $id)->first();
+        $afterSnapshot = $this->present($fresh);
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
 
-        return ApiResponse::ok($this->present($fresh));
+        if ($diff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'promotions',
+                action: 'coupon.updated',
+                entityType: 'coupon',
+                entityId: $id,
+                entityLabel: (string) $coupon->code,
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: ['changed_fields' => array_column($diff['changes'], 'field')],
+                request: $request,
+            );
+        }
+
+        return ApiResponse::ok($afterSnapshot);
     }
 
     public function toggle(Request $request, string $id): JsonResponse
@@ -232,7 +280,8 @@ class CouponController
             return ApiResponse::error('not_found', 'Coupon not found.', 404);
         }
 
-        $nextStatus = $coupon->status === 'active' ? 'paused' : 'active';
+        $prevStatus = (string) $coupon->status;
+        $nextStatus = $prevStatus === 'active' ? 'paused' : 'active';
         DB::table('coupons')
             ->where('tenant_id', $tenantId)
             ->where('id', $id)
@@ -241,22 +290,82 @@ class CouponController
                 'updated_at' => now(),
             ]);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: $nextStatus === 'active' ? 'coupon.activated' : 'coupon.paused',
+            entityType: 'coupon',
+            entityId: $id,
+            entityLabel: (string) $coupon->code,
+            before: ['status' => $prevStatus],
+            after: ['status' => $nextStatus],
+            request: $request,
+        );
+
         return ApiResponse::ok(['id' => $id, 'status' => $nextStatus]);
     }
 
     public function destroy(Request $request, string $id): JsonResponse
     {
         $tenantId = (string) $request->session()->get('tenant_id');
-        $deleted = DB::table('coupons')
+        $existing = DB::table('coupons')
+            ->where('tenant_id', $tenantId)
+            ->where('id', $id)
+            ->first();
+
+        if (! $existing) {
+            return ApiResponse::error('not_found', 'Coupon not found.', 404);
+        }
+
+        DB::table('coupons')
             ->where('tenant_id', $tenantId)
             ->where('id', $id)
             ->delete();
 
-        if (! $deleted) {
-            return ApiResponse::error('not_found', 'Coupon not found.', 404);
-        }
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'coupon.deleted',
+            entityType: 'coupon',
+            entityId: $id,
+            entityLabel: (string) $existing->code,
+            severity: 'warning',
+            before: $this->present($existing),
+            request: $request,
+        );
 
         return ApiResponse::ok(['deleted' => true]);
+    }
+
+    private function computeEffectiveStatus(object $c): string
+    {
+        $rawStatus = strtolower(trim((string) ($c->status ?? 'active')));
+        if ($rawStatus === 'paused') {
+            return 'paused';
+        }
+        if ($rawStatus === 'expired') {
+            return 'expired';
+        }
+        if (! empty($c->expires_at)) {
+            $str = trim((string) $c->expires_at);
+            if ($str !== '') {
+                $exp = preg_match('/^\d{4}-\d{2}-\d{2}$/', $str) === 1
+                    ? Carbon::parse($str)->endOfDay()
+                    : Carbon::parse($str);
+                if ($exp->isPast()) {
+                    return 'expired';
+                }
+            }
+        }
+        $maxRedemptions = $c->max_redemptions !== null ? (int) $c->max_redemptions : null;
+        $redeemedCount = (int) ($c->redeemed_count ?? 0);
+        if ($maxRedemptions !== null && $maxRedemptions > 0 && $redeemedCount >= $maxRedemptions) {
+            return 'cap_reached';
+        }
+
+        return $rawStatus !== '' ? $rawStatus : 'active';
     }
 
     /**
@@ -271,6 +380,8 @@ class CouponController
         if (property_exists($c, 'rule_json') && $c->rule_json !== null) {
             $ruleJson = is_string($c->rule_json) ? (json_decode($c->rule_json, true) ?: null) : $c->rule_json;
         }
+
+        $effectiveStatus = $this->computeEffectiveStatus($c);
 
         return [
             'id' => (string) $c->id,
@@ -288,10 +399,11 @@ class CouponController
             'applies_to_pos' => property_exists($c, 'applies_to_pos') && $c->applies_to_pos !== null ? (bool) $c->applies_to_pos : true,
             'rule_json' => $ruleJson,
             'status' => (string) $c->status,
+            'effective_status' => $effectiveStatus,
             'max_redemptions' => $c->max_redemptions !== null ? (int) $c->max_redemptions : null,
             'redeemed_count' => (int) ($c->redeemed_count ?? 0),
-            'expires_at' => $c->expires_at,
-            'created_at' => $c->created_at ?? null,
+            'expires_at' => IsoTime::toIso($c->expires_at),
+            'created_at' => IsoTime::toIso($c->created_at ?? null),
         ];
     }
 }

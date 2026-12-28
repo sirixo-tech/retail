@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST } from "@selfx/types";
 import {
   Button,
   Chart,
@@ -118,10 +119,7 @@ function humanGateway(gw?: string | null): string {
 }
 
 function fmtDate(val?: string | null): string {
-  if (!val) return "—";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return formatDateIST(val);
 }
 
 function PaymentStatusPill({ status }: { status?: string | null }) {

@@ -1,33 +1,27 @@
 "use client";
 
 import {
-  Ban,
+  ArrowRight,
+  BadgePercent,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Clock,
   Heart,
-  Layers,
-  Maximize2,
   Minus,
   Package,
   Plus,
-  RotateCcw,
-  Ruler,
+  Search,
   Share2,
-  Shirt,
   Star,
+  Tag,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import {
-  type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
   type TouchEvent,
-  type WheelEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -35,16 +29,20 @@ import {
   useRef,
   useState,
 } from "react";
-
-const WHEEL_SLOT_PX = 74;
 import {
   extractProductMasterSpecs,
+  fetchPublicCoupons,
+  fetchPublicPromotions,
   readActiveStoreSlug,
   type StorefrontAddress,
+  type StorefrontCoupon,
+  type StorefrontPublicPromotion,
 } from "../lib/storefront-client";
 import { localizeProductName, tStorefront } from "../lib/storefront-i18n";
-import { ProductReviewsSection } from "./product-reviews-section";
-import type { ProductDetailItem } from "./storefront-product-detail-view";
+import {
+  StorefrontProductDetailView,
+  type ProductDetailItem,
+} from "./storefront-product-detail-view";
 
 export function isMobileViewport(): boolean {
   if (typeof window === "undefined") return false;
@@ -160,10 +158,60 @@ function matchesProductGroup(a: ProductDetailItem, b: ProductDetailItem): boolea
   return Boolean(gA && gB && gA === gB);
 }
 
-function getTouchDistance(t1: { clientX: number; clientY: number }, t2: { clientX: number; clientY: number }): number {
-  const dx = t1.clientX - t2.clientX;
-  const dy = t1.clientY - t2.clientY;
-  return Math.hypot(dx, dy);
+function getTouchDistance(
+  t1: { clientX: number; clientY: number },
+  t2: { clientX: number; clientY: number },
+): number {
+  return Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+}
+
+function buildHighlightChips(
+  item: ProductDetailItem,
+  details: Record<string, any>,
+): Array<{ label: string; value: string }> {
+  const chips: Array<{ label: string; value: string }> = [];
+  const seen = new Set<string>();
+  const push = (label: string, raw: unknown) => {
+    if (chips.length >= 4 || raw === null || raw === undefined) return;
+    const val = typeof raw === "string" ? raw.trim() : typeof raw === "number" ? String(raw) : "";
+    if (!val || seen.has(label.toLowerCase())) return;
+    seen.add(label.toLowerCase());
+    chips.push({ label, value: val });
+  };
+
+  const brand = (item.brand || item.brand_name || "").trim();
+  const unit = (item.variant_label || item.unit_short || "").trim();
+  push("Brand", brand);
+
+  for (const spec of extractProductMasterSpecs(item, details)) {
+    const key = spec.label.toLowerCase();
+    if (key.includes("pack") || key.includes("shelf") || key.includes("storage")) {
+      push(spec.label, spec.value);
+    }
+  }
+
+  if (!seen.has("pack size") && !seen.has("pack")) {
+    push("Pack", unit);
+  }
+
+  const dietary =
+    details.dietary_type ??
+    details.diet_type ??
+    details.food_type ??
+    (details.is_veg === true || details.veg === true
+      ? "Veg"
+      : details.is_veg === false || details.veg === false
+        ? "Non-Veg"
+        : null);
+  push("Dietary", dietary);
+
+  if (chips.length < 3) {
+    for (const spec of extractProductMasterSpecs(item, details)) {
+      push(spec.label, spec.value);
+    }
+  }
+
+  return chips.slice(0, 4);
 }
 
 export function InstamartProductPeekModal({
@@ -175,9 +223,11 @@ export function InstamartProductPeekModal({
   brandPrimaryColor,
   ctaColor,
   darkMode = false,
+  hasCustomPageBackground = false,
   onlineSettings,
   deliveryEtaLabel,
   cart,
+  totalCartCount,
   wishlistIds = [],
   showWishlist = true,
   showMrpStrike = true,
@@ -185,12 +235,16 @@ export function InstamartProductPeekModal({
   lowStockThreshold = 5,
   selectedLanguage = "en",
   tryonEnabled = false,
+  enableDarkModeToggle = false,
+  onToggleDarkMode,
   formatPrice,
   resolveImage,
   onClose,
   onPromoteToDesktop,
   onUpdateCartQty,
   onAddQty,
+  onBuyNow,
+  onOpenCart,
   onToggleWishlist,
   onSelectCategory,
   onSelectBrand,
@@ -202,80 +256,62 @@ export function InstamartProductPeekModal({
   onRatingUpdated,
 }: InstamartProductPeekModalProps) {
   const [activeProduct, setActiveProduct] = useState<ProductDetailItem>(product);
+  const [variantOverridesBySlot, setVariantOverridesBySlot] = useState<
+    Record<number, ProductDetailItem>
+  >({});
   const [expanded, setExpanded] = useState(false);
   const [closing, setClosing] = useState(false);
-  const [activeImageIdx, setActiveImageIdx] = useState(0);
-  const [swapOffsetPx, setSwapOffsetPx] = useState(0);
-  const [swapSeq, setSwapSeq] = useState(0);
-  const [descExpanded, setDescExpanded] = useState(false);
+  const [imageIdxByProductId, setImageIdxByProductId] = useState<Record<string, number>>({});
   const [copiedShare, setCopiedShare] = useState(false);
+  const [copiedCouponCode, setCopiedCouponCode] = useState<string | null>(null);
   const [brokenImgKeys, setBrokenImgKeys] = useState<Record<string, boolean>>({});
-  const [loadedImgKeys, setLoadedImgKeys] = useState<Record<string, boolean>>({});
   const [pullVisualY, setPullVisualY] = useState(0);
-  const [stageDragX, setStageDragX] = useState(0);
   const [cartPulseSeq, setCartPulseSeq] = useState(0);
+  const [heartPopId, setHeartPopId] = useState<string | null>(null);
   const [maxStockToast, setMaxStockToast] = useState(false);
-  const [liveRatingByItemId, setLiveRatingByItemId] = useState<
-    Record<string, { avg: number; count: number }>
-  >({});
-  const resolvedSlug = useMemo(
-    () => storeSlug?.trim() || readActiveStoreSlug("").trim(),
-    [storeSlug],
-  );
+  const [storePromotions, setStorePromotions] = useState<StorefrontPublicPromotion[]>([]);
+  const [storeCoupons, setStoreCoupons] = useState<StorefrontCoupon[]>([]);
 
   // Fullscreen image lightbox state (pinch-to-zoom + double-tap + pan + swipe)
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [lightboxPan, setLightboxPan] = useState({ x: 0, y: 0 });
 
-  // Continuous curved-arc wheel index (e.g. 2.0 when item 2 is dead-center)
-  const [wheelPos, setWheelPos] = useState(0);
+  const resolvedSlug = useMemo(
+    () => storeSlug?.trim() || readActiveStoreSlug("").trim(),
+    [storeSlug],
+  );
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const railRef = useRef<HTMLDivElement | null>(null);
-  const stageImgRef = useRef<HTMLImageElement | null>(null);
-  const wheelAccumRef = useRef(0);
-  const wheelResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const carouselRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const scrollRafRef = useRef<number | null>(null);
+  const programmaticScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isProgrammaticScrollRef = useRef(false);
   const maxStockTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const justSwipedStageRef = useRef(false);
-  const prevBodyScrollTopRef = useRef(0);
   const lastExpandAtRef = useRef(0);
 
-  // Curved arc wheel synchronization refs (zero feedback loops between tap/swipe/scroll)
-  const programmaticWheelTargetRef = useRef<number | null>(null);
-  const programmaticWheelTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wheelRafRef = useRef<number | null>(null);
-  const wheelDragRef = useRef<{
-    active: boolean;
-    startX: number;
-    startScrollLeft: number;
-    dragged: boolean;
-  }>({ active: false, startX: 0, startScrollLeft: 0, dragged: false });
-
-  // Live refs for event listeners (popstate & viewport resize)
   const activeProductRef = useRef(activeProduct);
   activeProductRef.current = activeProduct;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onPromoteToDesktopRef = useRef(onPromoteToDesktop);
   onPromoteToDesktopRef.current = onPromoteToDesktop;
+
   const historyPushedRef = useRef(false);
   const historyTokenRef = useRef<string | null>(null);
   const closedByPopstateRef = useRef(false);
   const promotedRef = useRef(false);
 
-  // Touch intent refs
-  const bodyTouchRef = useRef<{
+  const cardDragRef = useRef<{
     x: number;
     y: number;
-    startedAtTop: boolean;
-    startedAtBottom: boolean;
     fromHandle: boolean;
-    insideHorizontalScroller: boolean;
+    startedAtTop: boolean;
     locked: "horizontal" | "vertical" | null;
   } | null>(null);
 
-  const stageTouchRef = useRef<{
+  const gallerySwipeRef = useRef<{
     x: number;
     y: number;
     locked: "horizontal" | "vertical" | null;
@@ -286,22 +322,79 @@ export function InstamartProductPeekModal({
   const lightboxSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const lightboxLastTapRef = useRef(0);
 
-  // Sync if caller launches modal with a different initial product
+  // Build deduplicated peeking carousel list (up to 16 sibling products centered around clicked item)
+  const baseCarouselItems = useMemo(() => {
+    const source = siblingProducts.length > 0 ? siblingProducts : allProducts;
+    const dedup: ProductDetailItem[] = [];
+    const seenKeys = new Set<string>();
+    for (const item of source) {
+      if (!item?.id) continue;
+      const key = item.variant_group_id?.trim() || item.id;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      dedup.push(item);
+    }
+
+    let anchorIdx = dedup.findIndex((p) => matchesProductGroup(p, product));
+    if (anchorIdx === -1) {
+      dedup.unshift(product);
+      anchorIdx = 0;
+    } else {
+      dedup[anchorIdx] = product;
+    }
+
+    const MAX_ITEMS = 16;
+    if (dedup.length <= MAX_ITEMS) return dedup;
+
+    let start = Math.max(0, anchorIdx - Math.floor(MAX_ITEMS / 2));
+    if (start + MAX_ITEMS > dedup.length) {
+      start = Math.max(0, dedup.length - MAX_ITEMS);
+    }
+    return dedup.slice(start, start + MAX_ITEMS);
+  }, [siblingProducts, allProducts, product]);
+
+  const carouselItems = useMemo(
+    () => baseCarouselItems.map((item, idx) => variantOverridesBySlot[idx] ?? item),
+    [baseCarouselItems, variantOverridesBySlot],
+  );
+
+  const activeCarouselIndex = useMemo(() => {
+    const idx = carouselItems.findIndex((p) => matchesProductGroup(p, activeProduct));
+    return idx >= 0 ? idx : 0;
+  }, [carouselItems, activeProduct]);
+  const activeCarouselIndexRef = useRef(activeCarouselIndex);
+  activeCarouselIndexRef.current = activeCarouselIndex;
+
+  // Fetch live store offers & coupons once per modal open
+  useEffect(() => {
+    if (!resolvedSlug) return;
+    let cancelled = false;
+    void Promise.all([
+      fetchPublicPromotions(resolvedSlug),
+      fetchPublicCoupons(resolvedSlug),
+    ]).then(([promos, coupons]) => {
+      if (cancelled) return;
+      setStorePromotions(promos);
+      setStoreCoupons(coupons);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedSlug]);
+
+  // Reset modal state when launched with a new product
   useEffect(() => {
     setActiveProduct(product);
-    setActiveImageIdx(0);
+    setVariantOverridesBySlot({});
     setExpanded(false);
     setClosing(false);
-    setDescExpanded(false);
     setPullVisualY(0);
-    setStageDragX(0);
     setLightboxOpen(false);
     setLightboxZoom(1);
     setLightboxPan({ x: 0, y: 0 });
-    prevBodyScrollTopRef.current = 0;
   }, [product]);
 
-  // Lock background page scroll while modal is open
+  // Lock page scroll while modal is open
   useEffect(() => {
     if (typeof document === "undefined") return;
     const prevOverflow = document.body.style.overflow;
@@ -311,7 +404,6 @@ export function InstamartProductPeekModal({
     };
   }, []);
 
-  // Safely pop the pushed modal history entry ONLY on explicit user close (never in StrictMode cleanup!)
   const popModalHistoryEntry = useCallback((mode: "back" | "replace" = "back") => {
     if (typeof window === "undefined") return;
     if (!historyPushedRef.current || closedByPopstateRef.current) return;
@@ -330,11 +422,11 @@ export function InstamartProductPeekModal({
         }
       }
     } catch {
-      // ignore history errors
+      // ignore
     }
   }, []);
 
-  // StrictMode-safe browser Back-button integration (preserves Next.js App Router state)
+  // StrictMode-safe browser Back-button integration
   useEffect(() => {
     if (typeof window === "undefined") return;
     const currentState = (window.history.state ?? {}) as Record<string, unknown>;
@@ -346,17 +438,13 @@ export function InstamartProductPeekModal({
     if (!token) {
       token = `pdp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       try {
-        window.history.pushState(
-          { ...currentState, __selfxMobilePdpToken: token },
-          "",
-        );
+        window.history.pushState({ ...currentState, __selfxMobilePdpToken: token }, "");
         historyPushedRef.current = true;
       } catch {
         token = null;
         historyPushedRef.current = false;
       }
     } else {
-      // React 19 StrictMode remount reuses the exact same history entry without double-pushing
       historyPushedRef.current = true;
     }
     historyTokenRef.current = token;
@@ -375,17 +463,14 @@ export function InstamartProductPeekModal({
 
     window.addEventListener("popstate", onPopState);
     return () => {
-      // Never call window.history.back() inside cleanup — StrictMode unmount would queue
-      // an async popstate that instantly closes the remounted modal.
       window.removeEventListener("popstate", onPopState);
     };
   }, []);
 
-  // STRICT MOBILE-ONLY GUARD: promote cleanly to full desktop PDP if viewport widens >= 1024px
+  // Desktop viewport promotion guard
   useEffect(() => {
     if (typeof window === "undefined") return;
     const mq = window.matchMedia("(max-width: 1023px)");
-
     const checkViewport = () => {
       if (promotedRef.current) return;
       if (!mq.matches) {
@@ -398,10 +483,7 @@ export function InstamartProductPeekModal({
         }
       }
     };
-
-    // Immediate guard in case mounted on desktop width
     checkViewport();
-
     if (typeof mq.addEventListener === "function") {
       mq.addEventListener("change", checkViewport);
     }
@@ -414,62 +496,69 @@ export function InstamartProductPeekModal({
     };
   }, [popModalHistoryEntry]);
 
-  // Deduplicated circular carousel window (up to 16 sibling products centered around clicked product)
-  const carouselItems = useMemo(() => {
-    const source = siblingProducts.length > 0 ? siblingProducts : allProducts;
-    const dedup: ProductDetailItem[] = [];
-    const seenKeys = new Set<string>();
-    for (const item of source) {
-      if (!item?.id) continue;
-      const key = item.variant_group_id?.trim() || item.id;
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      dedup.push(item);
-    }
+  // Smoothly scroll peeking carousel to a specific card index
+  const scrollToCardIndex = useCallback((idx: number, smooth: boolean) => {
+    const track = carouselRef.current;
+    const cardEl = cardRefs.current[idx];
+    if (!track || !cardEl) return;
+    const targetLeft =
+      cardEl.offsetLeft - (track.clientWidth - cardEl.clientWidth) / 2;
 
-    let anchorIdx = dedup.findIndex((p) => matchesProductGroup(p, product));
-    if (anchorIdx === -1) {
-      dedup.unshift(product);
-      anchorIdx = 0;
-    }
-
-    const MAX_ITEMS = 16;
-    if (dedup.length <= MAX_ITEMS) return dedup;
-
-    let start = Math.max(0, anchorIdx - Math.floor(MAX_ITEMS / 2));
-    if (start + MAX_ITEMS > dedup.length) {
-      start = Math.max(0, dedup.length - MAX_ITEMS);
-    }
-    return dedup.slice(start, start + MAX_ITEMS);
-  }, [siblingProducts, allProducts, product]);
-
-  const activeCarouselIndex = useMemo(
-    () => carouselItems.findIndex((p) => matchesProductGroup(p, activeProduct)),
-    [carouselItems, activeProduct],
-  );
-  const activeCarouselIndexRef = useRef(activeCarouselIndex);
-  activeCarouselIndexRef.current = activeCarouselIndex;
-
-  const scrollWheelToIndex = useCallback((idx: number, smooth: boolean) => {
-    const rail = railRef.current;
-    if (!rail || idx < 0) return;
-    const targetLeft = idx * WHEEL_SLOT_PX;
-    if (programmaticWheelTimerRef.current) {
-      clearTimeout(programmaticWheelTimerRef.current);
-      programmaticWheelTimerRef.current = null;
+    if (programmaticScrollTimerRef.current) {
+      clearTimeout(programmaticScrollTimerRef.current);
+      programmaticScrollTimerRef.current = null;
     }
     if (smooth) {
-      programmaticWheelTargetRef.current = idx;
-      rail.scrollTo({ left: targetLeft, behavior: "smooth" });
-      programmaticWheelTimerRef.current = setTimeout(() => {
-        programmaticWheelTargetRef.current = null;
-      }, 480);
+      isProgrammaticScrollRef.current = true;
+      track.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+      programmaticScrollTimerRef.current = setTimeout(() => {
+        isProgrammaticScrollRef.current = false;
+      }, 420);
     } else {
-      programmaticWheelTargetRef.current = null;
-      rail.scrollLeft = targetLeft;
-      setWheelPos(idx);
+      isProgrammaticScrollRef.current = false;
+      track.scrollLeft = Math.max(0, targetLeft);
     }
   }, []);
+
+  // Align peeking carousel to clicked product synchronously before paint
+  useLayoutEffect(() => {
+    if (expanded) return;
+    const targetIdx = activeCarouselIndexRef.current >= 0 ? activeCarouselIndexRef.current : 0;
+    scrollToCardIndex(targetIdx, false);
+  }, [expanded, product, carouselItems.length, scrollToCardIndex]);
+
+  // Update active card as user swipes horizontal scroll-snap carousel
+  const handleCarouselScroll = useCallback(() => {
+    if (isProgrammaticScrollRef.current || expanded) return;
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+    }
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const track = carouselRef.current;
+      if (!track) return;
+      const trackCenter = track.scrollLeft + track.clientWidth / 2;
+      let closestIdx = activeCarouselIndexRef.current;
+      let minDist = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < carouselItems.length; i++) {
+        const el = cardRefs.current[i];
+        if (!el) continue;
+        const cardCenter = el.offsetLeft + el.clientWidth / 2;
+        const dist = Math.abs(cardCenter - trackCenter);
+        if (dist < minDist) {
+          minDist = dist;
+          closestIdx = i;
+        }
+      }
+      if (
+        closestIdx !== activeCarouselIndexRef.current &&
+        carouselItems[closestIdx]
+      ) {
+        setActiveProduct(carouselItems[closestIdx]);
+        setMaxStockToast(false);
+      }
+    });
+  }, [carouselItems, expanded]);
 
   const requestClose = useCallback(() => {
     if (closing) return;
@@ -481,173 +570,55 @@ export function InstamartProductPeekModal({
     }, 180);
   }, [closing, onClose, popModalHistoryEntry]);
 
-  const selectSibling = useCallback(
-    (
-      nextItem: ProductDetailItem,
-      directionHint?: -1 | 0 | 1,
-      opts?: { fromWheel?: boolean },
-    ) => {
-      if (nextItem.id === activeProductRef.current.id) return;
-      const nextIdx = carouselItems.findIndex((p) => matchesProductGroup(p, nextItem));
-      const curIdx = activeCarouselIndexRef.current;
-      const dir =
-        directionHint !== undefined
-          ? directionHint
-          : curIdx !== -1 && nextIdx !== -1
-            ? nextIdx > curIdx
-              ? 1
-              : -1
-            : 0;
-      setSwapOffsetPx(dir * 18);
-      setSwapSeq((s) => s + 1);
-      setActiveProduct(nextItem);
-      setActiveImageIdx(0);
-      setDescExpanded(false);
-      setStageDragX(0);
-      setMaxStockToast(false);
-      wheelAccumRef.current = 0;
-      prevBodyScrollTopRef.current = 0;
-      if (scrollRef.current) {
-        scrollRef.current.scrollTo({ top: 0, behavior: "auto" });
-      }
-      if (!opts?.fromWheel && nextIdx >= 0) {
-        scrollWheelToIndex(nextIdx, true);
-      }
-    },
-    [carouselItems, scrollWheelToIndex],
-  );
-
-  const selectVariant = useCallback(
-    (variant: ProductDetailItem) => {
-      if (variant.id === activeProduct.id) return;
-      setSwapOffsetPx(0);
-      setSwapSeq((s) => s + 1);
-      setActiveProduct(variant);
-      setActiveImageIdx(0);
-      setDescExpanded(false);
-      setStageDragX(0);
-      setMaxStockToast(false);
-    },
-    [activeProduct.id],
-  );
-
-  // Align curved wheel synchronously before paint when entering peek mode (zero frame-1 jump)
-  useLayoutEffect(() => {
-    if (expanded) return;
-    const targetIdx = activeCarouselIndexRef.current >= 0 ? activeCarouselIndexRef.current : 0;
-    scrollWheelToIndex(targetIdx, false);
-  }, [expanded, product, carouselItems.length, scrollWheelToIndex]);
-
-  // Curved arc wheel scroll listener: live 60-FPS arc curve + auto-select fixed center item!
-  const handleWheelRailScroll = useCallback(() => {
-    const rail = railRef.current;
-    if (!rail || carouselItems.length <= 1) return;
-    const rawPos = rail.scrollLeft / WHEEL_SLOT_PX;
-    const clampedPos = Math.max(0, Math.min(carouselItems.length - 1, rawPos));
-
-    if (wheelRafRef.current !== null) {
-      window.cancelAnimationFrame(wheelRafRef.current);
-    }
-    wheelRafRef.current = window.requestAnimationFrame(() => {
-      setWheelPos(clampedPos);
-      wheelRafRef.current = null;
+  const expandToFull = useCallback(() => {
+    setPullVisualY(0);
+    setExpanded((prev) => {
+      if (prev) return prev;
+      lastExpandAtRef.current = Date.now();
+      return true;
     });
+  }, []);
 
-    const centeredIdx = Math.max(0, Math.min(carouselItems.length - 1, Math.round(clampedPos)));
-    if (programmaticWheelTargetRef.current !== null) {
-      if (Math.abs(clampedPos - programmaticWheelTargetRef.current) <= 0.12) {
-        programmaticWheelTargetRef.current = null;
-        if (programmaticWheelTimerRef.current) {
-          clearTimeout(programmaticWheelTimerRef.current);
-          programmaticWheelTimerRef.current = null;
-        }
-      }
-      return;
-    }
+  const collapseToPeek = useCallback(() => {
+    if (Date.now() - lastExpandAtRef.current < 320) return;
+    setPullVisualY(0);
+    setExpanded(false);
+  }, []);
 
-    if (centeredIdx !== activeCarouselIndexRef.current && carouselItems[centeredIdx]) {
-      const dir: -1 | 1 = centeredIdx > activeCarouselIndexRef.current ? 1 : -1;
-      selectSibling(carouselItems[centeredIdx], dir, { fromWheel: true });
-    }
-  }, [carouselItems, selectSibling]);
-
-  // Desktop / Chrome DevTools mouse drag & vertical-wheel spin on curved arc wheel
-  const handleWheelMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
-    const rail = railRef.current;
-    if (!rail) return;
-    programmaticWheelTargetRef.current = null;
-    wheelDragRef.current = {
-      active: true,
-      startX: e.clientX,
-      startScrollLeft: rail.scrollLeft,
-      dragged: false,
-    };
-
-    const onMove = (ev: MouseEvent) => {
-      if (!wheelDragRef.current.active || !railRef.current) return;
-      const dx = ev.clientX - wheelDragRef.current.startX;
-      if (Math.abs(dx) > 5) wheelDragRef.current.dragged = true;
-      railRef.current.scrollLeft = wheelDragRef.current.startScrollLeft - dx;
-    };
-
-    const onUp = () => {
-      wheelDragRef.current.active = false;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      if (railRef.current) {
-        const snapIdx = Math.max(
-          0,
-          Math.min(
-            carouselItems.length - 1,
-            Math.round(railRef.current.scrollLeft / WHEEL_SLOT_PX),
-          ),
-        );
-        railRef.current.scrollTo({ left: snapIdx * WHEEL_SLOT_PX, behavior: "smooth" });
-      }
-      window.setTimeout(() => {
-        wheelDragRef.current.dragged = false;
-      }, 60);
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
-
-  const handleWheelRailWheel = (e: WheelEvent<HTMLDivElement>) => {
-    const rail = railRef.current;
-    if (!rail) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
-      programmaticWheelTargetRef.current = null;
-      rail.scrollLeft += e.deltaY;
-    }
-  };
-
-  // Colors: SelfX brand orange — NEVER Swiggy blue
-  const primary = brandPrimaryColor?.trim() || "#f26b21";
-  const buttonPrimary = ctaColor?.trim() || primary;
-
-  const details = useMemo(() => parseDetailsSafe(activeProduct.details), [activeProduct.details]);
-  const gallery = useMemo(
-    () => extractGallery(activeProduct, details, resolveImage),
-    [activeProduct, details, resolveImage],
+  const selectCardAtIndex = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(carouselItems.length - 1, idx));
+      const next = carouselItems[clamped];
+      if (!next) return;
+      setActiveProduct(next);
+      setMaxStockToast(false);
+      scrollToCardIndex(clamped, true);
+    },
+    [carouselItems, scrollToCardIndex],
   );
-  const safeImageIdx =
-    gallery.length > 0 ? Math.min(Math.max(0, activeImageIdx), gallery.length - 1) : 0;
-  const currentImgUrl = gallery[safeImageIdx] || null;
-  const currentImgKey = currentImgUrl ? `${activeProduct.id}::${safeImageIdx}::${currentImgUrl}` : "";
-  const isCurrentImgBroken = Boolean(currentImgKey && brokenImgKeys[currentImgKey]);
-  const isCurrentImgLoaded = Boolean(currentImgKey && loadedImgKeys[currentImgKey]);
 
-  // Immediately mark cached images as loaded without skeleton flicker
-  useEffect(() => {
-    if (!currentImgKey) return;
-    const img = stageImgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) {
-      setLoadedImgKeys((prev) => (prev[currentImgKey] ? prev : { ...prev, [currentImgKey]: true }));
-    }
-  }, [currentImgKey]);
+  // Active product gallery for lightbox & keyboard nav
+  const activeDetails = useMemo(
+    () => parseDetailsSafe(activeProduct.details),
+    [activeProduct.details],
+  );
+  const activeGallery = useMemo(
+    () => extractGallery(activeProduct, activeDetails, resolveImage),
+    [activeProduct, activeDetails, resolveImage],
+  );
+  const activeSafeImageIdx = useMemo(() => {
+    const rawIdx = imageIdxByProductId[activeProduct.id] ?? 0;
+    return activeGallery.length > 0
+      ? Math.min(Math.max(0, rawIdx), activeGallery.length - 1)
+      : 0;
+  }, [activeGallery.length, activeProduct.id, imageIdxByProductId]);
+  const activeCurrentImgUrl = activeGallery[activeSafeImageIdx] || null;
+  const activeCurrentImgKey = activeCurrentImgUrl
+    ? `${activeProduct.id}::${activeSafeImageIdx}::${activeCurrentImgUrl}`
+    : "";
+  const isActiveImgBroken = Boolean(activeCurrentImgKey && brokenImgKeys[activeCurrentImgKey]);
 
-  // Keyboard navigation: Escape closes lightbox first, then modal; Left/Right switches images (in lightbox) or sibling products
+  // Keyboard navigation (Escape, Left/Right arrows)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -662,631 +633,104 @@ export function InstamartProductPeekModal({
           setLightboxOpen(false);
           setLightboxZoom(1);
           setLightboxPan({ x: 0, y: 0 });
+        } else if (expanded) {
+          if (carouselItems.length > 1) collapseToPeek();
+          else requestClose();
         } else {
           requestClose();
         }
         return;
       }
-      if (lightboxOpen && gallery.length > 1) {
+      if (lightboxOpen && activeGallery.length > 1) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
           setLightboxZoom(1);
           setLightboxPan({ x: 0, y: 0 });
-          setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
+          setImageIdxByProductId((prev) => ({
+            ...prev,
+            [activeProduct.id]: (activeSafeImageIdx - 1 + activeGallery.length) % activeGallery.length,
+          }));
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
           setLightboxZoom(1);
           setLightboxPan({ x: 0, y: 0 });
-          setActiveImageIdx((prev) => (prev + 1) % gallery.length);
+          setImageIdxByProductId((prev) => ({
+            ...prev,
+            [activeProduct.id]: (activeSafeImageIdx + 1) % activeGallery.length,
+          }));
         }
         return;
       }
       if (!expanded && carouselItems.length > 1) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
-          const cur = activeCarouselIndex >= 0 ? activeCarouselIndex : 0;
-          const prevIdx = (cur - 1 + carouselItems.length) % carouselItems.length;
-          selectSibling(carouselItems[prevIdx], -1);
+          selectCardAtIndex(
+            (activeCarouselIndex - 1 + carouselItems.length) % carouselItems.length,
+          );
         } else if (e.key === "ArrowRight") {
           e.preventDefault();
-          const cur = activeCarouselIndex >= 0 ? activeCarouselIndex : 0;
-          const nextIdx = (cur + 1) % carouselItems.length;
-          selectSibling(carouselItems[nextIdx], 1);
+          selectCardAtIndex((activeCarouselIndex + 1) % carouselItems.length);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightboxOpen, gallery.length, expanded, carouselItems, activeCarouselIndex, selectSibling, requestClose]);
+  }, [
+    lightboxOpen,
+    expanded,
+    carouselItems.length,
+    activeCarouselIndex,
+    activeGallery.length,
+    activeProduct.id,
+    activeSafeImageIdx,
+    collapseToPeek,
+    requestClose,
+    selectCardAtIndex,
+  ]);
 
   useEffect(() => {
     return () => {
-      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current);
+      if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
       if (maxStockTimerRef.current) clearTimeout(maxStockTimerRef.current);
-      if (programmaticWheelTimerRef.current) clearTimeout(programmaticWheelTimerRef.current);
-      if (wheelRafRef.current !== null) window.cancelAnimationFrame(wheelRafRef.current);
     };
   }, []);
 
-  const displayName = localizeProductName(activeProduct, selectedLanguage);
-  const brandName = (activeProduct.brand || activeProduct.brand_name || "").trim();
-  const categoryName = (activeProduct.category || activeProduct.category_name || "").trim();
-  const unitLabel = (activeProduct.variant_label || activeProduct.unit_short || "").trim();
-  const soldByWeight =
-    String(activeProduct.sold_by || details.sold_by || "").toLowerCase() === "weight" ||
-    ["weighted", "loose", "weight"].includes(
-      String(details.product_type || details.type || "").toLowerCase(),
-    );
-
-  const unitPrice = activeProduct.selling_price_paise ?? 0;
-  const mrpPrice = activeProduct.mrp_paise ?? 0;
-  const hasDiscount = mrpPrice > unitPrice && unitPrice > 0;
-  const discountPct = hasDiscount ? Math.round(((mrpPrice - unitPrice) / mrpPrice) * 100) : 0;
-
-  const trackStock = activeProduct.track_stock !== false;
-  const rawStockCount =
-    typeof activeProduct.available_qty === "number" && Number.isFinite(activeProduct.available_qty)
-      ? activeProduct.available_qty
-      : typeof activeProduct.on_hand === "number" && Number.isFinite(activeProduct.on_hand)
-        ? activeProduct.on_hand
-        : null;
-  const outOfStock =
-    activeProduct.is_available === false ||
-    activeProduct.in_stock === false ||
-    (trackStock && rawStockCount !== null && rawStockCount <= 0);
-  const effectiveLowStockThreshold =
-    lowStockThreshold > 0
-      ? lowStockThreshold
-      : Number(onlineSettings?.basics?.lowStockBadgeThreshold || 5) || 5;
-  const isLowStock =
-    !outOfStock &&
-    trackStock &&
-    rawStockCount !== null &&
-    rawStockCount > 0 &&
-    rawStockCount <= effectiveLowStockThreshold;
-  const qtyInCart = cart?.[activeProduct.id] ?? 0;
-  const maxStockCap =
-    trackStock && rawStockCount !== null && rawStockCount > 0 ? Math.floor(rawStockCount) : null;
-  const atStockCap = maxStockCap !== null && qtyInCart >= maxStockCap;
-
-  // Return Policy (strictly from real store/product data)
-  const returnPolicy = onlineSettings?.returns;
-  const returnsEnabled = returnPolicy?.enabled === true;
-  const itemReturnable = activeProduct.is_returnable !== false;
-  const rawReturnDays = Number(
-    activeProduct.return_window_days ??
-      returnPolicy?.returnWindowDays ??
-      returnPolicy?.return_window_days ??
-      7,
-  );
-  const itemReturnWindowDays = Math.max(
-    1,
-    Math.min(90, Number.isFinite(rawReturnDays) ? Math.round(rawReturnDays) : 7),
-  );
-  const nonReturnableNote = String(
-    returnPolicy?.nonReturnableNote ?? returnPolicy?.non_returnable_note ?? "",
-  ).trim();
-
-  // STRICT description rule: only real backend/merchant description; hidden if empty
-  const descriptionText = useMemo(() => {
-    const langDesc =
-      selectedLanguage && selectedLanguage !== "en"
-        ? activeProduct.translations?.[selectedLanguage]?.description
-        : undefined;
-    const raw =
-      (typeof langDesc === "string" && langDesc.trim()) ||
-      (typeof activeProduct.description === "string" && activeProduct.description.trim()) ||
-      (typeof details.description === "string" && details.description.trim()) ||
-      (typeof details.note === "string" && details.note.trim()) ||
-      "";
-    return raw.trim();
-  }, [
-    activeProduct.description,
-    activeProduct.translations,
-    details.description,
-    details.note,
-    selectedLanguage,
-  ]);
-  const descriptionIsLong = descriptionText.length > 150 || descriptionText.includes("\n");
-
-  // Selectable Variant siblings sharing variant_group_id
-  const variantSiblings = useMemo(() => {
-    const groupId = activeProduct.variant_group_id?.trim();
-    const candidates: ProductDetailItem[] = [];
-    if (groupId && allProducts.length > 0) {
-      candidates.push(...allProducts.filter((p) => p.variant_group_id?.trim() === groupId));
+  // Compute cart pill summary & up to 3 circular product thumbnails
+  const resolvedCartCount = useMemo(() => {
+    if (typeof totalCartCount === "number" && Number.isFinite(totalCartCount)) {
+      return totalCartCount;
     }
-    if (candidates.length <= 1 && Array.isArray(activeProduct.allVariants) && activeProduct.allVariants.length > 1) {
-      candidates.push(...activeProduct.allVariants);
-    }
-    if (candidates.length <= 1 && Array.isArray(activeProduct.variants) && activeProduct.variants.length > 1) {
-      candidates.push(...activeProduct.variants);
-    }
-    const dedup = new Map<string, ProductDetailItem>();
-    for (const v of candidates) {
-      if (v && v.id && !dedup.has(v.id)) dedup.set(v.id, v);
-    }
-    if (dedup.size > 0 && !dedup.has(activeProduct.id)) {
-      dedup.set(activeProduct.id, activeProduct);
-    }
-    return dedup.size > 1 ? Array.from(dedup.values()) : [];
-  }, [activeProduct, allProducts]);
+    return Object.values(cart || {}).reduce((acc, q) => acc + (Number(q) > 0 ? Number(q) : 0), 0);
+  }, [cart, totalCartCount]);
 
-  // Combo / Bundle components (only when real)
-  const comboItems = useMemo(() => {
-    const rawList = Array.isArray(activeProduct.combo_components)
-      ? activeProduct.combo_components
-      : Array.isArray(details.combo_components)
-        ? details.combo_components
-        : [];
-    if (!rawList.length) return [];
-
-    const byId = new Map(allProducts.map((p) => [p.id, p]));
-    const bySku = new Map(
-      allProducts.filter((p) => p.sku).map((p) => [String(p.sku).toLowerCase(), p]),
-    );
-
-    return rawList
-      .map((entry: any, idx: number) => {
-        if (!entry || typeof entry !== "object") return null;
-        const qtyNum = Number(entry.qty ?? entry.quantity ?? 1);
-        const qtyDisplay = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 1;
-        const matched =
-          (entry.store_item_id ? byId.get(String(entry.store_item_id)) : undefined) ||
-          (entry.sku ? bySku.get(String(entry.sku).toLowerCase()) : undefined);
-        const name = String(
-          entry.name || entry.item_name || entry.title || matched?.name || entry.sku || "",
-        ).trim();
-        if (!name) return null;
-        const unit = String(entry.unit || matched?.unit_short || "").trim();
-        return {
-          key: `${entry.store_item_id || entry.sku || name}-${idx}`,
-          qty: qtyDisplay,
-          name,
-          unit,
-        };
-      })
-      .filter(Boolean) as Array<{ key: string; qty: number; name: string; unit: string }>;
-  }, [activeProduct.combo_components, details.combo_components, allProducts]);
-
-  // Fashion & Apparel specs (only when fashion product)
-  const isFashion = Boolean(
-    activeProduct.fashion_enabled || details.fashion_enabled || details.is_fashion_item,
-  );
-  const fashionSpecs = useMemo(() => {
-    if (!isFashion) return [];
-    const specs: Array<{ label: string; value: string }> = [];
-    const add = (label: string, val: unknown) => {
-      const s = typeof val === "string" ? val.trim() : "";
-      if (s) specs.push({ label, value: s });
-    };
-    add("Fabric", details.fabric);
-    add("Fit", details.fit_type);
-    add("Gender", details.gender);
-    add("Pattern", details.pattern);
-    add("Style", details.sleeve_neckline);
-    add("Occasion", details.season_occasion);
-    add("Care", details.care_instructions);
-    return specs;
-  }, [isFashion, details]);
-
-  const fashionSizes = useMemo(() => {
-    if (!isFashion || !Array.isArray(details.sizes)) return [];
-    return details.sizes.map((s: unknown) => String(s || "").trim()).filter(Boolean);
-  }, [isFashion, details.sizes]);
-
-  const fashionColors = useMemo(() => {
-    if (!isFashion || !Array.isArray(details.colors)) return [];
-    return details.colors
-      .map((c: any) => (typeof c === "string" ? c.trim() : String(c?.name || "").trim()))
-      .filter(Boolean);
-  }, [isFashion, details.colors]);
-
-  const sizeGuideNote =
-    isFashion && typeof details.size_guide_note === "string" ? details.size_guide_note.trim() : "";
-
-  // Highlights & Specifications 2-column grid (STRICTLY real non-empty fields — NEVER invented!)
-  const highlightSpecs = useMemo(() => {
-    const rows: Array<{ label: string; value: string }> = [];
-    const seen = new Set<string>();
-    const add = (label: string, raw: unknown) => {
-      if (raw === null || raw === undefined) return;
-      let val = "";
-      if (typeof raw === "string") {
-        val = raw.trim();
-      } else if (typeof raw === "number" && Number.isFinite(raw)) {
-        val = String(raw);
+  const cartThumbUrls = useMemo(() => {
+    const urls: string[] = [];
+    const byId = new Map<string, ProductDetailItem>();
+    for (const p of allProducts) byId.set(p.id, p);
+    for (const p of carouselItems) if (!byId.has(p.id)) byId.set(p.id, p);
+    for (const [id, qtyVal] of Object.entries(cart || {})) {
+      if (!qtyVal || qtyVal <= 0) continue;
+      const found = byId.get(id);
+      if (!found) continue;
+      const img = (resolveImage ? resolveImage(found) : null) || defaultResolveImage(found);
+      if (img && !urls.includes(img)) {
+        urls.push(img);
+        if (urls.length >= 3) break;
       }
-      if (!val || seen.has(label.toLowerCase())) return;
-      seen.add(label.toLowerCase());
-      rows.push({ label, value: val });
-    };
-
-    // Real Product Master Specifications (pack_size, pack_config_units, packaging_type,
-    // product_form, selling_format, shelf_life, storage_type, fssai_license_no, manufacturer)
-    for (const masterSpec of extractProductMasterSpecs(activeProduct, details)) {
-      add(masterSpec.label, masterSpec.value);
     }
+    return urls;
+  }, [cart, allProducts, carouselItems, resolveImage]);
 
-    // Fallback pack size from unitLabel when pack_size was not explicitly set
-    if (!seen.has("pack size") && unitLabel) {
-      add("Pack Size", unitLabel);
-    }
-    add("Brand", brandName);
-
-    if (categoryName) {
-      const subCat = (activeProduct.sub_category || "").trim();
-      add(
-        "Category",
-        subCat && subCat.toLowerCase() !== categoryName.toLowerCase()
-          ? `${categoryName} · ${subCat}`
-          : categoryName,
-      );
-    }
-
-    const explicitDietary =
-      details.dietary_type ??
-      details.diet_type ??
-      details.food_type ??
-      (details.is_veg === true || details.veg === true
-        ? "Vegetarian"
-        : details.is_veg === false || details.veg === false
-          ? "Non-Vegetarian"
-          : null);
-    add("Dietary Type", explicitDietary);
-
-    const nutritionObj =
-      details.nutrition && typeof details.nutrition === "object" && !Array.isArray(details.nutrition)
-        ? (details.nutrition as Record<string, unknown>)
-        : details.nutritional_info &&
-            typeof details.nutritional_info === "object" &&
-            !Array.isArray(details.nutritional_info)
-          ? (details.nutritional_info as Record<string, unknown>)
-          : null;
-
-    add("Calories", details.calories ?? details.energy ?? nutritionObj?.calories ?? nutritionObj?.energy);
-    add("Protein", details.protein ?? nutritionObj?.protein);
-    add("Carbs", details.carbs ?? details.carbohydrates ?? nutritionObj?.carbs ?? nutritionObj?.carbohydrates);
-    add("Total Fat", details.fat ?? details.total_fat ?? nutritionObj?.fat ?? nutritionObj?.total_fat);
-    add("Sugar", details.sugar ?? nutritionObj?.sugar);
-
-    if (typeof details.nutritional_info === "string") add("Nutrition", details.nutritional_info);
-    else if (typeof details.nutrition_info === "string") add("Nutrition", details.nutrition_info);
-    else if (typeof details.nutrition === "string") add("Nutrition", details.nutrition);
-
-    add("Origin", details.country_of_origin ?? details.origin ?? details.made_in);
-
-    if (returnsEnabled) {
-      add("Return Policy", itemReturnable ? `${itemReturnWindowDays}-day easy returns` : "Non-Returnable");
-    } else if (activeProduct.is_returnable === false) {
-      add("Return Policy", "Non-Returnable");
-    }
-
-    add("SKU", activeProduct.sku);
-
-    return rows;
-  }, [
-    activeProduct,
-    unitLabel,
-    brandName,
-    categoryName,
-    details,
-    returnsEnabled,
-    itemReturnable,
-    itemReturnWindowDays,
-  ]);
-
-  const ingredientsText =
-    typeof details.ingredients === "string" ? details.ingredients.trim() : "";
-
-  const liveRatingOverride = liveRatingByItemId[activeProduct.id];
-  const ratingInfo = {
-    avg:
-      liveRatingOverride?.avg ??
-      (typeof activeProduct.avg_rating === "number" && Number.isFinite(activeProduct.avg_rating)
-        ? activeProduct.avg_rating
-        : 0),
-    count:
-      liveRatingOverride?.count ??
-      (typeof activeProduct.review_count === "number" && Number.isFinite(activeProduct.review_count)
-        ? activeProduct.review_count
-        : 0),
-  };
-  const handlePeekReviewsUpdated = useCallback(
-    (summary: { avg_rating: number; review_count: number }) => {
-      setLiveRatingByItemId((prev) => ({
-        ...prev,
-        [activeProduct.id]: { avg: summary.avg_rating, count: summary.review_count },
-      }));
-      onRatingUpdated?.(activeProduct.id, summary.avg_rating, summary.review_count);
-    },
-    [activeProduct.id, onRatingUpdated],
-  );
-  const isFav = wishlistIds.includes(activeProduct.id);
-  const canWishlist = showWishlist && Boolean(onToggleWishlist);
+  // Colors: crisp emerald for cart CTA / highlights + brand accent for secondary touches
+  const primary = brandPrimaryColor?.trim() || "#16803C";
+  const actionGreen = "#16803C";
+  const buttonColor = ctaColor?.trim() || actionGreen;
   const cleanedEta = (deliveryEtaLabel || "").trim();
+  const canWishlist = showWishlist && Boolean(onToggleWishlist);
 
-  // Clean performance-first color tokens (no heavy gradients / glassmorphism)
-  const stageBgClass = darkMode ? "bg-[#1E2330]" : "bg-[#F7F6F3]";
-  const mintBadgeClass = darkMode
-    ? "bg-[#102B1E] border border-[#2F9E66]/70 text-[#7AE2A8]"
-    : "bg-[#EBF9F1] border border-[#2F9E66]/55 text-[#146C43]";
-  const softAccentBg = darkMode
-    ? `color-mix(in srgb, ${primary} 18%, #151923)`
-    : `color-mix(in srgb, ${primary} 10%, #ffffff)`;
-  const softAccentBorder = darkMode
-    ? `color-mix(in srgb, ${primary} 36%, #2a303c)`
-    : `color-mix(in srgb, ${primary} 26%, #e2e8f0)`;
-  const variantActiveBg = darkMode
-    ? `color-mix(in srgb, ${primary} 16%, #1C212E)`
-    : primary.toLowerCase() === "#f26b21" || primary.toLowerCase() === "#c84b1f"
-      ? "#FFF4EE"
-      : `color-mix(in srgb, ${primary} 9%, #FFF8F5)`;
-
-  const triggerCartPulse = () => {
-    setCartPulseSeq((s) => s + 1);
-  };
-
-  const triggerMaxStockHint = () => {
-    setMaxStockToast(true);
-    if (maxStockTimerRef.current) clearTimeout(maxStockTimerRef.current);
-    maxStockTimerRef.current = setTimeout(() => setMaxStockToast(false), 1800);
-  };
-
-  const handleShare = () => {
-    if (typeof window === "undefined") return;
-    const shareUrl = window.location.href;
-    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-      void navigator.share({ title: displayName, url: shareUrl }).catch(() => null);
-    } else if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(shareUrl).catch(() => null);
-      setCopiedShare(true);
-      window.setTimeout(() => setCopiedShare(false), 1800);
-    }
-  };
-
-  const expandToFull = useCallback(() => {
-    setPullVisualY(0);
-    setExpanded((prev) => {
-      if (prev) return prev;
-      lastExpandAtRef.current = Date.now();
-      return true;
-    });
-  }, []);
-
-  const collapseToPeek = useCallback(() => {
-    if (Date.now() - lastExpandAtRef.current < 380) return;
-    setPullVisualY(0);
-    setExpanded((prev) => {
-      if (!prev) return prev;
-      prevBodyScrollTopRef.current = 0;
-      wheelAccumRef.current = 0;
-      if (scrollRef.current) {
-        scrollRef.current.scrollTo({ top: 0, behavior: "auto" });
-      }
-      return false;
-    });
-  }, []);
-
-  const handleToggleExpand = useCallback(() => {
-    if (expanded) {
-      collapseToPeek();
-    } else {
-      expandToFull();
-    }
-  }, [expanded, collapseToPeek, expandToFull]);
-
-  // Scrolling downward inside the floating peek card smoothly expands into full-screen
-  const handleBodyScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const nextTop = el.scrollTop;
-    const scrollingDown = nextTop > prevBodyScrollTopRef.current;
-    prevBodyScrollTopRef.current = nextTop;
-    if (!expanded && scrollingDown && nextTop >= 26) {
-      expandToFull();
-    }
-  };
-
-  // Mouse wheel / trackpad:
-  // - In peek mode: scroll down -> expand into full-screen (works on short content too)
-  // - In full-screen mode: scroll down/up past top (deltaY < 0 at scrollTop <= 2) -> return to product switcher
-  const handleBodyWheel = (e: WheelEvent<HTMLDivElement>) => {
-    const el = scrollRef.current;
-    if (!expanded) {
-      if (e.deltaY > 0) {
-        wheelAccumRef.current += e.deltaY;
-        if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
-        wheelResetTimerRef.current = setTimeout(() => {
-          wheelAccumRef.current = 0;
-        }, 320);
-        if (wheelAccumRef.current >= 28) {
-          wheelAccumRef.current = 0;
-          expandToFull();
-        }
-      } else if (e.deltaY < 0) {
-        wheelAccumRef.current = 0;
-      }
-      return;
-    }
-
-    const atTop = !el || el.scrollTop <= 2;
-    if (atTop && e.deltaY < 0) {
-      wheelAccumRef.current += e.deltaY;
-      if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
-      wheelResetTimerRef.current = setTimeout(() => {
-        wheelAccumRef.current = 0;
-      }, 320);
-      if (wheelAccumRef.current <= -28) {
-        wheelAccumRef.current = 0;
-        if (carouselItems.length > 1) {
-          collapseToPeek();
-        } else {
-          requestClose();
-        }
-      }
-    } else if (e.deltaY > 0) {
-      wheelAccumRef.current = 0;
-    }
-  };
-
-  // Card / Info Zone Touch Gestures:
-  // - Vertical pull up at bottom/handle -> expand full-screen
-  // - Vertical pull down at top/handle -> collapse from full-screen OR close from peek
-  // - Horizontal swipe on product info zone (outside variant scroller) -> switch sibling products
-  const handleCardTouchStart = (e: TouchEvent<HTMLDivElement>, fromHandle = false) => {
-    if (e.touches.length !== 1) return;
-    const el = scrollRef.current;
-    const t = e.touches[0];
-    const targetEl = e.target as HTMLElement | null;
-    const insideHorizontalScroller = Boolean(targetEl?.closest('[data-no-product-swipe="true"]'));
-    const startedAtTop = !el || el.scrollTop <= 2;
-    const startedAtBottom = !el || el.scrollTop + el.clientHeight >= el.scrollHeight - 6;
-    bodyTouchRef.current = {
-      x: t.clientX,
-      y: t.clientY,
-      startedAtTop,
-      startedAtBottom,
-      fromHandle,
-      insideHorizontalScroller,
-      locked: null,
-    };
-  };
-
-  const handleCardTouchMove = (e: TouchEvent<HTMLDivElement>) => {
-    if (!bodyTouchRef.current || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - bodyTouchRef.current.x;
-    const dy = t.clientY - bodyTouchRef.current.y;
-
-    if (!bodyTouchRef.current.locked) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      bodyTouchRef.current.locked =
-        Math.abs(dx) > Math.abs(dy) * 1.15 ? "horizontal" : "vertical";
-    }
-
-    if (bodyTouchRef.current.locked !== "vertical") return;
-
-    if (!expanded) {
-      if (dy < 0 && (bodyTouchRef.current.startedAtBottom || bodyTouchRef.current.fromHandle)) {
-        setPullVisualY(Math.max(-40, dy * 0.32));
-      } else if (dy > 0 && (bodyTouchRef.current.startedAtTop || bodyTouchRef.current.fromHandle)) {
-        setPullVisualY(Math.min(68, dy * 0.42));
-      }
-    } else if (dy > 0 && (bodyTouchRef.current.startedAtTop || bodyTouchRef.current.fromHandle)) {
-      setPullVisualY(Math.min(54, dy * 0.34));
-    }
-  };
-
-  const handleCardTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    if (!bodyTouchRef.current || e.changedTouches.length === 0) {
-      bodyTouchRef.current = null;
-      setPullVisualY(0);
-      return;
-    }
-    const start = bodyTouchRef.current;
-    bodyTouchRef.current = null;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    setPullVisualY(0);
-
-    if (start.locked === "vertical" && Math.abs(dy) > Math.abs(dx) * 1.15) {
-      if (!expanded) {
-        if (dy < -36) {
-          expandToFull();
-        } else if (dy > 88 && (start.startedAtTop || start.fromHandle)) {
-          requestClose();
-        }
-      } else if (dy > 42 && (start.startedAtTop || start.fromHandle)) {
-        if (carouselItems.length > 1) {
-          collapseToPeek();
-        } else {
-          requestClose();
-        }
-      }
-      return;
-    }
-
-    // Horizontal swipe on product info zone switches sibling products
-    if (
-      start.locked === "horizontal" &&
-      !expanded &&
-      !start.insideHorizontalScroller &&
-      carouselItems.length > 1 &&
-      Math.abs(dx) >= 54 &&
-      Math.abs(dx) > Math.abs(dy) * 1.25
-    ) {
-      const cur = activeCarouselIndex >= 0 ? activeCarouselIndex : 0;
-      if (dx < 0) {
-        const nextIdx = (cur + 1) % carouselItems.length;
-        selectSibling(carouselItems[nextIdx], 1);
-      } else {
-        const prevIdx = (cur - 1 + carouselItems.length) % carouselItems.length;
-        selectSibling(carouselItems[prevIdx], -1);
-      }
-    }
-  };
-
-  // Gallery Stage Touch Gestures: intent-locked horizontal swipe so it NEVER conflicts with scroll or product switching
-  const handleStageTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (gallery.length <= 1 || e.touches.length !== 1) return;
-    stageTouchRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
-      locked: null,
-    };
-  };
-
-  const handleStageTouchMove = (e: TouchEvent<HTMLDivElement>) => {
-    if (gallery.length <= 1 || !stageTouchRef.current || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - stageTouchRef.current.x;
-    const dy = e.touches[0].clientY - stageTouchRef.current.y;
-
-    if (!stageTouchRef.current.locked) {
-      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      stageTouchRef.current.locked =
-        Math.abs(dx) > Math.abs(dy) * 1.1 ? "horizontal" : "vertical";
-    }
-
-    if (stageTouchRef.current.locked === "horizontal") {
-      e.stopPropagation();
-      setStageDragX(Math.max(-68, Math.min(68, dx * 0.42)));
-    }
-  };
-
-  const handleStageTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    if (gallery.length <= 1 || !stageTouchRef.current || e.changedTouches.length === 0) {
-      stageTouchRef.current = null;
-      setStageDragX(0);
-      return;
-    }
-    const start = stageTouchRef.current;
-    stageTouchRef.current = null;
-    setStageDragX(0);
-
-    if (start.locked !== "horizontal") return;
-    e.stopPropagation();
-
-    const t = e.changedTouches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    if (Math.abs(dx) >= 34 && Math.abs(dx) > Math.abs(dy) * 1.1) {
-      justSwipedStageRef.current = true;
-      window.setTimeout(() => {
-        justSwipedStageRef.current = false;
-      }, 240);
-      if (dx < 0) {
-        setActiveImageIdx((prev) => (prev + 1) % gallery.length);
-      } else {
-        setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
-      }
-    }
-  };
-
-  // Fullscreen Lightbox Pinch-to-Zoom, Double-Tap, Pan & Swipe
   const openLightbox = () => {
-    if (justSwipedStageRef.current || !currentImgUrl || isCurrentImgBroken) return;
+    if (justSwipedStageRef.current || !activeCurrentImgUrl || isActiveImgBroken) return;
     setLightboxZoom(1);
     setLightboxPan({ x: 0, y: 0 });
     setLightboxOpen(true);
@@ -1298,6 +742,138 @@ export function InstamartProductPeekModal({
     setLightboxPan({ x: 0, y: 0 });
   };
 
+  const handleShare = (name: string) => {
+    if (typeof window === "undefined") return;
+    const shareUrl = window.location.href;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      void navigator.share({ title: name, url: shareUrl }).catch(() => null);
+    } else if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(shareUrl).catch(() => null);
+      setCopiedShare(true);
+      window.setTimeout(() => setCopiedShare(false), 1800);
+    }
+  };
+
+  const handleCopyCoupon = (code: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(code).catch(() => null);
+    }
+    setCopiedCouponCode(code);
+    window.setTimeout(() => setCopiedCouponCode((prev) => (prev === code ? null : prev)), 1800);
+  };
+
+  const triggerCartPulse = () => setCartPulseSeq((s) => s + 1);
+  const triggerMaxStockHint = () => {
+    setMaxStockToast(true);
+    if (maxStockTimerRef.current) clearTimeout(maxStockTimerRef.current);
+    maxStockTimerRef.current = setTimeout(() => setMaxStockToast(false), 1800);
+  };
+
+  // Vertical pull-up (expand) / pull-down (dismiss) gesture on active card
+  const handleVerticalTouchStart = (e: TouchEvent<HTMLDivElement>, fromHandle: boolean) => {
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const targetScroll = (e.currentTarget as HTMLElement).scrollTop;
+    cardDragRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      fromHandle,
+      startedAtTop: fromHandle || targetScroll <= 2,
+      locked: null,
+    };
+  };
+
+  const handleVerticalTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (!cardDragRef.current || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - cardDragRef.current.x;
+    const dy = t.clientY - cardDragRef.current.y;
+
+    if (!cardDragRef.current.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      cardDragRef.current.locked = Math.abs(dy) > Math.abs(dx) * 1.2 ? "vertical" : "horizontal";
+    }
+    if (cardDragRef.current.locked !== "vertical") return;
+
+    if (dy < 0 && cardDragRef.current.fromHandle) {
+      setPullVisualY(Math.max(-44, dy * 0.36));
+    } else if (dy > 0 && cardDragRef.current.startedAtTop) {
+      setPullVisualY(Math.min(72, dy * 0.42));
+    }
+  };
+
+  const handleVerticalTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (!cardDragRef.current || e.changedTouches.length === 0) {
+      cardDragRef.current = null;
+      setPullVisualY(0);
+      return;
+    }
+    const start = cardDragRef.current;
+    cardDragRef.current = null;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    setPullVisualY(0);
+
+    if (start.locked === "vertical" && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      if (dy < -42 && start.fromHandle) {
+        expandToFull();
+      } else if (dy > 84 && start.startedAtTop) {
+        requestClose();
+      }
+    }
+  };
+
+  // Multi-image swipe inside active card stage (only claims horizontal swipe if item has >1 image)
+  const handleStageTouchStart = (e: TouchEvent<HTMLDivElement>, galleryLen: number) => {
+    if (galleryLen <= 1 || e.touches.length !== 1) return;
+    gallerySwipeRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      locked: null,
+    };
+  };
+
+  const handleStageTouchMove = (e: TouchEvent<HTMLDivElement>, galleryLen: number) => {
+    if (galleryLen <= 1 || !gallerySwipeRef.current || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - gallerySwipeRef.current.x;
+    const dy = e.touches[0].clientY - gallerySwipeRef.current.y;
+    if (!gallerySwipeRef.current.locked) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      gallerySwipeRef.current.locked = Math.abs(dx) > Math.abs(dy) * 1.1 ? "horizontal" : "vertical";
+    }
+    if (gallerySwipeRef.current.locked === "horizontal") {
+      e.stopPropagation();
+    }
+  };
+
+  const handleStageTouchEnd = (
+    e: TouchEvent<HTMLDivElement>,
+    itemId: string,
+    galleryLen: number,
+    curIdx: number,
+  ) => {
+    if (galleryLen <= 1 || !gallerySwipeRef.current || e.changedTouches.length === 0) {
+      gallerySwipeRef.current = null;
+      return;
+    }
+    const start = gallerySwipeRef.current;
+    gallerySwipeRef.current = null;
+    if (start.locked !== "horizontal") return;
+    e.stopPropagation();
+
+    const dx = e.changedTouches[0].clientX - start.x;
+    if (Math.abs(dx) >= 32) {
+      justSwipedStageRef.current = true;
+      window.setTimeout(() => {
+        justSwipedStageRef.current = false;
+      }, 220);
+      const nextIdx = dx < 0 ? (curIdx + 1) % galleryLen : (curIdx - 1 + galleryLen) % galleryLen;
+      setImageIdxByProductId((prev) => ({ ...prev, [itemId]: nextIdx }));
+    }
+  };
+
+  // Lightbox touch handlers
   const handleLightboxTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2) {
       lightboxPanRef.current = null;
@@ -1322,10 +898,14 @@ export function InstamartProductPeekModal({
         return;
       }
       lightboxLastTapRef.current = now;
-
       const t = e.touches[0];
       if (lightboxZoom > 1.05) {
-        lightboxPanRef.current = { x: t.clientX, y: t.clientY, panX: lightboxPan.x, panY: lightboxPan.y };
+        lightboxPanRef.current = {
+          x: t.clientX,
+          y: t.clientY,
+          panX: lightboxPan.x,
+          panY: lightboxPan.y,
+        };
         lightboxSwipeRef.current = null;
       } else {
         lightboxSwipeRef.current = { x: t.clientX, y: t.clientY };
@@ -1350,1246 +930,1032 @@ export function InstamartProductPeekModal({
     if (e.touches.length === 1 && lightboxPanRef.current && lightboxZoom > 1.05) {
       const t = e.touches[0];
       const maxPan = (lightboxZoom - 1) * 165;
-      const nextX = Math.max(-maxPan, Math.min(maxPan, lightboxPanRef.current.panX + (t.clientX - lightboxPanRef.current.x)));
-      const nextY = Math.max(-maxPan, Math.min(maxPan, lightboxPanRef.current.panY + (t.clientY - lightboxPanRef.current.y)));
-      setLightboxPan({ x: nextX, y: nextY });
+      setLightboxPan({
+        x: Math.max(-maxPan, Math.min(maxPan, lightboxPanRef.current.panX + (t.clientX - lightboxPanRef.current.x))),
+        y: Math.max(-maxPan, Math.min(maxPan, lightboxPanRef.current.panY + (t.clientY - lightboxPanRef.current.y))),
+      });
     }
   };
 
   const handleLightboxTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length < 2) {
-      lightboxPinchRef.current = null;
-    }
+    if (e.touches.length < 2) lightboxPinchRef.current = null;
     if (e.touches.length === 0) {
       lightboxPanRef.current = null;
-      if (lightboxSwipeRef.current && lightboxZoom <= 1.05 && gallery.length > 1 && e.changedTouches.length > 0) {
+      if (
+        lightboxSwipeRef.current &&
+        lightboxZoom <= 1.05 &&
+        activeGallery.length > 1 &&
+        e.changedTouches.length > 0
+      ) {
         const dx = e.changedTouches[0].clientX - lightboxSwipeRef.current.x;
         const dy = e.changedTouches[0].clientY - lightboxSwipeRef.current.y;
         if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-          if (dx < 0) {
-            setActiveImageIdx((prev) => (prev + 1) % gallery.length);
-          } else {
-            setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
-          }
+          const nextIdx =
+            dx < 0
+              ? (activeSafeImageIdx + 1) % activeGallery.length
+              : (activeSafeImageIdx - 1 + activeGallery.length) % activeGallery.length;
+          setImageIdxByProductId((prev) => ({ ...prev, [activeProduct.id]: nextIdx }));
         }
       }
       lightboxSwipeRef.current = null;
     }
   };
 
-  // Fixed Bottom Purchase Bar Actions
-  const handleFooterAddClick = () => {
-    if (outOfStock) return;
-    if (isFashion && onSelectFashionSize && fashionSizes.length > 0) {
-      popModalHistoryEntry("replace");
-      onClose();
-      onSelectFashionSize(activeProduct);
-      return;
-    }
-    triggerCartPulse();
-    onAddQty(activeProduct, 1);
-  };
+  // =========================================================================
+  // EXPANDED FULL-SCREEN VIEW -> NATIVE <StorefrontProductDetailView>
+  // =========================================================================
+  if (expanded) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={localizeProductName(activeProduct, selectedLanguage)}
+        className={`fixed inset-0 z-[75] overflow-y-auto overscroll-contain ${
+          darkMode ? "bg-[#0F1115] text-white" : "bg-white text-slate-900"
+        }`}
+      >
+        <StorefrontProductDetailView
+          product={activeProduct}
+          allProducts={allProducts}
+          relatedProducts={carouselItems.filter((c) => c.id !== activeProduct.id)}
+          storeName={storeName}
+          storeSlug={resolvedSlug}
+          brandPrimaryColor={primary}
+          darkMode={darkMode}
+          hasCustomPageBackground={hasCustomPageBackground}
+          onlineSettings={onlineSettings}
+          deliveryEtaLabel={deliveryEtaLabel}
+          qtyInCart={cart?.[activeProduct.id] ?? 0}
+          totalCartCount={resolvedCartCount}
+          wishlistIds={wishlistIds}
+          showWishlist={showWishlist}
+          showMrpStrike={showMrpStrike}
+          showDiscountBadge={showDiscountBadge}
+          lowStockThreshold={lowStockThreshold}
+          selectedLanguage={selectedLanguage}
+          tryonEnabled={tryonEnabled}
+          enableDarkModeToggle={enableDarkModeToggle}
+          onToggleDarkMode={onToggleDarkMode}
+          formatPrice={formatPrice}
+          resolveImage={resolveImage}
+          onBack={() => {
+            if (carouselItems.length > 1) {
+              collapseToPeek();
+            } else {
+              requestClose();
+            }
+          }}
+          onAddQty={onAddQty}
+          onBuyNow={onBuyNow}
+          onOpenCart={
+            onOpenCart
+              ? () => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onOpenCart();
+                }
+              : undefined
+          }
+          onToggleWishlist={onToggleWishlist}
+          onSelectProduct={(nextItem) => {
+            setActiveProduct(nextItem);
+          }}
+          onSelectCategory={
+            onSelectCategory
+              ? (cat) => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onSelectCategory(cat);
+                }
+              : undefined
+          }
+          onSelectBrand={
+            onSelectBrand
+              ? (brand) => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onSelectBrand(brand);
+                }
+              : undefined
+          }
+          onOpenTryOn={
+            onOpenTryOn
+              ? (item) => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onOpenTryOn(item);
+                }
+              : undefined
+          }
+          onSelectFashionSize={
+            onSelectFashionSize
+              ? (item) => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onSelectFashionSize(item);
+                }
+              : undefined
+          }
+          isSignedIn={isSignedIn}
+          customerAddresses={customerAddresses}
+          onRequestSignIn={
+            onRequestSignIn
+              ? () => {
+                  popModalHistoryEntry("replace");
+                  onClose();
+                  onRequestSignIn();
+                }
+              : undefined
+          }
+          onRatingUpdated={onRatingUpdated}
+        />
+      </div>
+    );
+  }
 
-  const handleFooterDecrement = () => {
-    triggerCartPulse();
-    setMaxStockToast(false);
-    onUpdateCartQty(activeProduct.id, -1);
-  };
-
-  const handleFooterIncrement = () => {
-    if (atStockCap) {
-      triggerMaxStockHint();
-      return;
-    }
-    triggerCartPulse();
-    onUpdateCartQty(activeProduct.id, 1);
-  };
-
-  const hasCarousel = carouselItems.length > 1;
-  const brandOrStoreLabel = brandName || storeName.trim();
-
+  // =========================================================================
+  // BLINKIT-STYLE HORIZONTAL PEEKING QUICK-SHEET CAROUSEL
+  // =========================================================================
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={displayName}
+      aria-label={localizeProductName(activeProduct, selectedLanguage)}
       onClick={(e) => {
-        if (!expanded && e.target === e.currentTarget) {
-          requestClose();
-        }
+        if (e.target === e.currentTarget) requestClose();
       }}
-      className={`fixed inset-0 z-[75] flex flex-col items-center justify-center transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-        expanded
-          ? "p-0 bg-black/75"
-          : "px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/70"
-      } ${closing ? "opacity-0" : "opacity-100"}`}
+      className={`fixed inset-0 z-[75] flex flex-col justify-end bg-black/65 backdrop-blur-[2px] transition-opacity duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        closing ? "opacity-0" : "opacity-100"
+      }`}
     >
-      {/* ==================================================================== */}
-      {/* MAIN FLOATING / EXPANDABLE INSTAMART PRODUCT CONTAINER               */}
-      {/* ==================================================================== */}
+      {/* Floating Top Dismiss Scrim Spacer */}
       <div
-        style={
-          pullVisualY !== 0
-            ? { transform: `translate3d(0, ${pullVisualY}px, 0)` }
-            : undefined
-        }
-        className={`relative flex flex-col overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          expanded
-            ? "h-[100dvh] w-full max-w-[100vw] max-h-none rounded-none border-0 shadow-none"
-            : `sf-peek-enter w-full max-w-[440px] ${
-                hasCarousel ? "max-h-[calc(100dvh-134px)]" : "max-h-[86dvh]"
-              } rounded-[24px] shadow-[0_18px_40px_-14px_rgba(0,0,0,0.38)] ${
-                closing ? "scale-95 opacity-0" : "scale-100 opacity-100"
-              }`
-        } ${
-          darkMode
-            ? "bg-[#151923] text-[#F3F5F8] border border-white/10"
-            : "bg-white text-slate-900 border border-black/[0.08]"
-        }`}
+        onClick={requestClose}
+        className="flex-1 min-h-[24px] w-full flex items-end justify-center pb-2.5"
       >
-        {/* Minimal Consistent Top Bar Inside Container */}
-        <div
-          onTouchStart={(e) => handleCardTouchStart(e, true)}
-          onTouchMove={handleCardTouchMove}
-          onTouchEnd={handleCardTouchEnd}
-          className={`relative z-20 flex shrink-0 items-center justify-between px-3.5 pb-2 ${
-            expanded ? "pt-[max(0.75rem,env(safe-area-inset-top))]" : "pt-3"
-          } ${stageBgClass}`}
-        >
-          {/* Left: Minimal Outline ChevronDown Close */}
-          <button
-            type="button"
-            onClick={requestClose}
-            aria-label="Close product viewer"
-            className={`grid size-9 cursor-pointer place-items-center rounded-xl border transition active:scale-92 ${
-              darkMode
-                ? "border-white/12 bg-[#151923] text-white hover:bg-[#1E2433]"
-                : "border-black/[0.08] bg-white text-slate-800 hover:bg-slate-50"
-            }`}
-          >
-            <ChevronDown size={19} strokeWidth={2.2} />
-          </button>
-
-          {/* Center: Clean Drag Handle (zero text pills like "Browse more" in full view) */}
-          {expanded ? (
-            <div
-              aria-hidden="true"
-              className="flex h-8 items-center justify-center px-3"
-            >
-              <span
-                className={`h-1 w-10 rounded-full ${
-                  darkMode ? "bg-white/20" : "bg-black/15"
-                }`}
-              />
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleToggleExpand}
-              aria-label="Expand full screen"
-              title="Expand full screen"
-              className="flex h-8 cursor-pointer items-center justify-center rounded-xl px-3 transition active:scale-95"
-            >
-              <span
-                className={`h-1 w-10 rounded-full transition ${
-                  darkMode ? "bg-white/25 hover:bg-white/40" : "bg-black/20 hover:bg-black/35"
-                }`}
-              />
-            </button>
-          )}
-
-          {/* Right: Wishlist (Heart) & Share2 */}
-          <div className="flex items-center gap-1.5">
-            {canWishlist && onToggleWishlist ? (
-              <button
-                type="button"
-                onClick={() => onToggleWishlist(activeProduct.id)}
-                aria-label={isFav ? "Remove from wishlist" : "Save to wishlist"}
-                aria-pressed={isFav}
-                className={`grid size-9 cursor-pointer place-items-center rounded-xl border transition active:scale-92 ${
-                  isFav
-                    ? darkMode
-                      ? "border-rose-800/70 bg-rose-950/60 text-rose-400"
-                      : "border-rose-200 bg-rose-50 text-rose-500"
-                    : darkMode
-                      ? "border-white/12 bg-[#151923] text-slate-200 hover:bg-[#1E2433]"
-                      : "border-black/[0.08] bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                <Heart size={16} strokeWidth={2.1} className={isFav ? "fill-rose-500 text-rose-500" : ""} />
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              onClick={handleShare}
-              aria-label="Share product"
-              className={`grid size-9 cursor-pointer place-items-center rounded-xl border transition active:scale-92 ${
-                darkMode
-                  ? "border-white/12 bg-[#151923] text-slate-200 hover:bg-[#1E2433]"
-                  : "border-black/[0.08] bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {copiedShare ? (
-                <Check size={16} strokeWidth={2.4} style={{ color: primary }} />
-              ) : (
-                <Share2 size={16} strokeWidth={2.1} />
-              )}
-            </button>
+        {carouselItems.length > 1 ? (
+          <div className="pointer-events-none inline-flex items-center gap-1.5 rounded-full bg-black/45 px-3 py-1 text-[11px] font-semibold text-white/90 tabular-nums">
+            <span>
+              {activeCarouselIndex + 1} / {carouselItems.length}
+            </span>
+            <span className="opacity-65">· Swipe to browse</span>
           </div>
-        </div>
-
-        {/* ================================================================== */}
-        {/* SCROLLABLE PRODUCT VIEWER BODY (GALLERY + COMPLETE REAL DETAILS)   */}
-        {/* ================================================================== */}
-        <div
-          ref={scrollRef}
-          onScroll={handleBodyScroll}
-          onWheel={handleBodyWheel}
-          onTouchStart={(e) => handleCardTouchStart(e, false)}
-          onTouchMove={handleCardTouchMove}
-          onTouchEnd={handleCardTouchEnd}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-none"
-        >
-          <div
-            key={`${activeProduct.id}-${swapSeq}`}
-            style={{ "--sf-swap-x": `${swapOffsetPx}px` } as CSSProperties}
-            className="sf-peek-swap"
-          >
-            {/* SECTION 2B: LARGE UNCROPPED MULTI-IMAGE PRODUCT GALLERY */}
-            <div
-              onTouchStart={handleStageTouchStart}
-              onTouchMove={handleStageTouchMove}
-              onTouchEnd={handleStageTouchEnd}
-              className={`relative px-3 pb-3.5 pt-1 select-none ${stageBgClass}`}
-            >
-              {/* Top-left Discount Badge */}
-              {!outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
-                <span
-                  className={`pointer-events-none absolute left-4 top-2 z-10 rounded-lg px-2 py-0.5 text-[10.5px] font-extrabold tabular-nums ${mintBadgeClass}`}
-                >
-                  {discountPct}% OFF
-                </span>
-              ) : null}
-
-              {/* Dominant Uncropped Gallery Stage (h-[270px] sm:h-[310px], p-3, object-contain) */}
-              <div
-                onClick={openLightbox}
-                role={currentImgUrl && !isCurrentImgBroken ? "button" : undefined}
-                tabIndex={currentImgUrl && !isCurrentImgBroken ? 0 : undefined}
-                onKeyDown={(e) => {
-                  if ((e.key === "Enter" || e.key === " ") && currentImgUrl && !isCurrentImgBroken) {
-                    e.preventDefault();
-                    openLightbox();
-                  }
-                }}
-                aria-label={
-                  currentImgUrl && !isCurrentImgBroken
-                    ? `Zoom ${displayName} image`
-                    : undefined
-                }
-                className={`relative mx-auto flex h-[270px] sm:h-[310px] w-full items-center justify-center p-3 overflow-hidden ${
-                  currentImgUrl && !isCurrentImgBroken ? "cursor-zoom-in" : ""
-                }`}
-              >
-                {/* Loading Skeleton Shimmer (Zero Layout Shift) */}
-                {currentImgUrl && !isCurrentImgBroken && !isCurrentImgLoaded ? (
-                  <div
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute inset-4 rounded-2xl animate-pulse ${
-                      darkMode ? "bg-white/[0.06]" : "bg-black/[0.05]"
-                    }`}
-                  />
-                ) : null}
-
-                {currentImgUrl && !isCurrentImgBroken ? (
-                  <div
-                    key={currentImgKey}
-                    style={
-                      stageDragX !== 0
-                        ? { transform: `translate3d(${stageDragX}px, 0, 0)` }
-                        : undefined
-                    }
-                    className="sf-gallery-img-in flex h-full w-full items-center justify-center transition-transform duration-150"
-                  >
-                    <img
-                      ref={stageImgRef}
-                      src={currentImgUrl}
-                      alt={displayName}
-                      draggable={false}
-                      onLoad={() =>
-                        setLoadedImgKeys((prev) =>
-                          prev[currentImgKey] ? prev : { ...prev, [currentImgKey]: true },
-                        )
-                      }
-                      onError={() =>
-                        setBrokenImgKeys((prev) => ({
-                          ...prev,
-                          [currentImgKey]: true,
-                        }))
-                      }
-                      className={`max-h-full max-w-full object-contain transition-opacity duration-200 ${
-                        isCurrentImgLoaded ? "opacity-100" : "opacity-0"
-                      } ${darkMode ? "rounded-xl" : "mix-blend-multiply"} ${
-                        outOfStock ? "grayscale opacity-50" : ""
-                      }`}
-                    />
-                  </div>
-                ) : (
-                  <Package size={64} className={darkMode ? "text-slate-600" : "text-slate-400"} />
-                )}
-
-                {/* Subtle Tap-to-Zoom Affordance */}
-                {currentImgUrl && !isCurrentImgBroken ? (
-                  <span
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute bottom-2 right-2 z-10 grid size-7 place-items-center rounded-lg border ${
-                      darkMode
-                        ? "border-white/10 bg-[#151923]/90 text-slate-300"
-                        : "border-black/[0.06] bg-white/90 text-slate-600"
-                    }`}
-                  >
-                    <ZoomIn size={13.5} strokeWidth={2.2} />
-                  </span>
-                ) : null}
-
-                {/* Prev / Next Arrows when gallery.length > 1 */}
-                {gallery.length > 1 ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
-                      }}
-                      aria-label="Previous image"
-                      className={`absolute left-1 top-1/2 z-10 grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-xl border transition active:scale-90 ${
-                        darkMode
-                          ? "border-white/12 bg-[#151923]/95 text-white hover:bg-[#1E2433]"
-                          : "border-black/[0.08] bg-white/95 text-slate-900 hover:bg-white"
-                      }`}
-                    >
-                      <ChevronLeft size={16} strokeWidth={2.4} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveImageIdx((prev) => (prev + 1) % gallery.length);
-                      }}
-                      aria-label="Next image"
-                      className={`absolute right-1 top-1/2 z-10 grid size-8 -translate-y-1/2 cursor-pointer place-items-center rounded-xl border transition active:scale-90 ${
-                        darkMode
-                          ? "border-white/12 bg-[#151923]/95 text-white hover:bg-[#1E2433]"
-                          : "border-black/[0.08] bg-white/95 text-slate-900 hover:bg-white"
-                      }`}
-                    >
-                      <ChevronRight size={16} strokeWidth={2.4} />
-                    </button>
-                  </>
-                ) : null}
-              </div>
-
-              {/* Clean Gallery Pagination Dots */}
-              {gallery.length > 1 ? (
-                <div className="mt-1 flex items-center justify-center gap-1.5">
-                  {gallery.map((imgUrl, idx) => (
-                    <button
-                      key={`${imgUrl}-${idx}`}
-                      type="button"
-                      onClick={() => setActiveImageIdx(idx)}
-                      aria-label={`View image ${idx + 1} of ${gallery.length}`}
-                      style={safeImageIdx === idx ? { backgroundColor: primary } : undefined}
-                      className={`h-1.5 rounded-full transition-all duration-200 cursor-pointer ${
-                        safeImageIdx === idx
-                          ? "w-5"
-                          : darkMode
-                            ? "w-1.5 bg-white/25 hover:bg-white/45"
-                            : "w-1.5 bg-black/20 hover:bg-black/40"
-                      }`}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-
-            {/* ============================================================== */}
-            {/* SECTION 2C & 2D: COMPLETE SCROLLABLE PRODUCT INFORMATION       */}
-            {/* ============================================================== */}
-            <div className="px-4 pt-4 pb-5 space-y-4">
-              {/* Brand / Store + Category + ETA + Rating Meta Strip */}
-              <div className="space-y-2">
-                {brandOrStoreLabel || categoryName ? (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {brandOrStoreLabel ? (
-                      brandName && onSelectBrand ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            popModalHistoryEntry("replace");
-                            onClose();
-                            onSelectBrand(brandName);
-                          }}
-                          style={{
-                            color: primary,
-                            backgroundColor: softAccentBg,
-                            borderColor: softAccentBorder,
-                          }}
-                          className="inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em] cursor-pointer transition hover:opacity-85"
-                        >
-                          {brandOrStoreLabel}
-                        </button>
-                      ) : (
-                        <span
-                          style={{
-                            color: primary,
-                            backgroundColor: softAccentBg,
-                            borderColor: softAccentBorder,
-                          }}
-                          className="inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.04em]"
-                        >
-                          {brandOrStoreLabel}
-                        </span>
-                      )
-                    ) : null}
-
-                    {categoryName && categoryName.toLowerCase() !== brandOrStoreLabel.toLowerCase() ? (
-                      onSelectCategory ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            popModalHistoryEntry("replace");
-                            onClose();
-                            onSelectCategory(categoryName);
-                          }}
-                          className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer transition ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#1C212E] text-slate-300 hover:border-slate-500"
-                              : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300"
-                          }`}
-                        >
-                          {categoryName}
-                        </button>
-                      ) : (
-                        <span
-                          className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#1C212E] text-slate-300"
-                              : "border-slate-200 bg-slate-50 text-slate-600"
-                          }`}
-                        >
-                          {categoryName}
-                        </span>
-                      )
-                    ) : null}
-
-                    {soldByWeight ? (
-                      <span
-                        className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${
-                          darkMode
-                            ? "border-[#2A303C] bg-[#1C212E] text-slate-300"
-                            : "border-slate-200 bg-slate-50 text-slate-600"
-                        }`}
-                      >
-                        Sold by weight
-                      </span>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {/* Product Name */}
-                <h2
-                  className={`text-[19px] sm:text-[21px] font-extrabold leading-[1.24] tracking-[-0.02em] ${
-                    darkMode ? "text-white" : "text-slate-900"
-                  }`}
-                >
-                  {displayName}
-                </h2>
-
-                {/* Conditional Real Badges: Delivery ETA, Rating, Stock Alert, Return Policy */}
-                {(cleanedEta ||
-                  (ratingInfo && ratingInfo.count > 0) ||
-                  outOfStock ||
-                  isLowStock ||
-                  returnsEnabled ||
-                  activeProduct.is_returnable === false) ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {cleanedEta ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
-                          darkMode
-                            ? "border-[#2A303C] bg-[#1C212E] text-slate-200"
-                            : "border-slate-200 bg-slate-50 text-slate-700"
-                        }`}
-                      >
-                        <Clock size={11} style={{ color: primary }} className="shrink-0" />
-                        <span>{cleanedEta}</span>
-                      </span>
-                    ) : null}
-
-                    {ratingInfo && ratingInfo.count > 0 ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                          darkMode
-                            ? "border-emerald-900/60 bg-emerald-950/40 text-emerald-300"
-                            : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        <Star size={11} className="fill-emerald-500 text-emerald-500 shrink-0" />
-                        <span>{ratingInfo.avg.toFixed(1)}</span>
-                        <span className="font-medium opacity-75">({ratingInfo.count})</span>
-                      </span>
-                    ) : null}
-
-                    {outOfStock ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold ${
-                          darkMode
-                            ? "border-rose-900/60 bg-rose-950/40 text-rose-300"
-                            : "border-rose-200 bg-rose-50 text-rose-700"
-                        }`}
-                      >
-                        <span className="size-1.5 rounded-full bg-rose-500" />
-                        <span>Out of Stock</span>
-                      </span>
-                    ) : isLowStock && rawStockCount !== null ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                          darkMode
-                            ? "border-amber-800/60 bg-amber-950/40 text-amber-300"
-                            : "border-amber-200 bg-amber-50 text-amber-800"
-                        }`}
-                      >
-                        <span className="size-1.5 rounded-full bg-amber-500" />
-                        <span>Only {Math.floor(rawStockCount)} left</span>
-                      </span>
-                    ) : null}
-
-                    {activeProduct.is_returnable === false ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
-                          darkMode
-                            ? "border-rose-900/60 bg-rose-950/40 text-rose-300"
-                            : "border-rose-200 bg-rose-50 text-rose-700"
-                        }`}
-                      >
-                        <Ban size={11} className="shrink-0" />
-                        <span>Non-Returnable</span>
-                      </span>
-                    ) : returnsEnabled ? (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
-                          darkMode
-                            ? "border-emerald-900/60 bg-emerald-950/40 text-emerald-300"
-                            : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        <RotateCcw size={11} className="shrink-0" />
-                        <span>{itemReturnWindowDays}-day returns</span>
-                      </span>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Selectable Variant Cards (Select Pack Size / Option) */}
-              {variantSiblings.length > 1 ? (
-                <div className="space-y-2" data-no-product-swipe="true">
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`text-[12.5px] font-bold tracking-tight ${
-                        darkMode ? "text-slate-100" : "text-slate-900"
-                      }`}
-                    >
-                      Select Pack Size
-                    </span>
-                    <span
-                      className={`text-[11px] font-semibold tabular-nums ${
-                        darkMode ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      {variantSiblings.length} options
-                    </span>
-                  </div>
-
-                  <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
-                    {variantSiblings.map((variant) => {
-                      const isSelected = variant.id === activeProduct.id;
-                      const vTrack = variant.track_stock !== false;
-                      const vStock =
-                        typeof variant.available_qty === "number" && Number.isFinite(variant.available_qty)
-                          ? variant.available_qty
-                          : typeof variant.on_hand === "number" && Number.isFinite(variant.on_hand)
-                            ? variant.on_hand
-                            : null;
-                      const vOut =
-                        variant.in_stock === false ||
-                        variant.is_available === false ||
-                        (vTrack && vStock !== null && vStock <= 0);
-                      const chipTitle =
-                        variant.variant_label?.trim() ||
-                        variant.unit_short?.trim() ||
-                        variant.name;
-                      const vPrice = variant.selling_price_paise ?? 0;
-                      const vMrp = variant.mrp_paise ?? 0;
-                      const vHasDiscount = vMrp > vPrice && vPrice > 0;
-                      const vDiscPct = vHasDiscount
-                        ? Math.round(((vMrp - vPrice) / vMrp) * 100)
-                        : 0;
-                      const vCartQty = cart?.[variant.id] ?? 0;
-
-                      return (
-                        <button
-                          key={variant.id}
-                          type="button"
-                          onClick={() => selectVariant(variant)}
-                          style={
-                            isSelected
-                              ? {
-                                  borderColor: primary,
-                                  backgroundColor: variantActiveBg,
-                                  color: darkMode ? "#ffffff" : "#1F1712",
-                                }
-                              : undefined
-                          }
-                          className={`relative inline-flex min-w-[104px] shrink-0 flex-col items-start justify-between rounded-xl px-3 py-2 text-left transition active:scale-[0.97] cursor-pointer ${
-                            isSelected
-                              ? "border-[1.5px]"
-                              : darkMode
-                                ? "border border-[#2A303C] bg-[#1C212E] text-slate-200 hover:border-slate-600"
-                                : "border border-slate-200 bg-white text-slate-800 hover:border-slate-300"
-                          } ${vOut ? "opacity-55" : ""}`}
-                        >
-                          <div className="flex w-full items-center justify-between gap-1.5">
-                            <span className="text-[12px] font-bold leading-tight truncate">
-                              {chipTitle}
-                            </span>
-                            {vCartQty > 0 ? (
-                              <span
-                                style={{ backgroundColor: buttonPrimary }}
-                                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-md px-1 text-[9.5px] font-extrabold text-white tabular-nums"
-                              >
-                                {vCartQty}
-                              </span>
-                            ) : null}
-                          </div>
-
-                          {vOut ? (
-                            <span className="mt-1.5 text-[10.5px] font-semibold text-rose-500">
-                              Out of stock
-                            </span>
-                          ) : (
-                            <div className="mt-1.5 space-y-0.5">
-                              <div className="flex items-baseline gap-1.5 flex-wrap">
-                                <span
-                                  className="text-[13px] font-extrabold leading-none tabular-nums"
-                                  style={{ color: isSelected ? primary : undefined }}
-                                >
-                                  {formatPrice(vPrice)}
-                                </span>
-                                {showMrpStrike && vHasDiscount ? (
-                                  <span className="text-[10.5px] line-through opacity-55 tabular-nums">
-                                    {formatPrice(vMrp)}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {showDiscountBadge && vHasDiscount && vDiscPct >= 1 ? (
-                                <span className="block text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                  {vDiscPct}% OFF
-                                </span>
-                              ) : null}
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* Product Description (STRICTLY hidden if empty, collapsible if long) */}
-              {descriptionText ? (
-                <div
-                  className={`rounded-xl border p-3.5 space-y-1.5 ${
-                    darkMode
-                      ? "border-[#2A303C] bg-[#1A1F2C]"
-                      : "border-slate-200/80 bg-[#FAF9F7]"
-                  }`}
-                >
-                  <h3
-                    className={`text-[12px] font-bold uppercase tracking-[0.04em] ${
-                      darkMode ? "text-slate-400" : "text-slate-500"
-                    }`}
-                  >
-                    About this product
-                  </h3>
-                  <p
-                    className={`text-[13px] leading-relaxed whitespace-pre-line ${
-                      darkMode ? "text-slate-200" : "text-slate-700"
-                    } ${!descExpanded && descriptionIsLong ? "line-clamp-3" : ""}`}
-                  >
-                    {descriptionText}
-                  </p>
-                  {descriptionIsLong ? (
-                    <button
-                      type="button"
-                      onClick={() => setDescExpanded((prev) => !prev)}
-                      style={{ color: primary }}
-                      className="inline-flex items-center gap-1 pt-0.5 text-[12px] font-bold cursor-pointer hover:opacity-80"
-                    >
-                      <span>{descExpanded ? "Show less" : "Read more"}</span>
-                      {descExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* Combo / Bundle Contents (only when real combo product) */}
-              {comboItems.length > 0 ? (
-                <div
-                  className={`rounded-xl border p-3.5 space-y-2 ${
-                    darkMode
-                      ? "border-[#2A303C] bg-[#1A1F2C]"
-                      : "border-slate-200/80 bg-[#FAF9F7]"
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <Layers size={14} style={{ color: primary }} className="shrink-0" />
-                    <h3
-                      className={`text-[12.5px] font-bold ${
-                        darkMode ? "text-slate-100" : "text-slate-900"
-                      }`}
-                    >
-                      What&apos;s included in this bundle
-                    </h3>
-                  </div>
-                  <ul className="space-y-1.5">
-                    {comboItems.map((comp) => (
-                      <li
-                        key={comp.key}
-                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[12px] ${
-                          darkMode
-                            ? "border-[#2A303C] bg-[#151923] text-slate-200"
-                            : "border-slate-200/70 bg-white text-slate-800"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            style={{ backgroundColor: softAccentBg, color: primary }}
-                            className="inline-flex min-w-6 items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-extrabold tabular-nums shrink-0"
-                          >
-                            {comp.qty}×
-                          </span>
-                          <span className="truncate font-semibold">{comp.name}</span>
-                        </div>
-                        {comp.unit ? (
-                          <span
-                            className={`shrink-0 text-[11px] ${
-                              darkMode ? "text-slate-400" : "text-slate-500"
-                            }`}
-                          >
-                            {comp.unit}
-                          </span>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-
-              {/* Fashion Specs, Size Guide & AI Try-On (only when fashion product) */}
-              {isFashion &&
-              (fashionSpecs.length > 0 ||
-                fashionSizes.length > 0 ||
-                fashionColors.length > 0 ||
-                sizeGuideNote ||
-                (tryonEnabled && onOpenTryOn)) ? (
-                <div
-                  className={`rounded-xl border p-3.5 space-y-2.5 ${
-                    darkMode
-                      ? "border-[#2A303C] bg-[#1A1F2C]"
-                      : "border-slate-200/80 bg-[#FAF9F7]"
-                  }`}
-                >
-                  {fashionSpecs.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {fashionSpecs.map((spec) => (
-                        <div
-                          key={spec.label}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#151923] text-slate-200"
-                              : "border-slate-200/80 bg-white text-slate-700"
-                          }`}
-                        >
-                          <span className={darkMode ? "text-slate-400" : "text-slate-500"}>
-                            {spec.label}:
-                          </span>
-                          <span className="font-bold">{spec.value}</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {fashionSizes.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`text-[11.5px] font-bold mr-0.5 ${
-                          darkMode ? "text-slate-400" : "text-slate-500"
-                        }`}
-                      >
-                        Sizes:
-                      </span>
-                      {fashionSizes.map((sz) => (
-                        <span
-                          key={sz}
-                          className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#151923] text-slate-200"
-                              : "border-slate-200 bg-white text-slate-800"
-                          }`}
-                        >
-                          {sz}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {fashionColors.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`text-[11.5px] font-bold mr-0.5 ${
-                          darkMode ? "text-slate-400" : "text-slate-500"
-                        }`}
-                      >
-                        Colors:
-                      </span>
-                      {fashionColors.map((col) => (
-                        <span
-                          key={col}
-                          className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#151923] text-slate-200"
-                              : "border-slate-200 bg-white text-slate-700"
-                          }`}
-                        >
-                          {col}
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {sizeGuideNote ? (
-                    <div
-                      className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[11.5px] ${
-                        darkMode
-                          ? "border-[#2A303C] bg-[#151923] text-slate-300"
-                          : "border-slate-200/80 bg-white text-slate-600"
-                      }`}
-                    >
-                      <Ruler size={13} style={{ color: primary }} className="mt-0.5 shrink-0" />
-                      <div>
-                        <span className="font-bold">Size Guide: </span>
-                        <span>{sizeGuideNote}</span>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {tryonEnabled && onOpenTryOn ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenTryOn(activeProduct);
-                      }}
-                      className={`flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border text-[12.5px] font-bold transition active:scale-[0.98] ${
-                        darkMode
-                          ? "border-slate-700 bg-white text-slate-900 hover:bg-slate-100"
-                          : "border-slate-900 bg-slate-900 text-white hover:bg-slate-800"
-                      }`}
-                    >
-                      <Shirt size={14.5} style={{ color: primary }} />
-                      <span>Try On in AI Fitting Room</span>
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* Highlights & Specifications (2-Column Grid — Strictly Real Non-Empty Data) */}
-              {highlightSpecs.length > 0 || ingredientsText ? (
-                <div className="space-y-2">
-                  <h3
-                    className={`text-[12.5px] font-bold tracking-tight ${
-                      darkMode ? "text-slate-100" : "text-slate-900"
-                    }`}
-                  >
-                    Highlights &amp; Specifications
-                  </h3>
-
-                  {highlightSpecs.length > 0 ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      {highlightSpecs.map((spec) => (
-                        <div
-                          key={spec.label}
-                          className={`rounded-xl border px-3 py-2 ${
-                            darkMode
-                              ? "border-[#2A303C] bg-[#1A1F2C]"
-                              : "border-slate-200/75 bg-[#FAF9F7]"
-                          }`}
-                        >
-                          <div
-                            className={`text-[10.5px] font-medium ${
-                              darkMode ? "text-slate-400" : "text-slate-500"
-                            }`}
-                          >
-                            {spec.label}
-                          </div>
-                          <div
-                            className={`mt-0.5 text-[12.5px] font-bold leading-snug break-words ${
-                              darkMode ? "text-slate-100" : "text-slate-900"
-                            }`}
-                          >
-                            {spec.value}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-
-                  {ingredientsText ? (
-                    <div
-                      className={`rounded-xl border px-3 py-2.5 ${
-                        darkMode
-                          ? "border-[#2A303C] bg-[#1A1F2C]"
-                          : "border-slate-200/75 bg-[#FAF9F7]"
-                      }`}
-                    >
-                      <div
-                        className={`text-[10.5px] font-medium ${
-                          darkMode ? "text-slate-400" : "text-slate-500"
-                        }`}
-                      >
-                        Ingredients
-                      </div>
-                      <p
-                        className={`mt-0.5 text-[12px] leading-relaxed ${
-                          darkMode ? "text-slate-200" : "text-slate-700"
-                        }`}
-                      >
-                        {ingredientsText}
-                      </p>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* Non-Returnable Custom Policy Note (if configured) */}
-              {returnsEnabled && !itemReturnable && nonReturnableNote ? (
-                <div
-                  className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11.5px] ${
-                    darkMode
-                      ? "border-[#2A303C] bg-[#1A1F2C] text-slate-400"
-                      : "border-slate-200/80 bg-slate-50 text-slate-600"
-                  }`}
-                >
-                  <Ban size={13} className="mt-0.5 shrink-0 opacity-75" />
-                  <span>{nonReturnableNote}</span>
-                </div>
-              ) : null}
-
-              {/* Persistent Verified Product Reviews Section */}
-              {resolvedSlug ? (
-                <ProductReviewsSection
-                  storeSlug={resolvedSlug}
-                  productId={activeProduct.id}
-                  productName={displayName}
-                  initialAvgRating={activeProduct.avg_rating}
-                  initialReviewCount={activeProduct.review_count}
-                  brandPrimaryColor={primary}
-                  darkMode={darkMode}
-                  isSignedIn={isSignedIn}
-                  compact={true}
-                  onRequestSignIn={() => {
-                    if (onRequestSignIn) {
-                      onClose();
-                      onRequestSignIn();
-                    }
-                  }}
-                  onSummaryUpdated={handlePeekReviewsUpdated}
-                />
-              ) : null}
-
-              {/* Subtle Full-Screen Expand Action (peek mode only — no "Back to product switcher" button in full view) */}
-              {!expanded ? (
-                <div className="pt-1 flex justify-center">
-                  <button
-                    type="button"
-                    onClick={expandToFull}
-                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11.5px] font-semibold transition active:scale-[0.97] cursor-pointer ${
-                      darkMode
-                        ? "border-[#2A303C] bg-[#1C212E] text-slate-300 hover:text-white"
-                        : "border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <Maximize2 size={12.5} />
-                    <span>Expand full screen</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-
-        {/* ================================================================== */}
-        {/* SECTION 3: FIXED BOTTOM PURCHASE BAR (NEVER SCROLLS AWAY!)         */}
-        {/* ================================================================== */}
-        <div
-          onTouchStart={(e) => handleCardTouchStart(e, true)}
-          onTouchMove={handleCardTouchMove}
-          onTouchEnd={handleCardTouchEnd}
-          className={`shrink-0 border-t px-4 pt-3 flex items-center justify-between gap-3 ${
-            expanded
-              ? "pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-              : "pb-3"
-          } ${
-            darkMode
-              ? "border-[#2A303C] bg-[#151923]"
-              : "border-slate-200/85 bg-white"
-          }`}
-        >
-          {/* LEFT: Pack Unit + Mint % OFF + Strikeout MRP + Bold Tabular Price */}
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {unitLabel ? (
-                <span
-                  className={`text-[11.5px] font-semibold truncate max-w-[120px] ${
-                    darkMode ? "text-slate-400" : "text-slate-500"
-                  }`}
-                >
-                  {unitLabel}
-                </span>
-              ) : null}
-              {unitLabel && !outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
-                <span className="text-slate-300 dark:text-slate-600 text-[10px]">·</span>
-              ) : null}
-              {!outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
-                <span
-                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${mintBadgeClass}`}
-                >
-                  {discountPct}% OFF
-                </span>
-              ) : null}
-            </div>
-
-            <div className="flex items-baseline gap-2 flex-wrap">
-              <span
-                className={`text-[19px] sm:text-[20px] font-extrabold leading-none tabular-nums ${
-                  darkMode ? "text-white" : "text-slate-900"
-                }`}
-              >
-                {formatPrice(unitPrice)}
-              </span>
-              {showMrpStrike && hasDiscount ? (
-                <span className="text-[12.5px] font-medium text-slate-400 line-through tabular-nums">
-                  {formatPrice(mrpPrice)}
-                </span>
-              ) : null}
-            </div>
-
-            {atStockCap && qtyInCart > 0 ? (
-              <div
-                className={`text-[10.5px] font-semibold ${
-                  maxStockToast
-                    ? "text-amber-600 dark:text-amber-400"
-                    : darkMode
-                      ? "text-amber-400/90"
-                      : "text-amber-700"
-                }`}
-              >
-                Max stock ({maxStockCap}) in cart
-              </div>
-            ) : null}
-          </div>
-
-          {/* RIGHT: Fixed-Width Slot (min-w-[120px]) — Rounded-xl (12px) SelfX Orange ADD / Stepper */}
-          <div className="shrink-0">
-            {outOfStock ? (
-              <button
-                type="button"
-                disabled
-                className={`inline-flex h-11 min-w-[120px] items-center justify-center rounded-xl border px-4 text-[12.5px] font-bold cursor-not-allowed ${
-                  darkMode
-                    ? "border-[#2A303C] bg-[#1F2430] text-slate-400"
-                    : "border-slate-200 bg-slate-100 text-slate-500"
-                }`}
-              >
-                {tStorefront(selectedLanguage, "outOfStock") || "Out of Stock"}
-              </button>
-            ) : qtyInCart > 0 ? (
-              <div
-                key={`stepper-${cartPulseSeq}`}
-                style={{ backgroundColor: buttonPrimary }}
-                className={`${
-                  cartPulseSeq > 0 ? "sf-qty-pulse" : ""
-                } inline-flex h-11 min-w-[120px] items-center justify-between rounded-xl px-1.5 text-white`}
-              >
-                <button
-                  type="button"
-                  onClick={handleFooterDecrement}
-                  aria-label="Decrease quantity"
-                  className="grid size-8 cursor-pointer place-items-center rounded-lg transition hover:bg-white/15 active:scale-90"
-                >
-                  <Minus size={15} strokeWidth={2.7} />
-                </button>
-                <span className="min-w-[28px] text-center text-[15px] font-extrabold tabular-nums">
-                  {qtyInCart}
-                </span>
-                <button
-                  type="button"
-                  disabled={atStockCap}
-                  onClick={handleFooterIncrement}
-                  aria-label={atStockCap ? "Maximum stock reached" : "Increase quantity"}
-                  title={atStockCap ? "Max stock reached" : "Increase quantity"}
-                  className="grid size-8 cursor-pointer place-items-center rounded-lg transition hover:bg-white/15 active:scale-90 disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Plus size={15} strokeWidth={2.7} />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleFooterAddClick}
-                style={{ backgroundColor: buttonPrimary }}
-                className="inline-flex h-11 min-w-[120px] cursor-pointer items-center justify-center rounded-xl px-5 text-[14px] font-extrabold uppercase tracking-wide text-white transition hover:opacity-95 active:scale-[0.97]"
-              >
-                <span>{tStorefront(selectedLanguage, "add") || "ADD"}</span>
-              </button>
-            )}
-          </div>
-        </div>
+        ) : null}
       </div>
 
-      {/* ==================================================================== */}
-      {/* SECTION 4: CURVED ARC CIRCULAR PRODUCT WHEEL (FIXED CENTER SLOT)     */}
-      {/* ==================================================================== */}
-      {hasCarousel ? (
-        <div
-          aria-label="Switch products"
-          className={`relative shrink-0 w-full max-w-[460px] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            expanded
-              ? "mt-0 h-0 translate-y-6 opacity-0 pointer-events-none overflow-hidden"
-              : `mt-2 h-[114px] translate-y-0 opacity-100 sf-carousel-enter ${
-                  closing ? "translate-y-4 opacity-0" : ""
-                }`
-          }`}
-        >
-          {/* Fixed center dome highlight reticle — single light clean ring */}
-          <div
-            aria-hidden="true"
-            style={{
-              borderColor: "rgba(255, 255, 255, 0.85)",
-              boxShadow: "0 4px 14px rgba(0, 0, 0, 0.22)",
-            }}
-            className="pointer-events-none absolute left-1/2 top-2 z-30 size-[66px] -translate-x-1/2 rounded-full border-[1.5px]"
-          />
+      {/* Horizontal Scroll-Snap Peeking Card Track */}
+      <div
+        ref={carouselRef}
+        onScroll={handleCarouselScroll}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) requestClose();
+        }}
+        style={{
+          paddingLeft: "max(14px, calc(50vw - min(44vw, 215px)))",
+          paddingRight: "max(14px, calc(50vw - min(44vw, 215px)))",
+        }}
+        className={`flex w-full items-end gap-3 overflow-x-auto overflow-y-hidden pb-[max(0.75rem,env(safe-area-inset-bottom))] snap-x snap-mandatory scrollbar-none touch-pan-x transition-transform duration-200 ${
+          closing ? "translate-y-8 opacity-0" : "translate-y-0 opacity-100"
+        }`}
+      >
+        {carouselItems.map((item, cardIdx) => {
+          const isActiveCard = cardIdx === activeCarouselIndex;
+          const itemDetails = parseDetailsSafe(item.details);
+          const itemGallery = extractGallery(item, itemDetails, resolveImage);
+          const curImgIdx =
+            itemGallery.length > 0
+              ? Math.min(Math.max(0, imageIdxByProductId[item.id] ?? 0), itemGallery.length - 1)
+              : 0;
+          const imgUrl = itemGallery[curImgIdx] || null;
+          const imgKey = imgUrl ? `${item.id}::${curImgIdx}::${imgUrl}` : "";
+          const imgBroken = Boolean(imgKey && brokenImgKeys[imgKey]);
 
-          <div
-            ref={railRef}
-            onScroll={handleWheelRailScroll}
-            onMouseDown={handleWheelMouseDown}
-            onWheel={handleWheelRailWheel}
-            style={{
-              paddingLeft: `calc(50% - ${WHEEL_SLOT_PX / 2}px)`,
-              paddingRight: `calc(50% - ${WHEEL_SLOT_PX / 2}px)`,
-            }}
-            className="flex h-full w-full items-start overflow-x-auto overflow-y-hidden pt-2 snap-x snap-mandatory touch-pan-x select-none scrollbar-none cursor-grab active:cursor-grabbing"
-          >
-            {carouselItems.map((sib, idx) => {
-              const isActive = matchesProductGroup(sib, activeProduct);
-              const thumbUrl =
-                (resolveImage ? resolveImage(sib) : null) || defaultResolveImage(sib);
-              const thumbKey = `thumb-${sib.id}`;
-              const thumbBroken = Boolean(brokenImgKeys[thumbKey]);
-              const sibName = localizeProductName(sib, selectedLanguage);
+          const displayName = localizeProductName(item, selectedLanguage);
+          const brandName = (item.brand || item.brand_name || "").trim();
+          const unitLabel = (item.variant_label || item.unit_short || "").trim();
+          const unitPrice = item.selling_price_paise ?? 0;
+          const mrpPrice = item.mrp_paise ?? 0;
+          const hasDiscount = mrpPrice > unitPrice && unitPrice > 0;
+          const discountPct = hasDiscount ? Math.round(((mrpPrice - unitPrice) / mrpPrice) * 100) : 0;
 
-              // Continuous dome arc math:
-              // center (0) = highest apex (0px, 1.0x), ±1 = +8.5px (0.86x), ±2 = +34px (0.72x)
-              const diff = idx - wheelPos;
-              const absDiff = Math.abs(diff);
-              const arcY = Math.min(44, absDiff * absDiff * 8.5);
-              const scale = Math.max(0.68, 1 - absDiff * 0.14);
-              const opacity = Math.max(0.45, 1 - absDiff * 0.22);
-              const isCentered = absDiff < 0.45;
+          const trackStock = item.track_stock !== false;
+          const rawStockCount =
+            typeof item.available_qty === "number" && Number.isFinite(item.available_qty)
+              ? item.available_qty
+              : typeof item.on_hand === "number" && Number.isFinite(item.on_hand)
+                ? item.on_hand
+                : null;
+          const outOfStock =
+            item.is_available === false ||
+            item.in_stock === false ||
+            (trackStock && rawStockCount !== null && rawStockCount <= 0);
+          const effectiveLowThreshold =
+            lowStockThreshold > 0
+              ? lowStockThreshold
+              : Number(onlineSettings?.basics?.lowStockBadgeThreshold || 5) || 5;
+          const isLowStock =
+            !outOfStock &&
+            trackStock &&
+            rawStockCount !== null &&
+            rawStockCount > 0 &&
+            rawStockCount <= effectiveLowThreshold;
+          const qtyInCart = cart?.[item.id] ?? 0;
+          const maxStockCap =
+            trackStock && rawStockCount !== null && rawStockCount > 0 ? Math.floor(rawStockCount) : null;
+          const atStockCap = maxStockCap !== null && qtyInCart >= maxStockCap;
 
-              return (
-                <div
-                  key={sib.id}
-                  style={{ width: `${WHEEL_SLOT_PX}px` }}
-                  className="flex shrink-0 snap-center justify-center"
+          const avgRating =
+            typeof item.avg_rating === "number" && Number.isFinite(item.avg_rating)
+              ? item.avg_rating
+              : 0;
+          const reviewCount =
+            typeof item.review_count === "number" && Number.isFinite(item.review_count)
+              ? item.review_count
+              : 0;
+
+          const isFav = wishlistIds.includes(item.id);
+          const highlights = buildHighlightChips(item, itemDetails);
+
+          // Variant siblings for pack switching directly inside card
+          const groupId = item.variant_group_id?.trim();
+          const variantSiblings = (() => {
+            const list: ProductDetailItem[] = [];
+            if (groupId && allProducts.length > 0) {
+              list.push(...allProducts.filter((p) => p.variant_group_id?.trim() === groupId));
+            }
+            if (list.length <= 1 && Array.isArray(item.allVariants) && item.allVariants.length > 1) {
+              list.push(...item.allVariants);
+            }
+            const uniq = new Map<string, ProductDetailItem>();
+            for (const v of list) if (v?.id && !uniq.has(v.id)) uniq.set(v.id, v);
+            return uniq.size > 1 ? Array.from(uniq.values()) : [];
+          })();
+
+          // Filter store promotions/coupons relevant to this card (only real offers)
+          const applicableOffers: Array<{ id: string; title: string; badge: string; code?: string }> = [];
+          for (const promo of storePromotions) {
+            if (applicableOffers.length >= 2) break;
+            const targets = Array.isArray(promo.buy_target_ids) ? promo.buy_target_ids : [];
+            const matchesItem =
+              !promo.buy_scope ||
+              promo.buy_scope === "all" ||
+              promo.buy_scope === "cart" ||
+              targets.length === 0 ||
+              targets.includes(item.id);
+            if (matchesItem && promo.name) {
+              applicableOffers.push({
+                id: `promo-${promo.id}`,
+                title: promo.name,
+                badge: promo.auto_applied ? "AUTO" : "OFFER",
+              });
+            }
+          }
+          for (const cpn of storeCoupons) {
+            if (applicableOffers.length >= 3) break;
+            const label =
+              cpn.kind === "percent"
+                ? `${cpn.value}% OFF${cpn.max_discount_rupees ? ` up to ₹${cpn.max_discount_rupees}` : ""}`
+                : `Flat ₹${cpn.value} OFF`;
+            applicableOffers.push({
+              id: `cpn-${cpn.id}`,
+              title: cpn.description?.trim() || `${label} with ${cpn.code}`,
+              badge: cpn.code,
+              code: cpn.code,
+            });
+          }
+
+          const isFashion = Boolean(
+            item.fashion_enabled || itemDetails.fashion_enabled || itemDetails.is_fashion_item,
+          );
+          const hasFashionSizes =
+            isFashion && Array.isArray(itemDetails.sizes) && itemDetails.sizes.length > 0;
+
+          return (
+            <div
+              key={`${baseCarouselItems[cardIdx]?.id || item.id}-${cardIdx}`}
+              ref={(el) => {
+                cardRefs.current[cardIdx] = el;
+              }}
+              onClick={() => {
+                if (!isActiveCard) selectCardAtIndex(cardIdx);
+              }}
+              style={
+                isActiveCard && pullVisualY !== 0
+                  ? { transform: `translate3d(0, ${pullVisualY}px, 0)` }
+                  : undefined
+              }
+              className={`relative flex w-[88vw] max-w-[430px] max-h-[86dvh] shrink-0 snap-center snap-always flex-col overflow-hidden rounded-[26px] border transition-all duration-250 ease-out ${
+                darkMode
+                  ? "border-white/10 bg-[#151923] text-white"
+                  : "border-[#E8EAED] bg-white text-slate-900"
+              } ${
+                isActiveCard
+                  ? "scale-100 opacity-100 shadow-[0_24px_56px_-14px_rgba(0,0,0,0.45)]"
+                  : "scale-[0.95] opacity-80 cursor-pointer shadow-[0_14px_30px_-14px_rgba(0,0,0,0.35)]"
+              }`}
+            >
+              {/* TOP BAR: v close (left), drag handle (center), ♡ / 🔍 / ↗ pills (right) */}
+              <div
+                onTouchStart={(e) => isActiveCard && handleVerticalTouchStart(e, true)}
+                onTouchMove={(e) => isActiveCard && handleVerticalTouchMove(e)}
+                onTouchEnd={(e) => isActiveCard && handleVerticalTouchEnd(e)}
+                className={`relative z-20 flex shrink-0 items-center justify-between px-3.5 pt-3 pb-2 ${
+                  darkMode ? "bg-[#151923]" : "bg-white"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestClose();
+                  }}
+                  aria-label="Close product preview"
+                  className={`grid size-9 cursor-pointer place-items-center rounded-full border transition active:scale-92 ${
+                    darkMode
+                      ? "border-white/12 bg-[#1D222E] text-white hover:bg-[#252B3B]"
+                      : "border-[#E8EAED] bg-[#F5F6F8] text-slate-800 hover:bg-slate-200/70"
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (wheelDragRef.current.dragged) return;
-                      selectSibling(sib);
-                    }}
-                    title={sibName}
-                    aria-label={`View ${sibName}`}
-                    aria-current={isActive ? "true" : undefined}
-                    style={{
-                      transform: `translate3d(0, ${arcY.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`,
-                      opacity,
-                      zIndex: isCentered ? 20 : Math.max(1, 10 - Math.round(absDiff)),
-                    }}
-                    className="relative flex size-[66px] shrink-0 items-center justify-center rounded-full cursor-pointer will-change-transform"
-                  >
-                    <span
-                      className={`flex h-[62px] w-[62px] items-center justify-center overflow-hidden rounded-full ${stageBgClass} ${
-                        isCentered ? "border-0" : "border border-white/35"
+                  <ChevronDown size={19} strokeWidth={2.3} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (isActiveCard) expandToFull();
+                  }}
+                  aria-label="Expand product details"
+                  className="flex h-8 cursor-pointer items-center justify-center px-4"
+                >
+                  <span
+                    className={`h-1 w-10 rounded-full ${
+                      darkMode ? "bg-white/25" : "bg-slate-300"
+                    }`}
+                  />
+                </button>
+
+                <div className="flex items-center gap-1.5">
+                  {canWishlist && onToggleWishlist ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHeartPopId(item.id);
+                        window.setTimeout(() => setHeartPopId(null), 260);
+                        onToggleWishlist(item.id);
+                      }}
+                      aria-label={isFav ? "Remove from wishlist" : "Save to wishlist"}
+                      aria-pressed={isFav}
+                      className={`grid size-9 cursor-pointer place-items-center rounded-full border transition active:scale-90 ${
+                        heartPopId === item.id ? "scale-115" : "scale-100"
+                      } ${
+                        isFav
+                          ? darkMode
+                            ? "border-rose-800/70 bg-rose-950/60 text-rose-400"
+                            : "border-rose-200 bg-rose-50 text-rose-500"
+                          : darkMode
+                            ? "border-white/12 bg-[#1D222E] text-slate-200"
+                            : "border-[#E8EAED] bg-[#F5F6F8] text-slate-700"
                       }`}
                     >
-                      {thumbUrl && !thumbBroken ? (
-                        <img
-                          src={thumbUrl}
-                          alt={sibName}
-                          draggable={false}
-                          onError={() =>
-                            setBrokenImgKeys((prev) => ({ ...prev, [thumbKey]: true }))
-                          }
-                          className="h-full w-full rounded-full object-cover"
+                      <Heart
+                        size={16}
+                        strokeWidth={2.2}
+                        className={isFav ? "fill-rose-500 text-rose-500" : ""}
+                      />
+                    </button>
+                  ) : null}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isActiveCard) openLightbox();
+                    }}
+                    aria-label="Zoom product image"
+                    className={`grid size-9 cursor-pointer place-items-center rounded-full border transition active:scale-92 ${
+                      darkMode
+                        ? "border-white/12 bg-[#1D222E] text-slate-200"
+                        : "border-[#E8EAED] bg-[#F5F6F8] text-slate-700"
+                    }`}
+                  >
+                    <Search size={15.5} strokeWidth={2.2} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleShare(displayName);
+                    }}
+                    aria-label="Share product"
+                    className={`grid size-9 cursor-pointer place-items-center rounded-full border transition active:scale-92 ${
+                      darkMode
+                        ? "border-white/12 bg-[#1D222E] text-slate-200"
+                        : "border-[#E8EAED] bg-[#F5F6F8] text-slate-700"
+                    }`}
+                  >
+                    {copiedShare ? (
+                      <Check size={15.5} strokeWidth={2.5} style={{ color: actionGreen }} />
+                    ) : (
+                      <Share2 size={15.5} strokeWidth={2.2} />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* SCROLLABLE CARD BODY */}
+              <div
+                onTouchStart={(e) => isActiveCard && handleVerticalTouchStart(e, false)}
+                onTouchMove={(e) => isActiveCard && handleVerticalTouchMove(e)}
+                onTouchEnd={(e) => isActiveCard && handleVerticalTouchEnd(e)}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-none"
+              >
+                {/* SWIPEABLE PRODUCT IMAGE GALLERY */}
+                <div
+                  onTouchStart={(e) => isActiveCard && handleStageTouchStart(e, itemGallery.length)}
+                  onTouchMove={(e) => isActiveCard && handleStageTouchMove(e, itemGallery.length)}
+                  onTouchEnd={(e) =>
+                    isActiveCard &&
+                    handleStageTouchEnd(e, item.id, itemGallery.length, curImgIdx)
+                  }
+                  className="px-4 pt-1 pb-2 select-none"
+                >
+                  <div
+                    onClick={(e) => {
+                      if (!isActiveCard) return;
+                      e.stopPropagation();
+                      openLightbox();
+                    }}
+                    className={`relative mx-auto flex h-[232px] sm:h-[260px] w-full items-center justify-center overflow-hidden rounded-2xl p-3 ${
+                      darkMode ? "bg-[#1A1F2B]" : "bg-[#F5F6F8]"
+                    } ${imgUrl && !imgBroken && isActiveCard ? "cursor-zoom-in" : ""}`}
+                  >
+                    {imgUrl && !imgBroken ? (
+                      <img
+                        src={imgUrl}
+                        alt={displayName}
+                        draggable={false}
+                        onError={() =>
+                          setBrokenImgKeys((prev) => ({ ...prev, [imgKey]: true }))
+                        }
+                        className={`max-h-full max-w-full object-contain transition-transform duration-200 ${
+                          darkMode ? "rounded-xl" : "mix-blend-multiply"
+                        } ${outOfStock ? "grayscale opacity-50" : ""}`}
+                      />
+                    ) : (
+                      <Package
+                        size={56}
+                        className={darkMode ? "text-slate-600" : "text-slate-400"}
+                      />
+                    )}
+
+                    {/* Multi-image prev/next arrows on active card */}
+                    {isActiveCard && itemGallery.length > 1 ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setImageIdxByProductId((prev) => ({
+                              ...prev,
+                              [item.id]: (curImgIdx - 1 + itemGallery.length) % itemGallery.length,
+                            }));
+                          }}
+                          aria-label="Previous image"
+                          className={`absolute left-2 top-1/2 -translate-y-1/2 grid size-7 cursor-pointer place-items-center rounded-full border shadow-2xs ${
+                            darkMode
+                              ? "border-white/10 bg-[#151923]/90 text-white"
+                              : "border-[#E8EAED] bg-white/95 text-slate-800"
+                          }`}
+                        >
+                          <ChevronLeft size={14} strokeWidth={2.5} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setImageIdxByProductId((prev) => ({
+                              ...prev,
+                              [item.id]: (curImgIdx + 1) % itemGallery.length,
+                            }));
+                          }}
+                          aria-label="Next image"
+                          className={`absolute right-2 top-1/2 -translate-y-1/2 grid size-7 cursor-pointer place-items-center rounded-full border shadow-2xs ${
+                            darkMode
+                              ? "border-white/10 bg-[#151923]/90 text-white"
+                              : "border-[#E8EAED] bg-white/95 text-slate-800"
+                          }`}
+                        >
+                          <ChevronRight size={14} strokeWidth={2.5} />
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {/* Dot Indicators */}
+                  {itemGallery.length > 1 ? (
+                    <div className="mt-2 flex items-center justify-center gap-1.5">
+                      {itemGallery.map((url, idx) => (
+                        <button
+                          key={`${item.id}-dot-${idx}-${url}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setImageIdxByProductId((prev) => ({ ...prev, [item.id]: idx }));
+                          }}
+                          aria-label={`Image ${idx + 1} of ${itemGallery.length}`}
+                          className={`h-1.5 rounded-full transition-all duration-200 cursor-pointer ${
+                            curImgIdx === idx
+                              ? darkMode
+                                ? "w-4 bg-white"
+                                : "w-4 bg-slate-800"
+                              : darkMode
+                                ? "w-1.5 bg-white/25"
+                                : "w-1.5 bg-slate-300"
+                          }`}
                         />
-                      ) : (
-                        <Package
-                          size={isCentered ? 22 : 18}
-                          className={darkMode ? "text-slate-400" : "text-slate-500"}
-                        />
-                      )}
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* CARD CONTENT BODY */}
+                <div className={`px-4 pt-2 space-y-3 ${resolvedCartCount > 0 && onOpenCart ? "pb-20" : "pb-4"}`}>
+                  {/* HIGHLIGHT ATTRIBUTE CHIPS + GREEN "View details" PILL */}
+                  <div className="flex items-stretch gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                    {highlights.map((chip) => (
+                      <div
+                        key={chip.label}
+                        className={`shrink-0 rounded-xl px-2.5 py-1.5 min-w-[78px] ${
+                          darkMode
+                            ? "bg-[#1D222E] border border-white/8"
+                            : "bg-[#F5F6F8] border border-[#E8EAED]/80"
+                        }`}
+                      >
+                        <div
+                          className={`text-[9.5px] font-semibold uppercase tracking-wide ${
+                            darkMode ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
+                          {chip.label}
+                        </div>
+                        <div
+                          className={`mt-0.5 text-[11.5px] font-bold leading-tight truncate max-w-[104px] ${
+                            darkMode ? "text-slate-100" : "text-slate-900"
+                          }`}
+                        >
+                          {chip.value}
+                        </div>
+                      </div>
+                    ))}
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isActiveCard) {
+                          selectCardAtIndex(cardIdx);
+                        }
+                        expandToFull();
+                      }}
+                      className={`shrink-0 inline-flex flex-col items-start justify-center rounded-xl border px-3 py-1.5 text-left transition active:scale-96 cursor-pointer ${
+                        darkMode
+                          ? "border-emerald-700/60 bg-emerald-950/50 text-emerald-300 hover:bg-emerald-950/80"
+                          : "border-[#16803C]/25 bg-[#EBF9F1] text-[#16803C] hover:bg-[#DCF4E6]"
+                      }`}
+                    >
+                      <span className="text-[11px] font-extrabold leading-tight inline-flex items-center gap-0.5">
+                        <span>View details</span>
+                        <ChevronRight size={12.5} strokeWidth={2.7} />
+                      </span>
+                      <span className="text-[9.5px] font-semibold opacity-80">
+                        Specs &amp; reviews
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* DELIVERY ETA + STAR RATING + REVIEW COUNT */}
+                  {(cleanedEta || reviewCount > 0 || avgRating > 0) ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {cleanedEta ? (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-bold uppercase tracking-tight ${
+                            darkMode
+                              ? "bg-[#1D222E] text-slate-200"
+                              : "bg-[#F5F6F8] text-slate-700"
+                          }`}
+                        >
+                          <Clock size={11} className="text-[#16803C] shrink-0" />
+                          <span>{cleanedEta}</span>
+                        </span>
+                      ) : null}
+
+                      {reviewCount > 0 || avgRating > 0 ? (
+                        <span className="inline-flex items-center gap-1 text-[11.5px] font-bold tabular-nums">
+                          <span className="inline-flex items-center gap-0.5 text-amber-500">
+                            <Star size={12} className="fill-amber-400 text-amber-500" />
+                            <span className={darkMode ? "text-slate-100" : "text-slate-800"}>
+                              {avgRating.toFixed(1)}
+                            </span>
+                          </span>
+                          {reviewCount > 0 ? (
+                            <span className={darkMode ? "text-slate-400 font-medium" : "text-slate-500 font-medium"}>
+                              ({reviewCount.toLocaleString("en-IN")})
+                            </span>
+                          ) : null}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {/* BOLD TITLE + PACK/UNIT + LOW-STOCK INDICATOR */}
+                  <div className="space-y-1">
+                    <h2
+                      className={`text-[18px] font-extrabold leading-[1.25] tracking-[-0.02em] line-clamp-2 ${
+                        darkMode ? "text-white" : "text-slate-900"
+                      }`}
+                    >
+                      {displayName}
+                    </h2>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {unitLabel ? (
+                        <span
+                          className={`text-[12.5px] font-semibold ${
+                            darkMode ? "text-slate-400" : "text-slate-600"
+                          }`}
+                        >
+                          {unitLabel}
+                        </span>
+                      ) : null}
+                      {outOfStock ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                          Out of stock
+                        </span>
+                      ) : isLowStock && rawStockCount !== null ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                          <span className="size-1.5 rounded-full bg-amber-500" />
+                          <span>{Math.floor(rawStockCount)} left</span>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* INLINE PACK / VARIANT SELECTOR (WHEN REAL VARIANTS EXIST) */}
+                  {variantSiblings.length > 1 ? (
+                    <div className="flex gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+                      {variantSiblings.map((variant) => {
+                        const selected = variant.id === item.id;
+                        const label =
+                          variant.variant_label?.trim() ||
+                          variant.unit_short?.trim() ||
+                          variant.name;
+                        return (
+                          <button
+                            key={variant.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setVariantOverridesBySlot((prev) => ({
+                                ...prev,
+                                [cardIdx]: variant,
+                              }));
+                              if (isActiveCard) setActiveProduct(variant);
+                            }}
+                            className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-left transition active:scale-95 cursor-pointer ${
+                              selected
+                                ? darkMode
+                                  ? "border-emerald-500 bg-emerald-950/40 text-white"
+                                  : "border-[#16803C] bg-[#EBF9F1] text-slate-900"
+                                : darkMode
+                                  ? "border-white/10 bg-[#1D222E] text-slate-300"
+                                  : "border-[#E8EAED] bg-[#F5F6F8] text-slate-700"
+                            }`}
+                          >
+                            <div className="text-[11px] font-bold leading-tight">{label}</div>
+                            <div className="mt-0.5 text-[11px] font-extrabold tabular-nums">
+                              {formatPrice(variant.selling_price_paise ?? 0)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {/* BOLD PRICE + STRIKETHROUGH MRP + % OFF ON MRP */}
+                  <div className="flex flex-wrap items-baseline gap-2 pt-0.5">
+                    <span
+                      className={`text-[21px] font-extrabold leading-none tabular-nums ${
+                        darkMode ? "text-white" : "text-slate-900"
+                      }`}
+                    >
+                      {formatPrice(unitPrice)}
+                    </span>
+                    {showMrpStrike && hasDiscount ? (
+                      <span
+                        className={`text-[12.5px] font-medium tabular-nums ${
+                          darkMode ? "text-slate-400" : "text-slate-500"
+                        }`}
+                      >
+                        MRP <span className="line-through">{formatPrice(mrpPrice)}</span>
+                      </span>
+                    ) : null}
+                    {!outOfStock && showDiscountBadge && hasDiscount && discountPct >= 1 ? (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-extrabold tabular-nums ${
+                          darkMode
+                            ? "bg-blue-950/60 text-blue-300 border border-blue-800/50"
+                            : "bg-blue-50 text-blue-700 border border-blue-200/80"
+                        }`}
+                      >
+                        {discountPct}% OFF on MRP
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {/* APPLICABLE STORE OFFERS / COUPONS STRIP */}
+                  {applicableOffers.length > 0 ? (
+                    <div
+                      className={`rounded-2xl border p-2.5 space-y-1.5 ${
+                        darkMode
+                          ? "border-white/10 bg-[#1A1F2B]"
+                          : "border-[#E8EAED] bg-[#F5F6F8]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-[#16803C] dark:text-emerald-400">
+                        <BadgePercent size={13.5} className="shrink-0" />
+                        <span>Applicable Store Offers</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {applicableOffers.map((offer) => (
+                          <div
+                            key={offer.id}
+                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-[11.5px] ${
+                              darkMode ? "bg-[#151923]" : "bg-white"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <Tag size={11.5} className="shrink-0 text-[#16803C]" />
+                              <span className="truncate font-semibold">{offer.title}</span>
+                            </div>
+                            {offer.code ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyCoupon(offer.code!);
+                                }}
+                                className={`shrink-0 rounded-md border px-2 py-0.5 font-mono text-[10px] font-extrabold cursor-pointer ${
+                                  copiedCouponCode === offer.code
+                                    ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                    : darkMode
+                                      ? "border-white/15 bg-[#1D222E] text-emerald-300"
+                                      : "border-[#16803C]/30 bg-[#EBF9F1] text-[#16803C]"
+                                }`}
+                              >
+                                {copiedCouponCode === offer.code ? "COPIED" : offer.code}
+                              </button>
+                            ) : (
+                              <span className="shrink-0 rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 text-[9.5px] font-extrabold text-[#16803C] dark:text-emerald-300">
+                                {offer.badge}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* BRAND ROW */}
+                  {brandName ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onSelectBrand) {
+                          popModalHistoryEntry("replace");
+                          onClose();
+                          onSelectBrand(brandName);
+                        } else {
+                          expandToFull();
+                        }
+                      }}
+                      className={`flex w-full items-center justify-between rounded-2xl border px-3 py-2 text-left transition cursor-pointer ${
+                        darkMode
+                          ? "border-white/10 bg-[#1A1F2B] hover:bg-[#202636]"
+                          : "border-[#E8EAED] bg-[#F5F6F8] hover:bg-slate-100"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-bold truncate">{brandName}</div>
+                        <div
+                          className={`text-[10.5px] font-medium ${
+                            darkMode ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
+                          Explore all products
+                        </div>
+                      </div>
+                      <ChevronRight
+                        size={16}
+                        className={darkMode ? "text-slate-400" : "text-slate-500"}
+                      />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* FLOATING EMERALD GREEN "View cart" PILL HOVERING ABOVE BOTTOM BAR */}
+              {isActiveCard && resolvedCartCount > 0 && onOpenCart ? (
+                <div className="pointer-events-none absolute inset-x-0 bottom-[74px] z-30 flex justify-center px-4">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      popModalHistoryEntry("replace");
+                      onClose();
+                      onOpenCart();
+                    }}
+                    className="pointer-events-auto inline-flex items-center gap-2.5 rounded-full bg-[#16803C] py-1.5 pl-2 pr-2.5 text-white shadow-[0_10px_24px_-6px_rgba(22,128,60,0.6)] transition hover:bg-[#136F34] active:scale-96 cursor-pointer"
+                  >
+                    {cartThumbUrls.length > 0 ? (
+                      <div className="flex items-center -space-x-2">
+                        {cartThumbUrls.map((thumb, idx) => (
+                          <span
+                            key={`cart-thumb-${idx}`}
+                            className="grid size-7 overflow-hidden rounded-full border-2 border-[#16803C] bg-white"
+                          >
+                            <img
+                              src={thumb}
+                              alt=""
+                              className="h-full w-full object-contain p-0.5"
+                            />
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="text-left leading-tight pr-0.5">
+                      <div className="text-[12.5px] font-extrabold">View cart</div>
+                      <div className="text-[10.5px] font-semibold text-white/90 tabular-nums">
+                        {resolvedCartCount} {resolvedCartCount === 1 ? "item" : "items"}
+                      </div>
+                    </div>
+                    <span className="grid size-7 place-items-center rounded-full bg-white/18">
+                      <ArrowRight size={14} strokeWidth={2.6} />
                     </span>
                   </button>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
+              ) : null}
 
-      {/* ==================================================================== */}
-      {/* FULLSCREEN PINCH / ZOOM IMAGE LIGHTBOX                               */}
-      {/* ==================================================================== */}
-      {lightboxOpen && currentImgUrl && !isCurrentImgBroken ? (
+              {/* STICKY BOTTOM PURCHASE BAR */}
+              <div
+                className={`relative z-20 flex shrink-0 items-center justify-between gap-3 border-t px-4 py-3 ${
+                  darkMode
+                    ? "border-white/10 bg-[#151923]"
+                    : "border-[#E8EAED] bg-white"
+                }`}
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    {unitLabel ? (
+                      <span
+                        className={`text-[11.5px] font-semibold truncate max-w-[96px] ${
+                          darkMode ? "text-slate-400" : "text-slate-500"
+                        }`}
+                      >
+                        {unitLabel} ·
+                      </span>
+                    ) : null}
+                    <span
+                      className={`text-[17px] font-extrabold leading-none tabular-nums ${
+                        darkMode ? "text-white" : "text-slate-900"
+                      }`}
+                    >
+                      {formatPrice(unitPrice)}
+                    </span>
+                    {showMrpStrike && hasDiscount ? (
+                      <span className="text-[11.5px] font-medium text-slate-400 line-through tabular-nums">
+                        {formatPrice(mrpPrice)}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    className={`text-[10px] font-medium ${
+                      atStockCap && qtyInCart > 0
+                        ? maxStockToast
+                          ? "text-amber-600 dark:text-amber-400 font-bold"
+                          : "text-amber-700 dark:text-amber-400"
+                        : darkMode
+                          ? "text-slate-400"
+                          : "text-slate-500"
+                    }`}
+                  >
+                    {atStockCap && qtyInCart > 0
+                      ? `Max stock (${maxStockCap}) in cart`
+                      : "Inclusive of all taxes"}
+                  </div>
+                </div>
+
+                <div className="shrink-0">
+                  {outOfStock ? (
+                    <button
+                      type="button"
+                      disabled
+                      className={`inline-flex h-10 min-w-[116px] items-center justify-center rounded-xl border px-3.5 text-[12px] font-bold cursor-not-allowed ${
+                        darkMode
+                          ? "border-white/10 bg-[#1D222E] text-slate-400"
+                          : "border-[#E8EAED] bg-[#F5F6F8] text-slate-500"
+                      }`}
+                    >
+                      {tStorefront(selectedLanguage, "outOfStock") || "Out of Stock"}
+                    </button>
+                  ) : qtyInCart > 0 ? (
+                    <div
+                      key={`stepper-${item.id}-${cartPulseSeq}`}
+                      style={{ backgroundColor: buttonColor }}
+                      className={`${
+                        cartPulseSeq > 0 ? "sf-qty-pulse" : ""
+                      } inline-flex h-10 min-w-[116px] items-center justify-between rounded-xl px-1.5 text-white shadow-xs`}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerCartPulse();
+                          setMaxStockToast(false);
+                          onUpdateCartQty(item.id, -1);
+                        }}
+                        aria-label="Decrease quantity"
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg transition hover:bg-white/15 active:scale-90"
+                      >
+                        <Minus size={14.5} strokeWidth={2.8} />
+                      </button>
+                      <span className="min-w-[26px] text-center text-[14.5px] font-extrabold tabular-nums">
+                        {qtyInCart}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={atStockCap}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (atStockCap) {
+                            triggerMaxStockHint();
+                            return;
+                          }
+                          triggerCartPulse();
+                          onUpdateCartQty(item.id, 1);
+                        }}
+                        aria-label={atStockCap ? "Maximum stock reached" : "Increase quantity"}
+                        className="grid size-8 cursor-pointer place-items-center rounded-lg transition hover:bg-white/15 active:scale-90 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <Plus size={14.5} strokeWidth={2.8} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (hasFashionSizes && onSelectFashionSize) {
+                          popModalHistoryEntry("replace");
+                          onClose();
+                          onSelectFashionSize(item);
+                          return;
+                        }
+                        triggerCartPulse();
+                        onAddQty(item, 1);
+                      }}
+                      style={{ backgroundColor: buttonColor }}
+                      className="inline-flex h-10 min-w-[116px] cursor-pointer items-center justify-center rounded-xl px-5 text-[13.5px] font-extrabold uppercase tracking-wide text-white shadow-xs transition hover:opacity-95 active:scale-[0.96]"
+                    >
+                      <span>{tStorefront(selectedLanguage, "add") || "ADD"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* FULLSCREEN PINCH / ZOOM IMAGE LIGHTBOX */}
+      {lightboxOpen && activeCurrentImgUrl && !isActiveImgBroken ? (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`${displayName} fullscreen image viewer`}
+          aria-label={`${localizeProductName(activeProduct, selectedLanguage)} image viewer`}
           onClick={(e) => {
             if (e.target === e.currentTarget) closeLightbox();
           }}
           className="fixed inset-0 z-[95] flex flex-col bg-black/95 text-white select-none"
         >
-          {/* Lightbox Top Bar */}
           <div className="flex shrink-0 items-center justify-between px-4 pb-3 pt-[max(0.875rem,env(safe-area-inset-top))]">
             <span className="text-[12.5px] font-semibold text-white/80 tabular-nums">
-              {gallery.length > 1 ? `${safeImageIdx + 1} / ${gallery.length}` : displayName}
+              {activeGallery.length > 1
+                ? `${activeSafeImageIdx + 1} / ${activeGallery.length}`
+                : localizeProductName(activeProduct, selectedLanguage)}
             </span>
 
             <div className="flex items-center gap-2">
@@ -2605,7 +1971,7 @@ export function InstamartProductPeekModal({
                   }
                 }}
                 aria-label={lightboxZoom > 1.05 ? "Zoom out" : "Zoom in"}
-                className="grid size-9 cursor-pointer place-items-center rounded-xl border border-white/15 bg-white/10 text-white transition active:scale-92"
+                className="grid size-9 cursor-pointer place-items-center rounded-full border border-white/15 bg-white/10 text-white"
               >
                 {lightboxZoom > 1.05 ? <ZoomOut size={17} /> : <ZoomIn size={17} />}
               </button>
@@ -2614,14 +1980,13 @@ export function InstamartProductPeekModal({
                 type="button"
                 onClick={closeLightbox}
                 aria-label="Close fullscreen image"
-                className="grid size-9 cursor-pointer place-items-center rounded-xl border border-white/15 bg-white/10 text-white transition active:scale-92"
+                className="grid size-9 cursor-pointer place-items-center rounded-full border border-white/15 bg-white/10 text-white"
               >
                 <X size={18} />
               </button>
             </div>
           </div>
 
-          {/* Pinch / Double-Tap / Pan Zoom Stage */}
           <div
             onTouchStart={handleLightboxTouchStart}
             onTouchMove={handleLightboxTouchMove}
@@ -2629,70 +1994,37 @@ export function InstamartProductPeekModal({
             className="relative flex flex-1 items-center justify-center overflow-hidden px-4 touch-none"
           >
             <img
-              src={currentImgUrl}
-              alt={displayName}
+              src={activeCurrentImgUrl}
+              alt={localizeProductName(activeProduct, selectedLanguage)}
               draggable={false}
               style={{
                 transform: `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(${lightboxZoom})`,
               }}
-              className="max-h-[78dvh] max-w-full object-contain rounded-xl transition-transform duration-100 ease-out"
+              className="max-h-[78dvh] max-w-full rounded-xl object-contain transition-transform duration-100 ease-out"
             />
-
-            {gallery.length > 1 && lightboxZoom <= 1.05 ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxZoom(1);
-                    setLightboxPan({ x: 0, y: 0 });
-                    setActiveImageIdx((prev) => (prev - 1 + gallery.length) % gallery.length);
-                  }}
-                  aria-label="Previous image"
-                  className="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 cursor-pointer place-items-center rounded-xl border border-white/15 bg-black/70 text-white active:scale-92"
-                >
-                  <ChevronLeft size={20} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxZoom(1);
-                    setLightboxPan({ x: 0, y: 0 });
-                    setActiveImageIdx((prev) => (prev + 1) % gallery.length);
-                  }}
-                  aria-label="Next image"
-                  className="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 cursor-pointer place-items-center rounded-xl border border-white/15 bg-black/70 text-white active:scale-92"
-                >
-                  <ChevronRight size={20} />
-                </button>
-              </>
-            ) : null}
           </div>
 
-          {/* Lightbox Bottom Dots + Pinch Hint */}
           <div className="shrink-0 flex flex-col items-center gap-2 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
-            {gallery.length > 1 ? (
+            {activeGallery.length > 1 ? (
               <div className="flex items-center justify-center gap-1.5">
-                {gallery.map((imgUrl, idx) => (
+                {activeGallery.map((url, idx) => (
                   <button
-                    key={`lb-${imgUrl}-${idx}`}
+                    key={`lb-${idx}-${url}`}
                     type="button"
                     onClick={() => {
                       setLightboxZoom(1);
                       setLightboxPan({ x: 0, y: 0 });
-                      setActiveImageIdx(idx);
+                      setImageIdxByProductId((prev) => ({ ...prev, [activeProduct.id]: idx }));
                     }}
                     aria-label={`View image ${idx + 1}`}
-                    style={safeImageIdx === idx ? { backgroundColor: primary } : undefined}
                     className={`h-1.5 rounded-full transition-all duration-200 cursor-pointer ${
-                      safeImageIdx === idx ? "w-6" : "w-1.5 bg-white/35"
+                      activeSafeImageIdx === idx ? "w-6 bg-white" : "w-1.5 bg-white/35"
                     }`}
                   />
                 ))}
               </div>
             ) : null}
-            <span className="text-[11px] text-white/55">
-              Pinch or double-tap to zoom
-            </span>
+            <span className="text-[11px] text-white/55">Pinch or double-tap to zoom</span>
           </div>
         </div>
       ) : null}

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST, formatTimeIST } from "@selfx/types";
 import {
   Activity,
   AlertOctagon,
@@ -84,10 +85,11 @@ export default function HealthPage() {
       }
 
       setLastChecked(
-        new Date().toLocaleTimeString("en-IN", {
+        formatTimeIST(new Date(), {
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
+          showTzSuffix: true,
         }),
       );
     } finally {
@@ -334,7 +336,7 @@ export default function HealthPage() {
                     {log.ip ? <span className="block text-[12px] text-slate-400">{log.ip}</span> : null}
                   </td>
                   <td className="num px-5 py-3.5 text-slate-500">
-                    {log.created_at ? new Date(log.created_at).toLocaleString("en-IN") : "—"}
+                    {formatDateTimeIST(log.created_at, { showTzSuffix: true })}
                   </td>
                   <td className="px-5 py-3.5">
                     <span

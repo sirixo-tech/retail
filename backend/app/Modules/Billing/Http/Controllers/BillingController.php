@@ -14,6 +14,7 @@ use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\BrandConfig;
 use App\Support\BusinessModules;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
@@ -1701,6 +1702,7 @@ class BillingController
         if (isset($stored['landing_cms']) && is_array($stored['landing_cms'])) {
             $merged['landing_cms'] = $stored['landing_cms'];
         }
+        $merged['user_app_appearance'] = BrandConfig::sanitizeUserAppAppearance($merged['user_app_appearance'] ?? null);
 
         $actor = request()->user();
         if ($actor) {
@@ -1754,6 +1756,7 @@ class BillingController
         if (isset($incoming['landing_cms']) && is_array($incoming['landing_cms'])) {
             $merged['landing_cms'] = $incoming['landing_cms'];
         }
+        $merged['user_app_appearance'] = BrandConfig::sanitizeUserAppAppearance($merged['user_app_appearance'] ?? null);
         $merged = $this->keepStoredSecrets(is_array($existing) ? $existing : [], $incoming, $merged);
         $merged['auth'] = is_array($merged['auth'] ?? null) ? $merged['auth'] : [];
         $merged['auth']['firebase_phone_auth_enabled'] = ! empty($merged['auth']['firebase_phone_auth_enabled']);
@@ -2348,6 +2351,11 @@ class BillingController
             'branding' => [
                 'logo_url' => '/selfx-logo.png',
                 'favicon_url' => '/favicon.png',
+            ],
+            'user_app_appearance' => [
+                'ui_style' => 'classic',
+                'font_preset' => 'inter',
+                'allow_user_override' => true,
             ],
             'landing_cms' => [
                 'enabled' => true,

@@ -1,5 +1,6 @@
 "use client";
 
+import { offsetDateIST } from "@selfx/types";
 import {
   AlertCircle,
   Bell,
@@ -811,10 +812,8 @@ export function ChannelIntegrationView({
                     (activity14d ?? []).length > 0
                       ? activity14d
                       : Array.from({ length: 14 }, (_, idx) => {
-                          const d = new Date();
-                          d.setDate(d.getDate() - (13 - idx));
                           return {
-                            date: d.toISOString().slice(0, 10),
+                            date: offsetDateIST(-(13 - idx)),
                             runs: 0,
                             records_synced: 0,
                           };

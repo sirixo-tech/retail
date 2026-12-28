@@ -28,30 +28,30 @@ $singleServer = static function (Event $event): Event {
     return $event;
 };
 
-$singleServer(Schedule::command('stock:release-reservations')->everyMinute()->withoutOverlapping(10));
-$singleServer(Schedule::command('reports:aggregate-daily')->dailyAt('00:20')->withoutOverlapping(30));
-$singleServer(Schedule::command('reports:send-schedules')->hourly()->withoutOverlapping(30));
-$singleServer(Schedule::command('catalog:pull-due')->hourly()->withoutOverlapping(30));
-$singleServer(Schedule::command('billing:run-lifecycle')->dailyAt('02:00')->withoutOverlapping(30));
-$singleServer(Schedule::command('integrations:sync')->everyFiveMinutes()->withoutOverlapping(10));
-$singleServer(Schedule::command('db:backup')->dailyAt('02:30')->withoutOverlapping(60));
-$singleServer(Schedule::job(new CheckBackupStatusJob)->dailyAt('03:30')->withoutOverlapping(30));
+$singleServer(Schedule::command('stock:release-reservations')->everyMinute()->timezone('Asia/Kolkata')->withoutOverlapping(10));
+$singleServer(Schedule::command('reports:aggregate-daily')->dailyAt('00:20')->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::command('reports:send-schedules')->hourly()->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::command('catalog:pull-due')->hourly()->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::command('billing:run-lifecycle')->dailyAt('02:00')->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::command('integrations:sync')->everyFiveMinutes()->timezone('Asia/Kolkata')->withoutOverlapping(10));
+$singleServer(Schedule::command('db:backup')->dailyAt('02:30')->timezone('Asia/Kolkata')->withoutOverlapping(60));
+$singleServer(Schedule::job(new CheckBackupStatusJob)->dailyAt('03:30')->timezone('Asia/Kolkata')->withoutOverlapping(30));
 
 $singleServer(Schedule::call(function () {
     app(MarketingDispatchService::class)->runDueScheduledCampaigns();
-})->name('marketing:dispatch-scheduled')->everyMinute()->withoutOverlapping(10));
+})->name('marketing:dispatch-scheduled')->everyMinute()->timezone('Asia/Kolkata')->withoutOverlapping(10));
 
 $singleServer(Schedule::call(function () {
     app(MarketingDispatchService::class)->runAutomations();
-})->name('marketing:run-automations')->hourly()->withoutOverlapping(30));
+})->name('marketing:run-automations')->hourly()->timezone('Asia/Kolkata')->withoutOverlapping(30));
 
 $singleServer(Schedule::call(function () {
     app(LoyaltyProgramService::class)->expireOverduePoints();
-})->name('loyalty:expire-points')->dailyAt('01:30')->withoutOverlapping(30));
+})->name('loyalty:expire-points')->dailyAt('01:30')->timezone('Asia/Kolkata')->withoutOverlapping(30));
 
-$singleServer(Schedule::job(new CheckLowStockJob)->everyThirtyMinutes()->withoutOverlapping(15));
-$singleServer(Schedule::job(new CheckExpiringStockJob)->dailyAt('07:00')->withoutOverlapping(30));
-$singleServer(Schedule::job(new SendDailyStockDigestJob)->dailyAt('08:00')->withoutOverlapping(30));
+$singleServer(Schedule::job(new CheckLowStockJob)->everyThirtyMinutes()->timezone('Asia/Kolkata')->withoutOverlapping(15));
+$singleServer(Schedule::job(new CheckExpiringStockJob)->dailyAt('07:00')->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::job(new SendDailyStockDigestJob)->dailyAt('08:00')->timezone('Asia/Kolkata')->withoutOverlapping(30));
 
 $singleServer(Schedule::call(function () {
     if (! Schema::hasTable('support_tickets')) {
@@ -74,11 +74,12 @@ $singleServer(Schedule::call(function () {
             })
             ->update(['sla_breached_at' => now(), 'updated_at' => now()]);
     });
-})->name('support:check-sla-breaches')->everyFiveMinutes()->withoutOverlapping(10));
+})->name('support:check-sla-breaches')->everyFiveMinutes()->timezone('Asia/Kolkata')->withoutOverlapping(10));
 
 $singleServer(Schedule::call(function () {
     PortalTokenRevocation::pruneExpired();
-})->name('portal-tokens:prune-revoked')->dailyAt('03:15')->withoutOverlapping(30));
+})->name('portal-tokens:prune-revoked')->dailyAt('03:15')->timezone('Asia/Kolkata')->withoutOverlapping(30));
 
-$singleServer(Schedule::command('fleet:prune-telemetry')->dailyAt('03:45')->withoutOverlapping(30));
-$singleServer(Schedule::command('fleet:check-offline-devices')->everyTwoMinutes()->withoutOverlapping(5));
+$singleServer(Schedule::command('fleet:prune-telemetry')->dailyAt('03:45')->timezone('Asia/Kolkata')->withoutOverlapping(30));
+$singleServer(Schedule::command('fleet:check-offline-devices')->everyTwoMinutes()->timezone('Asia/Kolkata')->withoutOverlapping(5));
+$singleServer(Schedule::command('hrm:auto-checkout-stale-punches')->everyThirtyMinutes()->timezone('Asia/Kolkata')->withoutOverlapping(15));

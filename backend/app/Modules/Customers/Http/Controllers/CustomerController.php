@@ -4,8 +4,10 @@ namespace App\Modules\Customers\Http\Controllers;
 
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Plans\Support\Entitlement;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\PhoneNumber;
+use App\Support\SettingsDiffHelper;
 use App\Support\SpreadsheetSanitizer;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\QueryException;
@@ -206,6 +208,25 @@ class CustomerController
                 ->creditWelcomeBonus($tenantId, $id);
         });
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'customers',
+            action: 'customer.created',
+            entityType: 'customer',
+            entityId: $id,
+            entityLabel: (string) $data['name'],
+            after: [
+                'name' => $data['name'],
+                'phone_e164' => $phone,
+                'email' => $data['email'] ?? null,
+                'gstin' => $data['gstin'] ?? null,
+                'loyalty_points' => $welcomeBonus,
+                'has_portal_password' => ! empty($data['portal_password']),
+            ],
+            request: $request,
+        );
+
         return ApiResponse::ok([
             'id' => $id,
             'name' => $data['name'],
@@ -265,6 +286,13 @@ class CustomerController
             $updates['portal_password_hash'] = Hash::make((string) $data['portal_password']);
         }
 
+        $beforeSnapshot = [
+            'name' => $row->name,
+            'phone_e164' => $row->phone_e164,
+            'email' => $row->email,
+            'gstin' => $row->gstin,
+        ];
+
         try {
             DB::table('customers')->where('id', $customer)->update($updates);
         } catch (QueryException) {
@@ -274,6 +302,34 @@ class CustomerController
         $updated = DB::table('customers')->where('id', $customer)->first();
         if ($updated) {
             unset($updated->portal_password_hash, $updated->khata_balance_paise, $updated->credit_limit_paise);
+        }
+
+        $afterSnapshot = [
+            'name' => $updated?->name ?? $data['name'],
+            'phone_e164' => $updated?->phone_e164 ?? $phone,
+            'email' => $updated?->email ?? ($data['email'] ?? null),
+            'gstin' => $updated?->gstin ?? ($data['gstin'] ?? null),
+        ];
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
+        $portalPasswordChanged = ! empty($data['portal_password']);
+
+        if ($diff['changes'] !== [] || $portalPasswordChanged) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'customers',
+                action: 'customer.updated',
+                entityType: 'customer',
+                entityId: $customer,
+                entityLabel: (string) ($updated?->name ?? $data['name']),
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: [
+                    'changed_fields' => array_column($diff['changes'], 'field'),
+                    'portal_password_updated' => $portalPasswordChanged,
+                ],
+                request: $request,
+            );
         }
 
         return ApiResponse::ok($updated);
@@ -320,6 +376,24 @@ class CustomerController
                     ->delete();
             }
         });
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'customers',
+            action: 'customer.deleted',
+            entityType: 'customer',
+            entityId: $customer,
+            entityLabel: (string) $row->name,
+            severity: 'warning',
+            before: [
+                'name' => $row->name,
+                'phone_e164' => $row->phone_e164,
+                'email' => $row->email,
+                'gstin' => $row->gstin,
+            ],
+            request: $request,
+        );
 
         return ApiResponse::ok(['success' => true]);
     }

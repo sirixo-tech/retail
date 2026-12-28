@@ -19,6 +19,7 @@ use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Orders\Actions\PlaceOrder;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
+use App\Modules\Orders\Services\OrderDeliveryPolicy;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Payments\Http\Controllers\GatewayController;
@@ -43,6 +44,7 @@ use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\BusinessModules;
+use App\Support\IsoTime;
 use App\Support\LocalizationHelper;
 use App\Support\PlatformConfig;
 use App\Support\Tenancy\TenantContext;
@@ -2202,7 +2204,7 @@ class SaleController
                 'fulfillment' => (string) ($o->fulfillment ?? 'delivery'),
                 'channel' => 'online',
                 'total_paise' => (int) $o->total_paise,
-                'created_at' => (string) $o->created_at,
+                'created_at' => IsoTime::toIso($o->created_at),
             ]);
 
         if ($isWarehouseOnly) {
@@ -2225,7 +2227,7 @@ class SaleController
                     'fulfillment' => 'counter',
                     'channel' => 'counter',
                     'total_paise' => (int) $s->total_paise,
-                    'created_at' => (string) $s->created_at,
+                    'created_at' => IsoTime::toIso($s->created_at),
                 ]);
         }
 
@@ -2887,12 +2889,12 @@ class SaleController
                 'channel' => $order->channel ?: 'online',
                 'cancel_reason' => $order->cancel_reason ?? null,
                 'cancel_comments' => $order->cancel_comments ?? null,
-                'cancelled_at' => $order->cancelled_at ?? null,
+                'cancelled_at' => IsoTime::toIso($order->cancelled_at ?? null),
                 'refund_status' => $order->refund_status ?? 'none',
                 'refunded_paise' => (int) ($order->refunded_paise ?? 0),
-                'refunded_at' => $order->refunded_at ?? null,
-                'created_at' => $order->created_at,
-                'updated_at' => $order->updated_at ?? $order->created_at,
+                'refunded_at' => IsoTime::toIso($order->refunded_at ?? null),
+                'created_at' => IsoTime::toIso($order->created_at),
+                'updated_at' => IsoTime::toIso($order->updated_at ?? $order->created_at),
             ];
         });
 
@@ -3189,12 +3191,12 @@ class SaleController
                     : ($sale->packing_status ?: 'new'),
                 'cancel_reason' => $sale->cancel_reason ?? null,
                 'cancel_comments' => $sale->cancel_comments ?? null,
-                'cancelled_at' => $sale->cancelled_at ?? null,
+                'cancelled_at' => IsoTime::toIso($sale->cancelled_at ?? null),
                 'refund_status' => $sale->refund_status ?? 'none',
                 'refunded_paise' => (int) ($sale->refunded_paise ?? 0),
-                'refunded_at' => $sale->refunded_at ?? null,
-                'created_at' => $sale->created_at,
-                'updated_at' => $sale->updated_at ?? $sale->created_at,
+                'refunded_at' => IsoTime::toIso($sale->refunded_at ?? null),
+                'created_at' => IsoTime::toIso($sale->created_at),
+                'updated_at' => IsoTime::toIso($sale->updated_at ?? $sale->created_at),
             ];
         });
     }
@@ -3401,9 +3403,7 @@ class SaleController
                         $targetReady = $orderRow->fulfillment === 'pickup' ? 'ready_for_pickup' : 'ready';
                         $this->orders->transition($effectiveTenantId, (string) $orderRow->id, $targetReady, $actorId);
                         $nextOrderStatus = $targetReady;
-                        if ($targetReady === 'ready') {
-                            $finalPackingStatus = 'completed';
-                        }
+                        $finalPackingStatus = 'ready';
                     } elseif ($nextStatus === 'collected' && $orderRow->fulfillment === 'pickup' && in_array($previousStatus, ['ready', 'ready_for_pickup'], true)) {
                         $this->orders->transition($effectiveTenantId, (string) $orderRow->id, 'picked_up', $actorId);
                         $nextOrderStatus = 'picked_up';
@@ -3452,6 +3452,12 @@ class SaleController
             }
         }
         $effectiveTenantId = $orderRow ? (string) $orderRow->tenant_id : $tenantId;
+        $storeForOtp = $orderRow
+            ? Store::query()->withoutGlobalScopes()->find($orderRow->store_id)
+            : null;
+        $requireOtp = $orderRow
+            ? OrderDeliveryPolicy::orderRequiresDeliveryOtp($storeForOtp, $orderRow)
+            : true;
 
         try {
             $updated = $this->orders->transition(
@@ -3461,6 +3467,7 @@ class SaleController
                 $request->user()->id,
                 $data['otp'] ?? null,
                 $data['reason'] ?? null,
+                $requireOtp,
             );
         } catch (RuntimeException $e) {
             $status = match ($e->getMessage()) {
@@ -3585,7 +3592,12 @@ class SaleController
             $events = DB::table('order_status_events')
                 ->where('order_id', $row->id)
                 ->orderBy('created_at')
-                ->get(['from_status', 'to_status', 'created_at']);
+                ->get(['from_status', 'to_status', 'created_at'])
+                ->map(static fn ($ev): array => [
+                    'from_status' => $ev->from_status,
+                    'to_status' => $ev->to_status,
+                    'created_at' => IsoTime::toIso($ev->created_at),
+                ])->values();
 
             $orderLineSelect = [
                 'order_lines.id',
@@ -3691,10 +3703,10 @@ class SaleController
                         'review_notes' => $r->review_notes,
                         'inspected_by' => $r->inspected_by,
                         'inspector_name' => $r->inspector_name ?? null,
-                        'inspected_at' => $r->inspected_at,
-                        'restocked_at' => $r->restocked_at ?? null,
-                        'refunded_at' => $r->refunded_at,
-                        'created_at' => $r->created_at,
+                        'inspected_at' => IsoTime::toIso($r->inspected_at),
+                        'restocked_at' => IsoTime::toIso($r->restocked_at ?? null),
+                        'refunded_at' => IsoTime::toIso($r->refunded_at),
+                        'created_at' => IsoTime::toIso($r->created_at),
                         'lines' => ($retLinesByRet->get($r->id) ?? collect())->values()->all(),
                     ];
                 })->values()->all();
@@ -3787,7 +3799,7 @@ class SaleController
                 'token_number' => $rawToken ?? (int) ltrim($tokenDisplay, '0'),
                 'token_display' => $tokenDisplay,
                 'status' => $row->status,
-                'packing_status' => $row->packing_status ?? (in_array($row->status, ['packing', 'ready', 'ready_for_pickup', 'out_for_delivery', 'delivered', 'picked_up']) ? ($row->status === 'packing' ? 'packing' : 'completed') : 'new'),
+                'packing_status' => $row->packing_status ?? ($row->status === 'packing' ? 'packing' : (in_array($row->status, ['ready', 'ready_for_pickup'], true) ? 'ready' : (in_array($row->status, ['out_for_delivery', 'delivered', 'picked_up'], true) ? 'completed' : 'new'))),
                 'channel' => $row->channel ?: 'online',
                 'fulfillment' => $row->fulfillment,
                 'customer_name' => $row->customer_name ?: 'Online Customer',
@@ -3833,17 +3845,17 @@ class SaleController
                 'estimated_delivery_date' => $row->estimated_delivery_date ?? null,
                 'estimated_delivery_label' => $row->estimated_delivery_label ?? ($address['estimated_delivery_label'] ?? null),
                 'estimated_delivery_note' => $row->estimated_delivery_note ?? null,
-                'estimated_delivery_updated_at' => $row->estimated_delivery_updated_at ?? null,
+                'estimated_delivery_updated_at' => IsoTime::toIso($row->estimated_delivery_updated_at ?? null),
                 'coupon_code' => $row->coupon_code ?? ($address['coupon_code'] ?? null),
                 'address_snapshot' => $address,
                 'cancel_reason' => $row->cancel_reason ?? null,
                 'cancel_comments' => $row->cancel_comments ?? null,
-                'cancelled_at' => $row->cancelled_at ?? null,
+                'cancelled_at' => IsoTime::toIso($row->cancelled_at ?? null),
                 'refund_status' => $row->refund_status ?? 'none',
                 'refund_method' => $latestReturnRefundMethod,
                 'refunded_paise' => (int) ($row->refunded_paise ?? 0),
-                'refunded_at' => $row->refunded_at ?? null,
-                'delivered_at' => $row->delivered_at ?? null,
+                'refunded_at' => IsoTime::toIso($row->refunded_at ?? null),
+                'delivered_at' => IsoTime::toIso($row->delivered_at ?? null),
                 'returns' => $orderReturns,
                 'latitude' => $lat,
                 'longitude' => $lng,
@@ -3872,8 +3884,8 @@ class SaleController
                 'lines' => $mappedOrderLines,
                 'departments' => $this->distinctDepartmentsFromLines($mappedOrderLines),
                 'timeline' => $events,
-                'created_at' => $row->created_at,
-                'updated_at' => $row->updated_at,
+                'created_at' => IsoTime::toIso($row->created_at),
+                'updated_at' => IsoTime::toIso($row->updated_at),
             ]);
         }
 
@@ -3998,7 +4010,7 @@ class SaleController
                 'method' => $p->method,
                 'amount_paise' => (int) $p->amount_paise,
                 'change_paise' => (int) $p->change_paise,
-                'created_at' => $p->created_at,
+                'created_at' => IsoTime::toIso($p->created_at),
             ])->values(),
             'store_id' => $sale->store_id,
             'store_name' => $store?->name ?? 'POS Counter',
@@ -4010,15 +4022,15 @@ class SaleController
             'departments' => $this->distinctDepartmentsFromLines($mappedSaleLines),
             'cancel_reason' => $sale->cancel_reason ?? null,
             'cancel_comments' => $sale->cancel_comments ?? null,
-            'cancelled_at' => $sale->cancelled_at ?? null,
+            'cancelled_at' => IsoTime::toIso($sale->cancelled_at ?? null),
             'refund_status' => $sale->refund_status ?? 'none',
             'refunded_paise' => (int) ($sale->refunded_paise ?? 0),
-            'refunded_at' => $sale->refunded_at ?? null,
+            'refunded_at' => IsoTime::toIso($sale->refunded_at ?? null),
             'timeline' => [
-                ['from_status' => null, 'to_status' => $sale->status, 'created_at' => $sale->created_at],
+                ['from_status' => null, 'to_status' => $sale->status, 'created_at' => IsoTime::toIso($sale->created_at)],
             ],
-            'created_at' => $sale->created_at,
-            'updated_at' => $sale->updated_at,
+            'created_at' => IsoTime::toIso($sale->created_at),
+            'updated_at' => IsoTime::toIso($sale->updated_at),
         ]);
     }
 
@@ -4428,7 +4440,7 @@ class SaleController
                 'subtotal_paise' => (int) $order->subtotal_paise,
                 'payment_status' => $order->payment_status,
                 'payment_method' => $order->payment_method ?? 'cod',
-                'created_at' => $order->created_at,
+                'created_at' => IsoTime::toIso($order->created_at),
                 'latitude' => $custLat ? (float) $custLat : null,
                 'longitude' => $custLng ? (float) $custLng : null,
                 'live_location_url' => $liveLoc,
@@ -4496,16 +4508,27 @@ class SaleController
         $counts = [
             'total' => $allTenantOrders->count(),
             'pending' => $allTenantOrders->filter(function ($o) {
-                return (in_array($o->delivery_status, ['unassigned', 'assigned'], true) || ($o->fulfillment === 'pickup' && in_array($o->status, ['placed', 'accepted', 'packing', 'ready'], true)))
-                    && ! in_array($o->status, ['awaiting_payment', 'out_for_delivery', 'arrived', 'delivered', 'picked_up', 'rejected', 'cancelled'], true);
+                if ($o->status === 'delivery_failed' || $o->delivery_status === 'failed') {
+                    return false;
+                }
+
+                return (in_array($o->delivery_status, ['unassigned', 'assigned'], true) || ($o->fulfillment === 'pickup' && in_array($o->status, ['placed', 'accepted', 'packing', 'ready', 'ready_for_pickup'], true)))
+                    && ! in_array($o->status, ['awaiting_payment', 'out_for_delivery', 'arrived', 'delivered', 'picked_up', 'rejected', 'cancelled', 'delivery_failed'], true);
             })->count(),
             'active' => $allTenantOrders->filter(function ($o) {
+                if (in_array($o->status, ['delivery_failed', 'delivered', 'picked_up', 'rejected', 'cancelled', 'awaiting_payment'], true) || $o->delivery_status === 'failed') {
+                    return false;
+                }
+
                 return in_array($o->delivery_status, ['out_for_delivery', 'arrived'], true)
                     || in_array($o->status, ['out_for_delivery', 'arrived'], true)
-                    || ($o->fulfillment === 'pickup' && $o->status === 'ready');
+                    || ($o->fulfillment === 'pickup' && in_array($o->status, ['ready', 'ready_for_pickup'], true));
             })->count(),
             'delivered' => $allTenantOrders->filter(function ($o) {
-                return $o->delivery_status === 'delivered' || $o->status === 'picked_up';
+                return $o->delivery_status === 'delivered' || in_array($o->status, ['delivered', 'picked_up'], true);
+            })->count(),
+            'failed' => $allTenantOrders->filter(function ($o) {
+                return $o->status === 'delivery_failed' || $o->delivery_status === 'failed';
             })->count(),
         ];
 
@@ -4526,24 +4549,35 @@ class SaleController
                 $query->where(function ($sub) {
                     $sub->whereIn('delivery_status', ['unassigned', 'assigned'])
                         ->orWhere(function ($p) {
-                            $p->where('fulfillment', 'pickup')->whereIn('status', ['placed', 'accepted', 'packing', 'ready']);
+                            $p->where('fulfillment', 'pickup')->whereIn('status', ['placed', 'accepted', 'packing', 'ready', 'ready_for_pickup']);
                         });
-                })->whereNotIn('status', ['delivered', 'picked_up', 'rejected', 'cancelled']);
+                })
+                    ->whereNotIn('status', ['delivered', 'picked_up', 'rejected', 'cancelled', 'delivery_failed'])
+                    ->where(function ($sub) {
+                        $sub->whereNull('delivery_status')->orWhere('delivery_status', '!=', 'failed');
+                    });
             } elseif ($status === 'active' || $status === 'out_for_delivery') {
                 $query->where(function ($sub) {
                     $sub->whereIn('delivery_status', ['out_for_delivery', 'arrived'])
-                        ->orWhere('status', 'arrived')
+                        ->orWhereIn('status', ['out_for_delivery', 'arrived'])
                         ->orWhere(function ($p) {
-                            $p->where('fulfillment', 'pickup')->where('status', 'ready');
+                            $p->where('fulfillment', 'pickup')->whereIn('status', ['ready', 'ready_for_pickup']);
                         });
-                });
+                })
+                    ->whereNotIn('status', ['delivery_failed', 'delivered', 'picked_up', 'rejected', 'cancelled'])
+                    ->where(function ($sub) {
+                        $sub->whereNull('delivery_status')->orWhere('delivery_status', '!=', 'failed');
+                    });
             } elseif ($status === 'delivered') {
                 $query->where(function ($sub) {
                     $sub->where('delivery_status', 'delivered')
-                        ->orWhere('status', 'picked_up');
+                        ->orWhereIn('status', ['delivered', 'picked_up']);
                 });
-            } elseif ($status === 'failed') {
-                $query->where('delivery_status', 'failed');
+            } elseif ($status === 'failed' || $status === 'delivery_failed') {
+                $query->where(function ($sub) {
+                    $sub->where('status', 'delivery_failed')
+                        ->orWhere('delivery_status', 'failed');
+                });
             } else {
                 $query->where('delivery_status', $status);
             }
@@ -4644,8 +4678,8 @@ class SaleController
                 'payment_submethod' => $address['payment_submethod'] ?? null,
                 'order_notes' => $order->order_notes ?? ($address['special_instructions'] ?? null),
                 'store_name' => $stores[$order->store_id] ?? 'Main Store',
-                'created_at' => $order->created_at,
-                'updated_at' => $order->updated_at,
+                'created_at' => IsoTime::toIso($order->created_at),
+                'updated_at' => IsoTime::toIso($order->updated_at),
                 'items_count' => (float) $orderLines->sum('qty'),
                 'lines' => $orderLines->map(fn ($l) => [
                     'name' => $l->name_snapshot,
@@ -4715,7 +4749,9 @@ class SaleController
         // DB-12: Atomic order + deliveries + status event update with lockForUpdate on orders
         [$nextStatus, $freshOrder] = DB::transaction(function () use ($orderId, $tenantId, $data, $staffName, $staffPhone, $request): array {
             $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
-            $nextStatus = in_array((string) $lockedOrder->status, ['accepted', 'packing', 'ready'], true)
+            // Only advance orders.status to 'partner_assigned' when order is already packed ('ready')
+            // or recovering from 'delivery_failed' — never prematurely jump accepted/packing orders!
+            $nextStatus = in_array((string) $lockedOrder->status, ['ready', 'delivery_failed'], true)
                 ? 'partner_assigned'
                 : (string) $lockedOrder->status;
 
@@ -4733,6 +4769,7 @@ class SaleController
                 if ($existingDelivery) {
                     DB::table('deliveries')->where('order_id', $orderId)->update([
                         'status' => 'assigned',
+                        'otp_attempts' => 0,
                         'updated_at' => now(),
                     ]);
                 } else {
@@ -4776,11 +4813,13 @@ class SaleController
                 "You have been assigned to deliver order #{$order->number} to {$order->customer_name}.",
                 '/driver-app'
             );
-            app(StoreOrderNotifier::class)->onStatusChanged(
-                (string) $tenantId,
-                $freshOrder ?? $order,
-                'partner_assigned'
-            );
+            if ($nextStatus === 'partner_assigned') {
+                app(StoreOrderNotifier::class)->onStatusChanged(
+                    (string) $tenantId,
+                    $freshOrder ?? $order,
+                    'partner_assigned'
+                );
+            }
             app(StoreOrderNotifier::class)->sendDriverPush(
                 (string) $tenantId,
                 [(string) $profile->user_id],
@@ -4857,35 +4896,15 @@ class SaleController
             );
         }
 
-        // SEC-20 + R2-H09: Enforce delivery OTP unconditionally on 'delivered' when delivery OTP is enabled (no deterministic fallback!)
+        // SEC-20 + R2-H09: Enforce delivery OTP unconditionally on 'delivered' when delivery OTP policy requires it (no deterministic fallback!)
         $otpEnabled = true;
         $providedOtp = trim((string) ($data['otp'] ?? ''));
         if ($data['status'] === 'delivered') {
             $storeForOtp = Store::query()->withoutGlobalScopes()->find($order->store_id);
-            $storeSettings = is_array($storeForOtp?->settings) ? $storeForOtp->settings : [];
             $deliveryRow = Schema::hasTable('deliveries')
                 ? DB::table('deliveries')->where('order_id', $orderId)->first()
                 : null;
-            $onlineDeliveryCfg = is_array($storeSettings['online_store']['delivery'] ?? null)
-                ? $storeSettings['online_store']['delivery']
-                : [];
-            $legacyDeliveryCfg = is_array($storeSettings['delivery'] ?? null)
-                ? $storeSettings['delivery']
-                : [];
-            $legacyCodCfg = is_array($storeSettings['gateway_configs']['cod'] ?? null)
-                ? $storeSettings['gateway_configs']['cod']
-                : [];
-            // D3 / CRIT-30: Canonical online_store.delivery.requireOtp first, falling back non-destructively
-            // to legacy delivery.require_otp / gateway_configs.cod.require_otp when canonical key is unset.
-            if (array_key_exists('requireOtp', $onlineDeliveryCfg) && $onlineDeliveryCfg['requireOtp'] !== null) {
-                $otpEnabled = (bool) $onlineDeliveryCfg['requireOtp'];
-            } elseif (array_key_exists('require_otp', $legacyDeliveryCfg) && $legacyDeliveryCfg['require_otp'] !== null) {
-                $otpEnabled = (bool) $legacyDeliveryCfg['require_otp'];
-            } elseif (array_key_exists('require_otp', $legacyCodCfg) && $legacyCodCfg['require_otp'] !== null) {
-                $otpEnabled = (bool) $legacyCodCfg['require_otp'];
-            } else {
-                $otpEnabled = true;
-            }
+            $otpEnabled = OrderDeliveryPolicy::orderRequiresDeliveryOtp($storeForOtp, $order);
 
             if ($otpEnabled) {
                 if ($providedOtp === '') {
@@ -4927,109 +4946,15 @@ class SaleController
         $actorId = $request->user()?->id ? (string) $request->user()->id : null;
         $notes = isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null;
 
-        // CRIT-12: Route delivery status transitions through canonical PlaceOrder::transition() FSM so EDGES,
-        // InvoiceOrder (for BOTH COD and prepaid), stock conversion/deduction, order_fulfillments sync, and loyalty ALWAYS fire!
-        if ($data['status'] === 'failed') {
-            $txOutcome = DB::transaction(function () use ($orderId, $effectiveTenantId, $actorId, $notes): array {
-                $lockedOrder = DB::table('orders')->where('id', $orderId)->lockForUpdate()->first();
-                if (! $lockedOrder) {
-                    return ['error' => 'resource.not_found', 'message' => 'Order not found.', 'http' => 404];
-                }
-                if ((string) ($lockedOrder->fulfillment ?? '') !== 'delivery') {
-                    return ['error' => 'conflict.not_delivery_order', 'message' => 'Delivery status updates are only permitted for delivery orders.', 'http' => 422];
-                }
-                if (in_array((string) $lockedOrder->status, ['cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true) || (string) ($lockedOrder->delivery_status ?? '') === 'delivered') {
-                    return ['error' => 'conflict.terminal_order', 'message' => 'Cannot update delivery status on a terminal or already delivered order.', 'http' => 422];
-                }
-                if (! in_array((string) $lockedOrder->status, ['partner_assigned', 'ready', 'out_for_delivery', 'arrived'], true)) {
-                    return ['error' => 'conflict.transition', 'message' => 'Order must be ready or dispatched before marking delivery as failed.', 'http' => 422];
-                }
-
-                DB::table('orders')->where('id', $orderId)->update([
-                    'delivery_status' => 'failed',
-                    'updated_at' => now(),
-                ]);
-
-                if (Schema::hasTable('deliveries')) {
-                    $deliveryUpdate = [
-                        'status' => 'failed',
-                        'updated_at' => now(),
-                    ];
-                    if ($notes !== null && Schema::hasColumn('deliveries', 'proof_note')) {
-                        $deliveryUpdate['proof_note'] = mb_substr($notes, 0, 250);
-                    }
-                    $existingDelivery = DB::table('deliveries')->where('order_id', $orderId)->lockForUpdate()->first();
-                    if ($existingDelivery) {
-                        DB::table('deliveries')->where('order_id', $orderId)->update($deliveryUpdate);
-                    } else {
-                        DB::table('deliveries')->insert(array_merge([
-                            'id' => (string) Str::uuid7(),
-                            'tenant_id' => $effectiveTenantId,
-                            'order_id' => $orderId,
-                            'otp_hash' => '',
-                            'otp_attempts' => 0,
-                            'created_at' => now(),
-                        ], $deliveryUpdate));
-                    }
-                }
-
-                DB::table('order_status_events')->insert([
-                    'id' => (string) Str::uuid7(),
-                    'order_id' => $orderId,
-                    'from_status' => $lockedOrder->status,
-                    'to_status' => 'delivery_failed',
-                    'actor_id' => $actorId,
-                    'note' => $notes ?? 'Delivery attempt failed',
-                    'created_at' => now(),
-                ]);
-
-                return [
-                    'ok' => true,
-                    'fresh_order' => DB::table('orders')->where('id', $orderId)->first(),
-                ];
-            });
-
-            if (isset($txOutcome['error'])) {
-                return ApiResponse::error($txOutcome['error'], $txOutcome['message'], $txOutcome['http']);
-            }
-            $freshOrder = $txOutcome['fresh_order'];
-
-            AuditLog::write($effectiveTenantId, $actorId, 'order.delivery_status_updated', $orderId, [
-                'delivery_status' => 'failed',
-                'notes' => $notes,
-            ]);
-
-            try {
-                $branch = Store::query()->withoutGlobalScopes()->find($order->store_id);
-                if ($branch) {
-                    DispatchIntegrationNotificationsJob::dispatchFor((string) $branch->id, 'delivery_changed', [
-                        'number' => (string) $order->number,
-                        'status' => 'failed',
-                    ]);
-                }
-                app(StoreOrderNotifier::class)->onStatusChanged(
-                    $effectiveTenantId,
-                    $freshOrder ?? $order,
-                    'delivery_failed',
-                    null
-                );
-            } catch (\Throwable) {
-            }
-
-            return ApiResponse::ok([
-                'updated' => true,
-                'status' => $freshOrder->status ?? $order->status,
-                'delivery_status' => 'failed',
-                'payment_status' => $freshOrder->payment_status ?? $order->payment_status,
-                'sale_id' => $freshOrder->sale_id ?? null,
-            ]);
-        }
-
+        // CRIT-12: Route ALL delivery status transitions (including 'failed' -> 'delivery_failed') through canonical
+        // PlaceOrder::transition() FSM so EDGES, InvoiceOrder, stock conversion/deduction, order_fulfillments sync,
+        // deliveries.proof_note, notifications, and loyalty ALWAYS fire consistently!
         $targetOrderStatus = match ($data['status']) {
             'assigned' => 'partner_assigned',
             'out_for_delivery' => 'out_for_delivery',
             'arrived' => 'arrived',
             'delivered' => 'delivered',
+            'failed' => 'delivery_failed',
         };
 
         $alreadyInTarget = $targetOrderStatus === 'partner_assigned' && (string) $order->status === 'partner_assigned';
@@ -5051,8 +4976,8 @@ class SaleController
                         $targetOrderStatus,
                         $actorId,
                         $data['status'] === 'delivered' ? $providedOtp : null,
-                        $notes ?? "Delivery status updated to {$data['status']}",
-                        $data['status'] === 'delivered' ? $otpEnabled : true,
+                        $notes ?? ($data['status'] === 'failed' ? 'Delivery attempt failed' : "Delivery status updated to {$data['status']}"),
+                        $data['status'] === 'delivered' ? $otpEnabled : false,
                     );
                 });
             } catch (RuntimeException $e) {

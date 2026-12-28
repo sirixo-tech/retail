@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST } from "@selfx/types";
 import { Button, DEFAULT_BRAND_CONFIG, notify } from "@selfx/ui";
 import {
   Check,
@@ -277,11 +278,7 @@ export default function PlatformLicenseAndWhiteLabelPage() {
                   <div className="text-[11.5px] font-medium text-muted">Validity</div>
                   <div className="mt-1 text-[13.5px] font-semibold tabular-nums text-ink">
                     {data?.license.expires_at
-                      ? new Date(data.license.expires_at).toLocaleDateString("en-IN", {
-                          day: "2-digit",
-                          month: "short",
-                          year: "numeric",
-                        })
+                      ? formatDateIST(data.license.expires_at)
                       : "Perpetual (SaaS)"}
                   </div>
                   <div className="mt-0.5 truncate text-[11.5px] text-muted">

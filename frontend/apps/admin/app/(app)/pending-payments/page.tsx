@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatDateTimeIST } from "@selfx/types";
 import {
   Button,
   ErrorStateBanner,
@@ -73,23 +74,11 @@ type PaymentsOverviewPayload = {
 };
 
 function fmtDate(val?: string | null): string {
-  if (!val) return "—";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return formatDateIST(val);
 }
 
 function fmtDateTime(val?: string | null): string {
-  if (!val) return "—";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTimeIST(val, { showTzSuffix: true });
 }
 
 function UnpaidStatusPill({ status }: { status: string }) {

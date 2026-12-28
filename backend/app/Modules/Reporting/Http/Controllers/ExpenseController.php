@@ -2,6 +2,7 @@
 
 namespace App\Modules\Reporting\Http\Controllers;
 
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -60,15 +61,29 @@ class ExpenseController
         ]);
 
         $id = (string) Str::uuid7();
+        $name = trim($data['name']);
+        $code = isset($data['code']) ? strtoupper(trim($data['code'])) : null;
         DB::table('expense_categories')->insert([
             'id' => $id,
             'tenant_id' => $tenantId,
-            'name' => trim($data['name']),
-            'code' => isset($data['code']) ? strtoupper(trim($data['code'])) : null,
+            'name' => $name,
+            'code' => $code,
             'is_active' => true,
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'expenses',
+            action: 'expense_category.created',
+            entityType: 'expense_category',
+            entityId: $id,
+            entityLabel: $name,
+            after: ['name' => $name, 'code' => $code, 'is_active' => true],
+            request: $request,
+        );
 
         return ApiResponse::ok(DB::table('expense_categories')->where('id', $id)->first(), 201);
     }
@@ -125,11 +140,11 @@ class ExpenseController
             'expense_date' => ['required', 'date'],
         ]);
 
-        $catExists = DB::table('expense_categories')
+        $categoryRow = DB::table('expense_categories')
             ->where('id', $data['expense_category_id'])
             ->where('tenant_id', $tenantId)
-            ->exists();
-        if (! $catExists) {
+            ->first(['id', 'name']);
+        if (! $categoryRow) {
             return ApiResponse::error('validation.failed', 'Invalid expense category.', 422);
         }
 
@@ -149,20 +164,69 @@ class ExpenseController
             'updated_at' => now(),
         ]);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'expenses',
+            action: 'expense.created',
+            entityType: 'expense',
+            entityId: $id,
+            entityLabel: (string) ($categoryRow->name ?? 'Expense'),
+            after: [
+                'category_name' => $categoryRow->name ?? null,
+                'expense_category_id' => $data['expense_category_id'],
+                'store_id' => $data['store_id'] ?? null,
+                'amount_paise' => (int) $data['amount_paise'],
+                'payment_mode' => $data['payment_mode'],
+                'reference' => $data['reference'] ?? null,
+                'notes' => $data['notes'] ?? null,
+                'expense_date' => $data['expense_date'],
+            ],
+            storeId: $data['store_id'] ?? null,
+            request: $request,
+        );
+
         return ApiResponse::ok(DB::table('expenses')->where('id', $id)->first(), 201);
     }
 
     public function destroy(Request $request, string $expense): JsonResponse
     {
         $tenantId = (string) ($request->session()->get('tenant_id') ?: $request->user()?->tenant_id ?: '');
-        $deleted = DB::table('expenses')
+        $existing = DB::table('expenses')
+            ->where('id', $expense)
+            ->where('tenant_id', $tenantId)
+            ->first();
+
+        if (! $existing) {
+            return ApiResponse::error('resource.not_found', 'Expense not found.', 404);
+        }
+
+        DB::table('expenses')
             ->where('id', $expense)
             ->where('tenant_id', $tenantId)
             ->delete();
 
-        if (! $deleted) {
-            return ApiResponse::error('resource.not_found', 'Expense not found.', 404);
-        }
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'expenses',
+            action: 'expense.deleted',
+            entityType: 'expense',
+            entityId: $expense,
+            entityLabel: (string) ($existing->reference ?: $existing->expense_date ?: 'Expense'),
+            severity: 'warning',
+            before: [
+                'expense_category_id' => $existing->expense_category_id,
+                'store_id' => $existing->store_id,
+                'amount_paise' => (int) $existing->amount_paise,
+                'payment_mode' => $existing->payment_mode,
+                'reference' => $existing->reference,
+                'notes' => $existing->notes,
+                'expense_date' => $existing->expense_date,
+            ],
+            storeId: $existing->store_id ? (string) $existing->store_id : null,
+            request: $request,
+        );
 
         return ApiResponse::ok(['deleted' => true]);
     }

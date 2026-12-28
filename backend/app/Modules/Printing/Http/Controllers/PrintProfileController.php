@@ -5,7 +5,9 @@ namespace App\Modules\Printing\Http\Controllers;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Printing\Enums\DocumentKind;
 use App\Modules\Printing\Services\PrintProfileService;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -70,11 +72,46 @@ class PrintProfileController
         }
 
         $kind = DocumentKind::from($data['document_kind']);
+        $existingProfile = DB::table('print_profiles')
+            ->where('store_id', $data['store_id'])
+            ->where('document_kind', $data['document_kind'])
+            ->first();
+        $beforeProfile = $existingProfile ? [
+            'printer_id' => $existingProfile->printer_id ?? null,
+            'template_id' => $existingProfile->template_id ?? null,
+            'driver_name' => $existingProfile->driver_name ?? null,
+            'cut_mode' => $existingProfile->cut_mode ?? null,
+            'open_drawer_on' => $existingProfile->open_drawer_on ?? null,
+            'orientation' => $existingProfile->orientation ?? null,
+        ] : [];
 
         $profile = $this->profileService->saveProfile(
             $data['store_id'],
             $kind,
             $data
+        );
+
+        $afterProfile = [
+            'printer_id' => $profile->printer_id ?? ($data['printer_id'] ?? null),
+            'template_id' => $profile->template_id ?? ($data['template_id'] ?? null),
+            'driver_name' => $profile->driver_name ?? ($data['driver_name'] ?? null),
+            'cut_mode' => $profile->cut_mode ?? ($data['cut_mode'] ?? null),
+            'open_drawer_on' => $profile->open_drawer_on ?? ($data['open_drawer_on'] ?? null),
+            'orientation' => $profile->orientation ?? ($data['orientation'] ?? null),
+        ];
+        $diff = SettingsDiffHelper::diff($beforeProfile, $afterProfile);
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'devices',
+            action: $existingProfile ? 'print_profile.updated' : 'print_profile.created',
+            entityType: 'print_profile',
+            entityId: isset($profile->id) ? (string) $profile->id : (string) $data['printer_id'],
+            entityLabel: (string) $data['document_kind'],
+            before: $existingProfile ? $diff['before'] : null,
+            after: $existingProfile ? $diff['after'] : $afterProfile,
+            request: $request,
+            storeId: (string) $data['store_id'],
         );
 
         return ApiResponse::ok($profile);

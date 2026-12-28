@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatDateTimeIST, parseServerDate } from "@selfx/types";
 import {
   confirmAction,
   DatePicker,
@@ -46,9 +47,19 @@ interface GiftCardDto {
   customer_id: string | null;
   issued_store_id: string | null;
   status: GiftCardStatus;
+  effective_status?: GiftCardStatus;
   expires_at: string | null;
   notes: string | null;
   created_at: string;
+}
+
+function resolveGiftCardStatus(card: Pick<GiftCardDto, "status" | "effective_status" | "expires_at">): GiftCardStatus {
+  if (card.effective_status) return card.effective_status;
+  if (card.status === "active" && card.expires_at) {
+    const exp = parseServerDate(card.expires_at);
+    if (exp && exp.getTime() < Date.now()) return "expired";
+  }
+  return card.status;
 }
 
 interface GiftCardSummary {
@@ -166,7 +177,7 @@ function printGiftCardSlip(card: GiftCardDto, qrDataUrl: string, pinHint?: strin
       ${pinHint ? `<div><span class="pin">PIN: ${pinHint}</span></div>` : card.requires_pin ? `<div><span class="pin">PIN Protected</span></div>` : ""}
       <div class="meta">
         <div><strong>For:</strong> ${safeRecipient}</div>
-        ${card.expires_at ? `<div><strong>Valid until:</strong> ${card.expires_at.slice(0, 10)}</div>` : `<div><strong>Validity:</strong> No Expiry</div>`}
+        ${card.expires_at ? `<div><strong>Valid until:</strong> ${formatDateIST(card.expires_at)}</div>` : `<div><strong>Validity:</strong> No Expiry</div>`}
         <div style="margin-top:6px;">${safeNotes}</div>
       </div>
     </div>
@@ -511,11 +522,11 @@ export default function OnlineStoreGiftCardsPage() {
     const outstandingPaise =
       typeof summary?.outstanding_liability_paise === "number"
         ? summary.outstanding_liability_paise
-        : cards.reduce((s, c) => s + (c.status === "active" ? c.balance_paise : 0), 0);
+        : cards.reduce((s, c) => s + (resolveGiftCardStatus(c) === "active" ? c.balance_paise : 0), 0);
     const activeCards =
       typeof summary?.active_cards === "number"
         ? summary.active_cards
-        : cards.filter((c) => c.status === "active").length;
+        : cards.filter((c) => resolveGiftCardStatus(c) === "active").length;
     return {
       totalIssuedPaise,
       totalRedeemedPaise,
@@ -780,6 +791,7 @@ export default function OnlineStoreGiftCardsPage() {
               </thead>
               <tbody className="divide-y divide-line text-xs">
                 {cards.map((card) => {
+                  const effectiveStatus = resolveGiftCardStatus(card);
                   const pctLeft =
                     card.initial_amount_paise > 0
                       ? Math.min(100, Math.round((card.balance_paise / card.initial_amount_paise) * 100))
@@ -832,7 +844,7 @@ export default function OnlineStoreGiftCardsPage() {
                         <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                           <div
                             className={`h-full rounded-full ${
-                              card.status === "cancelled"
+                              effectiveStatus === "cancelled" || effectiveStatus === "expired"
                                 ? "bg-rose-500"
                                 : pctLeft > 30
                                   ? "bg-emerald-500"
@@ -844,22 +856,11 @@ export default function OnlineStoreGiftCardsPage() {
                       </td>
 
                       <td className="px-4 py-3.5 text-muted">
-                        {card.expires_at ? card.expires_at.slice(0, 10) : "Never"}
+                        {card.expires_at ? formatDateIST(card.expires_at) : "Never"}
                       </td>
 
                       <td className="px-4 py-3.5">
-                        <StatusBadge
-                          status={
-                            card.status === "active"
-                              ? "active"
-                              : card.status === "depleted"
-                                ? "inactive"
-                                : card.status === "expired"
-                                  ? "expired"
-                                  : "cancelled"
-                          }
-                          label={card.status}
-                        />
+                        <StatusBadge status={effectiveStatus} />
                       </td>
 
                       <td className="px-5 py-3.5 text-right">
@@ -886,7 +887,7 @@ export default function OnlineStoreGiftCardsPage() {
                             Ledger
                           </button>
 
-                          {card.status === "active" || card.status === "depleted" ? (
+                          {effectiveStatus === "active" || effectiveStatus === "depleted" ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -901,7 +902,7 @@ export default function OnlineStoreGiftCardsPage() {
                             </button>
                           ) : null}
 
-                          {card.status === "active" ? (
+                          {effectiveStatus === "active" ? (
                             <button
                               type="button"
                               onClick={() => void handleCancelCard(card)}
@@ -1227,73 +1228,67 @@ export default function OnlineStoreGiftCardsPage() {
             </div>
           ) : null}
 
-          {lookupResult ? (
-            <div
-              className={`rounded-2xl border p-4 text-center ${
-                lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
-                  ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/35"
-                  : lookupResult.status === "cancelled" || lookupResult.status === "expired"
-                    ? "border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/35"
-                    : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/35"
-              }`}
-            >
-              <div className="flex items-center justify-center gap-2">
-                <p
-                  className={`text-[11px] font-bold uppercase tracking-wider ${
-                    lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : lookupResult.status === "cancelled" || lookupResult.status === "expired"
-                        ? "text-rose-700 dark:text-rose-300"
-                        : "text-amber-700 dark:text-amber-300"
-                  }`}
-                >
-                  {lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
-                    ? "Available Balance"
-                    : "Remaining Balance"}
-                </p>
-                <StatusBadge
-                  status={
-                    lookupResult.status === "active"
-                      ? "active"
-                      : lookupResult.status === "depleted"
-                        ? "inactive"
-                        : lookupResult.status === "expired"
-                          ? "expired"
-                          : "cancelled"
-                  }
-                  label={lookupResult.status}
-                  className="text-[10px] py-0"
-                />
-              </div>
-              <p
-                className={`num mt-1 text-3xl font-extrabold ${
-                  lookupValid && lookupResult.status === "active" && lookupResult.balance_paise > 0
-                    ? "text-emerald-700 dark:text-emerald-300"
-                    : "text-ink"
+          {lookupResult ? (() => {
+            const lookupStatus = resolveGiftCardStatus(lookupResult);
+            return (
+              <div
+                className={`rounded-2xl border p-4 text-center ${
+                  lookupValid && lookupStatus === "active" && lookupResult.balance_paise > 0
+                    ? "border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/35"
+                    : lookupStatus === "cancelled" || lookupStatus === "expired"
+                      ? "border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/35"
+                      : "border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/35"
                 }`}
               >
-                {formatInr(lookupResult.balance_paise)}
-              </p>
-              <p className="mt-1 font-mono text-xs font-semibold text-ink">{lookupResult.code}</p>
-              <p className="mt-1 text-[11px] text-muted">
-                {lookupResult.recipient_name ? `${lookupResult.recipient_name} · ` : ""}
-                Initial {formatInr(lookupResult.initial_amount_paise)} ·{" "}
-                {lookupResult.expires_at ? `Expires ${lookupResult.expires_at.slice(0, 10)}` : "No expiry"}
-              </p>
-              {!lookupValid ? (
-                <p className="mt-2 text-[11.5px] font-semibold text-amber-800 dark:text-amber-300">
-                  {lookupReason ||
-                    (lookupResult.status === "depleted"
-                      ? "Card balance is ₹0.00 (depleted). Top up this card to reactivate."
-                      : lookupResult.status === "expired"
-                        ? "This gift card has expired and cannot be redeemed."
-                        : lookupResult.status === "cancelled"
-                          ? "This gift card has been cancelled."
-                          : "This gift card is currently not redeemable.")}
+                <div className="flex items-center justify-center gap-2">
+                  <p
+                    className={`text-[11px] font-bold uppercase tracking-wider ${
+                      lookupValid && lookupStatus === "active" && lookupResult.balance_paise > 0
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : lookupStatus === "cancelled" || lookupStatus === "expired"
+                          ? "text-rose-700 dark:text-rose-300"
+                          : "text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    {lookupValid && lookupStatus === "active" && lookupResult.balance_paise > 0
+                      ? "Available Balance"
+                      : "Remaining Balance"}
+                  </p>
+                  <StatusBadge
+                    status={lookupStatus}
+                    className="text-[10px] py-0"
+                  />
+                </div>
+                <p
+                  className={`num mt-1 text-3xl font-extrabold ${
+                    lookupValid && lookupStatus === "active" && lookupResult.balance_paise > 0
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-ink"
+                  }`}
+                >
+                  {formatInr(lookupResult.balance_paise)}
                 </p>
-              ) : null}
-            </div>
-          ) : null}
+                <p className="mt-1 font-mono text-xs font-semibold text-ink">{lookupResult.code}</p>
+                <p className="mt-1 text-[11px] text-muted">
+                  {lookupResult.recipient_name ? `${lookupResult.recipient_name} · ` : ""}
+                  Initial {formatInr(lookupResult.initial_amount_paise)} ·{" "}
+                  {lookupResult.expires_at ? `Expires ${formatDateIST(lookupResult.expires_at)}` : "No expiry"}
+                </p>
+                {!lookupValid ? (
+                  <p className="mt-2 text-[11.5px] font-semibold text-amber-800 dark:text-amber-300">
+                    {lookupReason ||
+                      (lookupStatus === "depleted"
+                        ? "Card balance is ₹0.00 (depleted). Top up this card to reactivate."
+                        : lookupStatus === "expired"
+                          ? "This gift card has expired and cannot be redeemed."
+                          : lookupStatus === "cancelled"
+                            ? "This gift card has been cancelled."
+                            : "This gift card is currently not redeemable.")}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })() : null}
         </form>
       </Modal>
 
@@ -1409,12 +1404,7 @@ export default function OnlineStoreGiftCardsPage() {
                   return (
                     <tr key={tx.id}>
                       <td className="px-4 py-2.5 text-muted whitespace-nowrap">
-                        {new Date(tx.created_at).toLocaleString("en-IN", {
-                          day: "2-digit",
-                          month: "short",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
+                        {formatDateTimeIST(tx.created_at)}
                       </td>
                       <td className="px-4 py-2.5">
                         <StatusBadge

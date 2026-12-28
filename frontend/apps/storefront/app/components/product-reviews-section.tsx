@@ -11,6 +11,7 @@ import {
   Store,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatDateIST } from "@selfx/types";
 import {
   fetchProductReviews,
   readActiveStoreSlug,
@@ -474,11 +475,7 @@ export function ProductReviewsSection({
                   ) : null}
                 </div>
                 <span className={`text-[10.5px] font-medium ${mutedText}`}>
-                  {new Date(rev.created_at).toLocaleDateString("en-IN", {
-                    day: "numeric",
-                    month: "short",
-                    year: "numeric",
-                  })}
+                  {formatDateIST(rev.created_at)}
                 </span>
               </div>
 

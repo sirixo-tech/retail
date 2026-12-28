@@ -12,7 +12,9 @@ use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Support\PurchaseLifecycleStateMachine;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -1061,6 +1063,24 @@ class PurchaseController
                     $poRow,
                     $request->user()?->id ? (string) $request->user()->id : null
                 );
+                ActivityLogger::record(
+                    tenantId: (string) $tenantId,
+                    actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                    module: 'purchases',
+                    action: 'purchase.created',
+                    entityType: 'purchase_order',
+                    entityId: (string) $poRow->id,
+                    entityLabel: (string) ($poRow->number ?? $poRow->id),
+                    after: [
+                        'number' => $poRow->number ?? null,
+                        'status' => $poRow->status ?? $data['status'],
+                        'supplier_id' => $poRow->supplier_id ?? $data['supplier_id'],
+                        'total_paise' => (int) ($poRow->total_paise ?? 0),
+                        'lines_count' => count($data['lines']),
+                    ],
+                    request: $request,
+                    storeId: (string) $store->id,
+                );
             }
         }
 
@@ -1110,6 +1130,21 @@ class PurchaseController
                     ['cancel_reason' => trim((string) $data['reason'])]
                 );
 
+                ActivityLogger::record(
+                    tenantId: $tenantId,
+                    actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                    module: 'purchases',
+                    action: 'purchase.cancelled',
+                    entityType: 'purchase_order',
+                    entityId: (string) $po->id,
+                    entityLabel: (string) ($po->number ?? $po->id),
+                    before: ['status' => $currentStatus],
+                    after: ['status' => 'cancelled', 'reason' => trim((string) $data['reason'])],
+                    severity: 'warning',
+                    request: $request,
+                    storeId: ! empty($po->store_id) ? (string) $po->store_id : null,
+                );
+
                 return ApiResponse::ok($updated);
             } catch (RuntimeException $e) {
                 return ApiResponse::error('conflict.invalid_transition', $e->getMessage(), 409);
@@ -1147,6 +1182,20 @@ class PurchaseController
         if (! $updatedPo) {
             return ApiResponse::error('conflict.invalid_transition', "Invalid status transition to '{$targetStatus}'.", 409);
         }
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'purchases',
+            action: 'purchase.status_updated',
+            entityType: 'purchase_order',
+            entityId: (string) $po->id,
+            entityLabel: (string) ($po->number ?? $po->id),
+            before: ['status' => $currentStatus],
+            after: ['status' => $targetStatus],
+            request: $request,
+            storeId: ! empty($po->store_id) ? (string) $po->store_id : null,
+        );
 
         return ApiResponse::ok($updatedPo);
     }
@@ -1195,6 +1244,25 @@ class PurchaseController
                 : $e->getMessage();
 
             return ApiResponse::error($code, $message, $e->getMessage() === 'resource.not_found' ? 404 : 422);
+        }
+
+        if (! ($result['repeated'] ?? false)) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'purchases',
+                action: 'purchase.grn_posted',
+                entityType: 'purchase_order',
+                entityId: (string) $po->id,
+                entityLabel: (string) ($po->number ?? $po->id),
+                after: [
+                    'grn_id' => $result['grn_id'] ?? ($result['id'] ?? null),
+                    'status' => $result['status'] ?? null,
+                    'lines_count' => count($data['lines']),
+                ],
+                request: $request,
+                storeId: (string) $store->id,
+            );
         }
 
         return ApiResponse::ok($result, ($result['repeated'] ?? false) ? 200 : 201);
@@ -1272,10 +1340,11 @@ class PurchaseController
             return ApiResponse::error('auth.unauthorized', 'Tenant not found.', 401);
         }
 
-        $poStoreId = DB::table('purchase_orders')
+        $poMeta = DB::table('purchase_orders')
             ->where('id', $purchase)
             ->where('tenant_id', $tenantId)
-            ->value('store_id');
+            ->first(['id', 'store_id', 'number', 'status', 'total_paise']);
+        $poStoreId = $poMeta?->store_id;
         if ($poStoreId !== null) {
             if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $poStoreId, (string) $tenantId)) {
                 return $denied;
@@ -1293,6 +1362,24 @@ class PurchaseController
 
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
+
+        ActivityLogger::record(
+            tenantId: (string) $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'purchases',
+            action: 'purchase.deleted',
+            entityType: 'purchase_order',
+            entityId: $purchase,
+            entityLabel: (string) ($poMeta?->number ?? $purchase),
+            before: [
+                'number' => $poMeta?->number ?? null,
+                'status' => $poMeta?->status ?? null,
+                'total_paise' => (int) ($poMeta?->total_paise ?? 0),
+            ],
+            severity: 'warning',
+            request: $request,
+            storeId: $poStoreId ? (string) $poStoreId : null,
+        );
 
         return ApiResponse::ok(['success' => true]);
     }
@@ -2469,6 +2556,16 @@ class PurchaseController
             }
         }
 
+        $beforePo = [
+            'supplier_id' => $po->supplier_id,
+            'store_id' => $po->store_id,
+            'order_reference' => $po->order_reference ?? null,
+            'order_tax_rate' => (float) ($po->order_tax_rate ?? 0),
+            'discount_paise' => (int) ($po->discount_paise ?? 0),
+            'shipping_paise' => (int) ($po->shipping_paise ?? 0),
+            'total_paise' => (int) ($po->total_paise ?? 0),
+            'notes' => $po->notes ?? null,
+        ];
         $effectiveSupplierId = ! empty($data['supplier_id']) ? (string) $data['supplier_id'] : (string) $po->supplier_id;
 
         $updated = DB::transaction(function () use ($po, $poStatus, $tenantId, $data, $effectiveSupplierId) {
@@ -2555,6 +2652,32 @@ class PurchaseController
 
             return DB::table('purchase_orders')->where('id', $po->id)->first();
         });
+
+        $afterPo = [
+            'supplier_id' => $updated->supplier_id,
+            'store_id' => $updated->store_id,
+            'order_reference' => $updated->order_reference ?? null,
+            'order_tax_rate' => (float) ($updated->order_tax_rate ?? 0),
+            'discount_paise' => (int) ($updated->discount_paise ?? 0),
+            'shipping_paise' => (int) ($updated->shipping_paise ?? 0),
+            'total_paise' => (int) ($updated->total_paise ?? 0),
+            'notes' => $updated->notes ?? null,
+        ];
+        $poDiff = SettingsDiffHelper::diff($beforePo, $afterPo);
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'purchases',
+            action: 'purchase.updated',
+            entityType: 'purchase_order',
+            entityId: (string) $po->id,
+            entityLabel: (string) ($po->number ?? $po->id),
+            before: $poDiff['before'],
+            after: $poDiff['after'],
+            metadata: ['lines_count' => count($data['lines'])],
+            request: $request,
+            storeId: ! empty($updated->store_id) ? (string) $updated->store_id : null,
+        );
 
         return ApiResponse::ok($updated);
     }

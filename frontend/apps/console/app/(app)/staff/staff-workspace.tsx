@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { confirmAction, notify } from "@selfx/ui";
+import { confirmAction, notify, StatusBadge } from "@selfx/ui";
 
 type LocationOption = {
   id: string;
@@ -51,10 +51,13 @@ type StaffMember = {
   email: string;
   phone?: string | null;
   role: string | null;
+  role_assigned?: boolean;
   status: string;
+  status_badge?: string;
   has_pin?: boolean;
   last_login_at?: string | null;
   hrm_employee_id?: string | null;
+  hrm_store_id?: string | null;
   employee_code?: string | null;
   department_name?: string | null;
   designation_name?: string | null;
@@ -201,6 +204,11 @@ const GROUP_VISUALS: Record<
     chipClass: "border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300",
     Icon: Boxes,
   },
+  "Supplier Workspace": {
+    shortLabel: "Supplier Portal",
+    chipClass: "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300",
+    Icon: Truck,
+  },
   "Orders, Store Display & Delivery Fleet": {
     shortLabel: "Orders & Delivery",
     chipClass: "border-sky-200 bg-sky-50 text-sky-600 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300",
@@ -210,6 +218,11 @@ const GROUP_VISUALS: Record<
     shortLabel: "Storefront & Growth",
     chipClass: "border-pink-200 bg-pink-50 text-pink-600 dark:border-pink-900/60 dark:bg-pink-950/40 dark:text-pink-300",
     Icon: Globe,
+  },
+  "Customers": {
+    shortLabel: "Customers & CRM",
+    chipClass: "border-teal-200 bg-teal-50 text-teal-600 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-300",
+    Icon: Users,
   },
   "Customers & CRM": {
     shortLabel: "Customers & CRM",
@@ -336,6 +349,8 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
   const [ceilingRestricted, setCeilingRestricted] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
+  const [currentUserPermissions, setCurrentUserPermissions] = useState<string[]>([]);
+  const [currentUserIsOwner, setCurrentUserIsOwner] = useState(false);
 
   const [selectedRoleCode, setSelectedRoleCode] = useState<string>("manager");
   const [roleDraftPerms, setRoleDraftPerms] = useState<string[]>([]);
@@ -421,10 +436,23 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
 
     if (meRes && meRes.ok) {
       const meBody = (await meRes.json()) as {
-        data?: { id?: string; staff_id?: string; email?: string; user?: { id?: string; email?: string } };
+        data?: {
+          id?: string;
+          staff_id?: string;
+          email?: string;
+          role?: string;
+          is_owner?: boolean;
+          permissions?: string[];
+          user?: { id?: string; email?: string };
+        };
       };
+      const perms = Array.isArray(meBody.data?.permissions) ? meBody.data.permissions : [];
       setCurrentUserId(meBody.data?.id ?? meBody.data?.staff_id ?? meBody.data?.user?.id ?? null);
       setCurrentUserEmail(meBody.data?.email ?? meBody.data?.user?.email ?? null);
+      setCurrentUserPermissions(perms);
+      setCurrentUserIsOwner(
+        Boolean(meBody.data?.is_owner || meBody.data?.role === "owner" || perms.includes("*")),
+      );
     }
 
     if (storesRes && storesRes.ok) {
@@ -484,6 +512,9 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
       const params = new URLSearchParams(window.location.search);
       if (params.get("tab") === "roles") {
         setActiveTab("roles");
+      }
+      if (params.get("status") === "pending_role") {
+        setRoleFilter("__pending_role__");
       }
     }
     void loadAll();
@@ -566,10 +597,16 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
     return [];
   };
 
+  const isPendingRole = (m: StaffMember): boolean =>
+    !m.role || m.role_assigned === false || m.status_badge === "pending_role";
+
+  const pendingRoleCount = useMemo(() => staff.filter((m) => isPendingRole(m)).length, [staff]);
+
   const roleCountsOnStaff = useMemo(() => {
     const map = new Map<string, number>();
     for (const m of staff) {
-      const rc = m.role ?? "cashier";
+      if (isPendingRole(m)) continue;
+      const rc = m.role as string;
       map.set(rc, (map.get(rc) ?? 0) + 1);
     }
     return map;
@@ -577,7 +614,11 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
 
   const filteredStaff = useMemo(() => {
     return staff.filter((m) => {
-      if (roleFilter !== "all" && (m.role ?? "cashier") !== roleFilter) return false;
+      if (roleFilter === "__pending_role__") {
+        if (!isPendingRole(m)) return false;
+      } else if (roleFilter !== "all") {
+        if (isPendingRole(m) || m.role !== roleFilter) return false;
+      }
       if (search.trim()) {
         const q = search.toLowerCase();
         const assignedNames = resolveMemberLocations(m)
@@ -586,8 +627,9 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
         return (
           m.name.toLowerCase().includes(q) ||
           m.email.toLowerCase().includes(q) ||
+          (m.employee_code ?? "").toLowerCase().includes(q) ||
           (m.role ?? "").toLowerCase().includes(q) ||
-          roleDisplayName(m.role, rolesByCode.get(m.role ?? "")).toLowerCase().includes(q) ||
+          (m.role ? roleDisplayName(m.role, rolesByCode.get(m.role)).toLowerCase() : "pending role").includes(q) ||
           assignedNames.includes(q)
         );
       }
@@ -609,7 +651,7 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
 
   const inUseRolesCount = useMemo(() => roles.filter((r) => r.staff_count > 0).length, [roles]);
   const unusedRolesCount = useMemo(() => roles.filter((r) => r.staff_count <= 0).length, [roles]);
-  const activeStaffCount = useMemo(() => staff.filter((m) => m.status !== "suspended").length, [staff]);
+  const activeStaffCount = useMemo(() => staff.filter((m) => m.status === "active").length, [staff]);
   const totalAssignedStaff = useMemo(() => roles.reduce((sum, r) => sum + (r.staff_count || 0), 0), [roles]);
 
   function openAddStaffModal() {
@@ -693,13 +735,20 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
     setEditName(member.name);
     setEditEmail(member.email);
     setEditPhone(member.phone || "");
-    setEditRole(member.role ?? "cashier");
+    const defaultAssignRole =
+      roles.find((r) => r.code === "cashier")?.code ??
+      roles.find((r) => r.code !== "owner")?.code ??
+      roles[0]?.code ??
+      "cashier";
+    setEditRole(member.role ?? defaultAssignRole);
     const preselectedIds =
       Array.isArray(member.assigned_store_ids) && member.assigned_store_ids.length > 0
         ? member.assigned_store_ids
-        : Array.isArray(member.assigned_stores)
+        : Array.isArray(member.assigned_stores) && member.assigned_stores.length > 0
           ? member.assigned_stores.map((s) => s.id)
-          : [];
+          : member.hrm_store_id
+            ? [member.hrm_store_id]
+            : [];
     setEditStoreIds(preselectedIds);
     setEditLocSearch("");
     setEditLocError(null);
@@ -735,8 +784,8 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
         return;
       }
     }
-    if (editPin.trim() && !/^\d{4,6}$/.test(editPin.trim())) {
-      setError("POS PIN must be 4 to 6 digits.");
+    if (editPin.trim() && !/^\d{4}$/.test(editPin.trim())) {
+      setError("POS PIN must be exactly 4 digits.");
       return;
     }
 
@@ -805,7 +854,8 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
       setToast(`Removed ${member.name}.`);
       await loadAll();
     } else {
-      setError("Cannot delete your own active staff account.");
+      const errBody = await response.json().catch(() => null);
+      setError(errBody?.error?.message || errBody?.message || "Could not remove team member.");
     }
   }
 
@@ -842,7 +892,8 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
         }),
       });
       if (!response.ok) {
-        setError("Could not save permissions for this role.");
+        const errBody = await response.json().catch(() => null);
+        setError(errBody?.error?.message || errBody?.message || "Could not save permissions for this role.");
         return;
       }
       setToast(`Saved granular permissions for "${roleDraftName.trim() || targetRole.name}".`);
@@ -861,6 +912,19 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
       const code = (newRoleCode || newRoleName)
         .toLowerCase()
         .replace(/[^a-z0-9_-]/g, "_");
+      const actorPermSet = new Set(currentUserPermissions);
+      const preferredDefaults = ["pos.sell", "catalog.view", "orders.manage"];
+      const initialPerms =
+        currentUserIsOwner || actorPermSet.has("*")
+          ? preferredDefaults.filter((p) => canonicalPermSet.has(p))
+          : preferredDefaults.filter((p) => actorPermSet.has(p) && canonicalPermSet.has(p));
+      const fallbackPerms =
+        initialPerms.length > 0
+          ? initialPerms
+          : currentUserIsOwner || actorPermSet.has("*")
+            ? totalAvailablePerms.slice(0, 1)
+            : totalAvailablePerms.filter((p) => actorPermSet.has(p)).slice(0, 1);
+
       const response = await fetch("/api/v1/roles", {
         method: "POST",
         credentials: "include",
@@ -872,11 +936,20 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
         body: JSON.stringify({
           code,
           name: newRoleName.trim(),
-          permissions: ["pos.sell", "catalog.view", "orders.manage"],
+          permissions: fallbackPerms,
         }),
       });
       if (!response.ok) {
-        setError("Could not create role. Ensure the role code is unique.");
+        const errBody = await response.json().catch(() => null);
+        const validationFirst = errBody?.errors
+          ? Object.values(errBody.errors as Record<string, string[]>)[0]?.[0]
+          : null;
+        setError(
+          validationFirst ||
+            errBody?.error?.message ||
+            errBody?.message ||
+            "Could not create role. Ensure the role code is unique.",
+        );
         return;
       }
       const createdBody = (await response.json()) as { data?: RoleItem };
@@ -917,7 +990,12 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
       if (selectedRoleCode === role.code) setSelectedRoleCode("manager");
       await loadAll();
     } else {
-      setError("System roles or roles currently assigned to staff cannot be deleted.");
+      const errBody = await response.json().catch(() => null);
+      setError(
+        errBody?.error?.message ||
+          errBody?.message ||
+          "System roles or roles currently assigned to staff cannot be deleted.",
+      );
     }
   }
 
@@ -1286,6 +1364,28 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                   {staff.length}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => setRoleFilter("__pending_role__")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition cursor-pointer ${
+                  roleFilter === "__pending_role__"
+                    ? "bg-amber-50 text-amber-900 shadow-2xs ring-1 ring-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:ring-amber-700"
+                    : pendingRoleCount > 0
+                      ? "text-amber-700 hover:bg-amber-50/60 dark:text-amber-300"
+                      : "text-muted hover:text-ink"
+                }`}
+              >
+                Pending Role
+                <span
+                  className={`rounded-md px-1.5 py-0.2 text-[11px] font-semibold ${
+                    pendingRoleCount > 0
+                      ? "bg-amber-200/80 text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
+                      : "bg-surface-muted text-muted"
+                  }`}
+                >
+                  {pendingRoleCount}
+                </span>
+              </button>
               {roles.map((r) => {
                 const count = roleCountsOnStaff.get(r.code) ?? 0;
                 const active = roleFilter === r.code;
@@ -1329,16 +1429,18 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                   </tr>
                 ) : (
                   filteredStaff.map((member) => {
-                    const roleCode = member.role ?? "cashier";
-                    const roleObj = rolesByCode.get(roleCode);
+                    const pendingRole = isPendingRole(member);
+                    const roleCode = member.role ?? "";
+                    const roleObj = roleCode ? rolesByCode.get(roleCode) : undefined;
                     const meta = roleVisualMeta(roleCode);
                     const RoleIcon = meta.Icon;
                     const isWildcard = Boolean(roleObj?.permissions?.includes("*"));
                     const permCount = isWildcard ? totalAvailablePerms.length : countCanonicalPerms(roleObj?.permissions);
                     const isFull =
-                      isWildcard ||
-                      (!ceilingRestricted && roleCode === "owner") ||
-                      (totalAvailablePerms.length > 0 && permCount >= totalAvailablePerms.length);
+                      !pendingRole &&
+                      (isWildcard ||
+                        (!ceilingRestricted && roleCode === "owner") ||
+                        (totalAvailablePerms.length > 0 && permCount >= totalAvailablePerms.length));
                     const isSelf = isCurrentUser(member);
                     const assignedLocs = resolveMemberLocations(member);
 
@@ -1382,12 +1484,16 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
 
                         {/* JOB */}
                         <td className="px-4 py-4">
-                          <span
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-semibold capitalize ${meta.badgeClass}`}
-                          >
-                            <RoleIcon size={12} />
-                            {roleDisplayName(roleCode, roleObj)}
-                          </span>
+                          {pendingRole ? (
+                            <StatusBadge status="pending_role" />
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-semibold capitalize ${meta.badgeClass}`}
+                            >
+                              <RoleIcon size={12} />
+                              {roleDisplayName(roleCode, roleObj)}
+                            </span>
+                          )}
                         </td>
 
                         {/* LOCATIONS */}
@@ -1395,7 +1501,7 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                           {assignedLocs.length === 0 ? (
                             <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 py-0.5 text-[11.5px] font-medium text-muted">
                               <MapPin size={11} />
-                              All Locations
+                              {pendingRole ? "Unassigned" : "All Locations"}
                             </span>
                           ) : (
                             <div className="flex flex-wrap items-center gap-1.5 max-w-[240px]">
@@ -1423,16 +1529,7 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                         {/* STATUS & PIN */}
                         <td className="px-4 py-4">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {member.status === "suspended" ? (
-                              <span className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-[11.5px] font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-300">
-                                Suspended
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11.5px] font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-300">
-                                <span className="size-1.5 rounded-full bg-emerald-500" />
-                                Active
-                              </span>
-                            )}
+                            <StatusBadge status={member.status || "active"} />
                             {member.has_pin ? (
                               <span className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-muted">
                                 <Lock size={10} />
@@ -1444,7 +1541,9 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
 
                         {/* PERMISSIONS */}
                         <td className="px-4 py-4">
-                          {roleObj ? (
+                          {pendingRole ? (
+                            <span className="text-[12.5px] italic text-muted">Awaiting role assignment</span>
+                          ) : roleObj ? (
                             <button
                               type="button"
                               onClick={() => setViewingRoleModal(roleObj)}
@@ -1462,22 +1561,35 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                         {/* ACTIONS */}
                         <td className="px-5 py-4 text-right">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openEditStaff(member)}
-                              className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-50 text-sky-600 transition hover:bg-sky-100 cursor-pointer dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-950/70"
-                              title="Reset password or PIN"
-                            >
-                              <KeyRound size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditStaff(member)}
-                              className="inline-flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent transition hover:opacity-85 cursor-pointer"
-                              title="Edit team member"
-                            >
-                              <Pencil size={13} />
-                            </button>
+                            {pendingRole ? (
+                              <button
+                                type="button"
+                                onClick={() => openEditStaff(member)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-amber-600 px-3 text-[12px] font-semibold text-white shadow-2xs transition hover:bg-amber-700 cursor-pointer"
+                              >
+                                <UserCheck size={13} />
+                                Assign Role &amp; Access
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStaff(member)}
+                                  className="inline-flex size-8 items-center justify-center rounded-lg bg-sky-50 text-sky-600 transition hover:bg-sky-100 cursor-pointer dark:bg-sky-950/40 dark:text-sky-300 dark:hover:bg-sky-950/70"
+                                  title="Reset password or PIN"
+                                >
+                                  <KeyRound size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditStaff(member)}
+                                  className="inline-flex size-8 items-center justify-center rounded-lg bg-accent-soft text-accent transition hover:opacity-85 cursor-pointer"
+                                  title="Edit team member"
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               disabled={isSelf}
@@ -1954,9 +2066,13 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                   <Pencil size={17} />
                 </div>
                 <div>
-                  <h2 className="text-[16px] font-semibold text-ink">Edit {editingStaff.name}</h2>
+                  <h2 className="text-[16px] font-semibold text-ink">
+                    {isPendingRole(editingStaff) ? `Assign Role & Access · ${editingStaff.name}` : `Edit ${editingStaff.name}`}
+                  </h2>
                   <p className="mt-0.5 text-[12.5px] text-muted">
-                    Update job, status, POS PIN, and password credentials.
+                    {isPendingRole(editingStaff)
+                      ? "Choose a role, branch/warehouse scope, optional initial login password, and 4-digit POS PIN."
+                      : "Update job, status, POS PIN, and password credentials."}
                   </p>
                 </div>
               </div>
@@ -2111,6 +2227,7 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                       >
                         <option value="active">Active (Can sign in)</option>
                         <option value="suspended">Suspended (Login blocked)</option>
+                        <option value="disabled">Disabled (Account deactivated)</option>
                       </select>
                     </div>
                     <div>
@@ -2237,7 +2354,7 @@ export function StaffWorkspace({ initialTab = "staff" }: { initialTab?: "staff" 
                   className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-accent text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer disabled:opacity-60"
                 >
                   {saving ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
-                  {saving ? "Saving..." : "Update"}
+                  {saving ? "Saving..." : isPendingRole(editingStaff) ? "Assign Role & Activate" : "Update"}
                 </button>
               </div>
             </form>

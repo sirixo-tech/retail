@@ -303,6 +303,7 @@ export interface StorefrontOrderRecord {
   token_number?: number | null;
   token_display?: string | null;
   status: string;
+  delivery_status?: string | null;
   payment_method: string;
   payment_status: string;
   fulfillment: string;
@@ -1113,6 +1114,7 @@ export function normalizeReturnRecord(raw: any): StorefrontReturnRecord {
 export function getReturnStatusMeta(
   status: string,
   isDark = false,
+  refundStatus?: string | null,
 ): {
   label: string;
   sublabel: string;
@@ -1120,7 +1122,27 @@ export function getReturnStatusMeta(
   text: string;
   border: string;
 } {
-  const s = String(status || "requested").toLowerCase();
+  const s = String(status || "requested").trim().toLowerCase();
+  const rs = String(refundStatus || "").trim().toLowerCase();
+
+  if (rs === "failed" || s === "refund_failed") {
+    return {
+      label: "Refund Failed — Contact Support",
+      sublabel: "Automatic refund could not be completed. Please contact store support.",
+      bg: isDark ? "#33121B" : "#FFE4E6",
+      text: isDark ? "#FDA4AF" : "#BE123C",
+      border: isDark ? "#7F1D1D" : "#FECDD3",
+    };
+  }
+  if (s === "cancelled" || s === "canceled") {
+    return {
+      label: "Return Cancelled",
+      sublabel: "This return request has been cancelled",
+      bg: isDark ? "#1F242E" : "#F3F4F6",
+      text: isDark ? "#CBD5E1" : "#475569",
+      border: isDark ? "#2A303C" : "#E2E8F0",
+    };
+  }
   if (s === "requested" || s === "pending") {
     return {
       label: "Pending Store Review",

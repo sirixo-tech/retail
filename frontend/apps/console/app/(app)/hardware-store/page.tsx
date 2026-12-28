@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { todayDateIST } from "@selfx/types";
 import { DatePicker, notify } from "@selfx/ui";
 import {
   Cpu,
@@ -260,7 +261,7 @@ export default function HardwareMarketplacePage() {
         credentials: "include",
         body: JSON.stringify({
           hardware_product_id: demoModal.id,
-          demo_date: demoForm.demo_date || new Date().toISOString().split("T")[0],
+          demo_date: demoForm.demo_date || todayDateIST(),
           demo_time_slot: demoForm.demo_time_slot,
           mode: demoForm.mode,
           contact_name: demoForm.contact_name,

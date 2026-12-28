@@ -1,5 +1,6 @@
 "use client";
 
+import { todayDateIST } from "@selfx/types";
 import {
   Button,
   HeaderKpiChips,
@@ -12,6 +13,7 @@ import {
   usePlatformLocalization,
 } from "@selfx/ui";
 import {
+  Activity,
   ArrowRight,
   Banknote,
   Bell,
@@ -2820,6 +2822,13 @@ export function SettingsWorkspace({
                 <span>Online store &amp; links</span>
               </Link>
               <Link
+                href="/settings/activity"
+                className="flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-ink-2 hover:bg-bg hover:text-ink"
+              >
+                <Activity size={14} className="text-ink-3" />
+                <span>Activity &amp; audit log</span>
+              </Link>
+              <Link
                 href="/settings/account"
                 className="flex items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-ink-2 hover:bg-bg hover:text-ink"
               >
@@ -4270,7 +4279,7 @@ export function SettingsWorkspace({
                     <span className="text-ink-3">Preview: </span>
                     <span className="font-semibold text-accent">
                       {(tenantCfg.orderPrefix || "ORD").replace(/-+$/, "").toUpperCase()}-
-                      {new Date().toISOString().slice(0, 10).replace(/-/g, "")}-00001
+                      {todayDateIST().replace(/-/g, "")}-00001
                     </span>
                     <span className="ml-2 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
                       TOKEN #001

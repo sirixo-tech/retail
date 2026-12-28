@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST } from "@selfx/types";
 import { notify } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -40,6 +41,7 @@ export function StaffQrPosterView({
   storeName,
   storeCode,
   stores,
+  canManage = true,
   onChangeStore,
   active = true,
   inModal = false,
@@ -48,6 +50,7 @@ export function StaffQrPosterView({
   storeName: string;
   storeCode?: string;
   stores?: StaffQrStoreOption[];
+  canManage?: boolean;
   onChangeStore?: (nextStoreId: string) => void;
   active?: boolean;
   inModal?: boolean;
@@ -550,7 +553,7 @@ export function StaffQrPosterView({
                 <div className="text-[13px] font-semibold text-ink">{displayBranch}</div>
                 <div className="text-[11.5px] text-muted">
                   {qrInfo.staff_qr_rotated_at
-                    ? `Last rotated ${new Date(qrInfo.staff_qr_rotated_at).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}`
+                    ? `Last rotated ${formatDateTimeIST(qrInfo.staff_qr_rotated_at, { showTzSuffix: true })}`
                     : "Active branch check-in QR"}
                 </div>
               </div>
@@ -572,30 +575,32 @@ export function StaffQrPosterView({
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-            <div>
-              <div className="text-[12.5px] font-semibold text-ink">Enable Store Staff QR</div>
-              <p className="text-[11.5px] text-muted">
-                Pause anytime to temporarily stop staff QR check-ins at this branch.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={qrInfo.staff_qr_enabled}
-              disabled={toggling}
-              onClick={() => void handleToggleEnabled()}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                qrInfo.staff_qr_enabled ? "bg-accent" : "bg-line"
-              }`}
-            >
-              <span
-                className={`inline-block size-4 transform rounded-full bg-surface shadow-xs transition-transform ${
-                  qrInfo.staff_qr_enabled ? "translate-x-6" : "translate-x-1"
+          {canManage ? (
+            <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+              <div>
+                <div className="text-[12.5px] font-semibold text-ink">Enable Store Staff QR</div>
+                <p className="text-[11.5px] text-muted">
+                  Pause anytime to temporarily stop staff QR check-ins at this branch.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={qrInfo.staff_qr_enabled}
+                disabled={toggling}
+                onClick={() => void handleToggleEnabled()}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  qrInfo.staff_qr_enabled ? "bg-accent" : "bg-line"
                 }`}
-              />
-            </button>
-          </div>
+              >
+                <span
+                  className={`inline-block size-4 transform rounded-full bg-surface shadow-xs transition-transform ${
+                    qrInfo.staff_qr_enabled ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Direct Link + Copy + Preview */}
@@ -661,55 +666,57 @@ export function StaffQrPosterView({
         </div>
 
         {/* Rotate QR Danger Zone */}
-        <div className="rounded-2xl border border-line bg-surface p-4">
-          {!confirmRotate ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-[12.5px] font-semibold text-ink">Rotate / Regenerate QR Code</div>
-                <p className="text-[11.5px] text-muted">
-                  Generates a fresh token and immediately invalidates all old printed posters.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConfirmRotate(true)}
-                className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300"
-              >
-                <RotateCcw size={13} />
-                Rotate QR
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300">
-                <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-                <span>
-                  <strong>Confirm QR Rotation:</strong> Existing printed posters for{" "}
-                  <strong>{displayBranch}</strong> will stop working immediately. Reprint after rotating.
-                </span>
-              </div>
-              <div className="flex justify-end gap-2">
+        {canManage ? (
+          <div className="rounded-2xl border border-line bg-surface p-4">
+            {!confirmRotate ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[12.5px] font-semibold text-ink">Rotate / Regenerate QR Code</div>
+                  <p className="text-[11.5px] text-muted">
+                    Generates a fresh token and immediately invalidates all old printed posters.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  disabled={rotating}
-                  onClick={() => setConfirmRotate(false)}
-                  className="h-8 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+                  onClick={() => setConfirmRotate(true)}
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={rotating}
-                  onClick={() => void handleRotateQr()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {rotating ? <RefreshCw size={12} className="animate-spin" /> : <UserCheck size={12} />}
-                  {rotating ? "Rotating..." : "Yes, Rotate Now"}
+                  <RotateCcw size={13} />
+                  Rotate QR
                 </button>
               </div>
-            </div>
-          )}
-        </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-start gap-2 text-xs text-rose-700 dark:text-rose-300">
+                  <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                  <span>
+                    <strong>Confirm QR Rotation:</strong> Existing printed posters for{" "}
+                    <strong>{displayBranch}</strong> will stop working immediately. Reprint after rotating.
+                  </span>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={() => setConfirmRotate(false)}
+                    className="h-8 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rotating}
+                    onClick={() => void handleRotateQr()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {rotating ? <RefreshCw size={12} className="animate-spin" /> : <UserCheck size={12} />}
+                    {rotating ? "Rotating..." : "Yes, Rotate Now"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatInr } from "@selfx/types";
 import { BarChart3, CreditCard, DollarSign, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -64,7 +64,7 @@ export default function PaymentReportPage() {
   const exportPayload = useMemo<Partial<ReportExportPayload> | null>(() => {
     if (!data) return null;
     const tableRows: string[][] = rows.map((r: any) => [
-      r.paid_date ? new Date(r.paid_date).toLocaleDateString("en-IN") : "—",
+      r.paid_date ? formatDateIST(r.paid_date) : "—",
       String(r.reference ?? "—"),
       String(r.document_number ?? "—"),
       String(r.party_name ?? "—"),
@@ -161,7 +161,7 @@ export default function PaymentReportPage() {
       {/* Detailed Payment Table */}
       <ReportDataTable
         columns={[
-          { key: "paid_date", label: "Date", render: (r) => new Date(r.paid_date).toLocaleDateString("en-IN") },
+          { key: "paid_date", label: "Date", render: (r) => formatDateIST(r.paid_date) },
           { key: "reference", label: "Reference", render: (r) => <span className="font-mono font-semibold">{r.reference}</span> },
           {
             key: "document_number",

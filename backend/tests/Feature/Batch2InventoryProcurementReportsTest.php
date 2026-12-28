@@ -21,7 +21,6 @@ use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Tests\TestCase;
@@ -1113,12 +1112,6 @@ class Batch2InventoryProcurementReportsTest extends TestCase
             };
         });
 
-        if (! Schema::hasColumn('audit_logs', 'payload')) {
-            Schema::table('audit_logs', function ($table): void {
-                $table->text('payload')->nullable();
-            });
-        }
-
         $this->actingAs($m['owner'])->withSession($m['session'])
             ->postJson("/api/v1/stores/{$m['store_id']}/adjustments", [
                 'store_item_id' => $item->id,
@@ -1134,7 +1127,8 @@ class Batch2InventoryProcurementReportsTest extends TestCase
             ->orderByDesc('created_at')
             ->first();
         $this->assertNotNull($audit);
-        $meta = is_string($audit->payload) ? json_decode($audit->payload, true) : (array) ($audit->payload ?? []);
+        $rawMeta = $audit->metadata ?? ($audit->payload ?? null);
+        $meta = is_string($rawMeta) ? json_decode($rawMeta, true) : (array) ($rawMeta ?? []);
         $this->assertEqualsWithDelta(-4.0, (float) ($meta['qty_delta'] ?? 0), 0.001, 'AuditLog must record the actual computed delta returned from DB::transaction().');
 
         // 3) Malformed from_date / to_date on movements & allMovements -> 422

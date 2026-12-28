@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { formatTimeIST, parseServerDate } from "@selfx/types";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildStorefrontInvoicePdfUrl,
@@ -40,7 +41,12 @@ import {
   resolveOrderTaxBreakdown,
 } from "../../lib/invoice-actions";
 import { useSmartPoll } from "../lib/use-smart-poll";
-import { authHeaders, initiateMaskedDriverCall, makeIdempotencyKey } from "../lib/storefront-client";
+import {
+  authHeaders,
+  getReturnStatusMeta,
+  initiateMaskedDriverCall,
+  makeIdempotencyKey,
+} from "../lib/storefront-client";
 import {
   DEFAULT_STOREFRONT_CURRENCY,
   formatStorefrontCardPrice,
@@ -211,10 +217,11 @@ function formatArrivalTime(createdAtString?: string, slot?: string): string {
   }
   if (!createdAtString) return "";
   try {
-    const d = new Date(createdAtString);
-    if (isNaN(d.getTime())) return "";
-    d.setMinutes(d.getMinutes() + 35);
-    return `at ${d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false })}`;
+    const d = parseServerDate(createdAtString);
+    if (!d) return "";
+    const eta = new Date(d.getTime() + 35 * 60_000);
+    const formatted = formatTimeIST(eta, { fallback: "" });
+    return formatted ? `at ${formatted}` : "";
   } catch {
     return "";
   }
@@ -477,14 +484,14 @@ export default function TrackPage() {
     }
   }
 
-  // Live polling every 20 seconds while order is active (pauses when tab is hidden or cooling down)
+  // Live polling every 20 seconds while order is active (pauses when tab is hidden, terminal, or cooling down)
   useSmartPoll(
     async () => {
-      if (!order || isOrderFinished(order.status)) return;
+      if (!order || isOrderFinished(order.status, order.delivery_status)) return;
       await fetchTrack(order.number, phone || order.customer_phone || "", true);
     },
     20_000,
-    { enabled: Boolean(order && !isOrderFinished(order.status)), immediate: false },
+    { enabled: Boolean(order && !isOrderFinished(order.status, order.delivery_status)), immediate: false },
   );
 
   // Fetch existing order return (RMA) requests
@@ -606,16 +613,18 @@ export default function TrackPage() {
     setTimeout(() => setCopied(false), 2000);
   }
 
-  const orderStatusMeta = useMemo(() => getOrderStatusMeta(order?.status), [order?.status]);
+  const orderStatusMeta = useMemo(
+    () => getOrderStatusMeta(order?.status, order?.delivery_status),
+    [order?.status, order?.delivery_status],
+  );
 
-  // Stepper logic across all real backend statuses:
-  // Negative (-1): cancelled / rejected / voided
-  // Step 0: awaiting_payment / placed (waiting for store confirmation)
-  // Step 1: accepted / confirmed
-  // Step 2: packing
-  // Step 3: partner_assigned / ready
-  // Step 4: out_for_delivery / arrived
-  // Step 5: delivered / completed / picked_up
+  // Unified 5-step progress mapping across Storefront & user_app:
+  // Negative (-1): cancelled / rejected / voided / delivery_failed / expired
+  // Step 0: Placed (awaiting_payment / placed)
+  // Step 1: Confirmed (accepted / confirmed)
+  // Step 2: Packing (packing / partner_assigned / ready / ready_for_pickup)
+  // Step 3: On the way (out_for_delivery / dispatched / arrived)
+  // Step 4: Delivered (delivered / completed / picked_up)
   const stepStatus = useMemo(() => {
     if (!order) {
       return {
@@ -690,7 +699,7 @@ export default function TrackPage() {
     order?.delivery_vehicle_type,
     order?.delivery_vehicle_number,
   );
-  const orderFinished = Boolean(order && isOrderFinished(order.status));
+  const orderFinished = Boolean(order && isOrderFinished(order.status, order.delivery_status));
   const maskedCallingEnabled = Boolean(order?.masked_calling_enabled);
   const canCallDriver = Boolean(order?.can_call_driver) && !orderFinished;
   const brandCallerId = order?.brand_caller_id?.trim() || "Company Delivery Line";
@@ -1207,13 +1216,46 @@ export default function TrackPage() {
             )}
           </div>
 
-          {/* ROW 2: 5-STEP TIMELINE STEPPER (OR NEGATIVE STATUS BANNER FOR CANCELLED/DECLINED/VOIDED) */}
+          {/* ROW 2: UNIFIED 5-STEP TIMELINE STEPPER (OR CLEAR RED STATUS CARD FOR DELIVERY_FAILED/EXPIRED/CANCELLED) */}
           {stepStatus.isNegative ? (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3.5 text-xs font-semibold text-rose-800 flex items-center gap-2.5">
-              <X size={16} className="shrink-0 text-rose-600" />
-              <span>
-                {orderStatusMeta.heroTitle}: {orderStatusMeta.subtitle}
-              </span>
+            <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-4 space-y-3">
+              <div className="flex items-start gap-2.5 text-rose-800 dark:text-rose-200">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-100 dark:bg-rose-900/60 text-rose-600 dark:text-rose-300">
+                  <X size={15} className="stroke-[2.6]" />
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-sm font-extrabold leading-snug">{orderStatusMeta.heroTitle}</p>
+                  <p className="text-xs font-medium text-rose-700/90 dark:text-rose-300/90 leading-relaxed">
+                    {orderStatusMeta.subtitle}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-9">
+                {order?.store?.phone ? (
+                  <a
+                    href={`tel:${order.store.phone}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-bold text-white shadow-2xs transition hover:bg-rose-700"
+                  >
+                    <Phone size={13} />
+                    <span>Contact Store Support</span>
+                  </a>
+                ) : null}
+                {order?.store?.email ? (
+                  <a
+                    href={`mailto:${order.store.email}?subject=${encodeURIComponent(`Help with Order #${order.number}`)}`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-rose-950/50 px-3 text-xs font-bold text-rose-700 dark:text-rose-200 transition hover:bg-rose-50"
+                  >
+                    <span>Email Support</span>
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={handleGoBack}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-rose-950/50 px-3 text-xs font-bold text-rose-700 dark:text-rose-200 transition hover:bg-rose-50 cursor-pointer"
+                >
+                  <span>Back to Store</span>
+                </button>
+              </div>
             </div>
           ) : (
           <div className="py-1">
@@ -1225,12 +1267,12 @@ export default function TrackPage() {
                 style={{
                   width: `${Math.max(
                     0,
-                    Math.min(100, (Math.max(0, stepStatus.stepIndex - 1) / 4) * 100)
+                    Math.min(100, (Math.max(0, stepStatus.stepIndex) / 4) * 100)
                   )}%`,
                 }}
               />
 
-              {/* STEP 1: Confirmed (waiting amber when placed / awaiting_payment) */}
+              {/* STEP 0: Placed */}
               <div className="relative z-10 flex flex-col items-center text-center">
                 <div
                   className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs transition ${
@@ -1245,8 +1287,30 @@ export default function TrackPage() {
                     <Clock size={16} />
                   )}
                 </div>
-                <span className="mt-2 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {stepStatus.stepIndex >= 1 ? "Confirmed" : "Placed"}
+                <span className="mt-2 text-[10.5px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Placed
+                </span>
+              </div>
+
+              {/* STEP 1: Confirmed */}
+              <div className="relative z-10 flex flex-col items-center text-center">
+                <div
+                  className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs transition ${
+                    stepStatus.stepIndex > 1
+                      ? "bg-[#22c55e] text-white"
+                      : stepStatus.stepIndex === 1
+                      ? "bg-[#22c55e] text-white ring-4 ring-emerald-100"
+                      : "bg-[#f1f5f9] dark:bg-slate-800 text-[#94a3b8] dark:text-slate-500"
+                  }`}
+                >
+                  {stepStatus.stepIndex >= 1 ? (
+                    <Check size={18} className="stroke-[3]" />
+                  ) : (
+                    <Clock size={16} />
+                  )}
+                </div>
+                <span className="mt-2 text-[10.5px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                  Confirmed
                 </span>
               </div>
 
@@ -1266,15 +1330,15 @@ export default function TrackPage() {
                   ) : stepStatus.stepIndex === 2 ? (
                     <Loader2 size={18} className="animate-spin stroke-[2.5]" />
                   ) : (
-                    <Clock size={16} />
+                    <Package size={16} className="stroke-[2.2]" />
                   )}
                 </div>
-                <span className="mt-2 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                <span className="mt-2 text-[10.5px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
                   Packing
                 </span>
               </div>
 
-              {/* STEP 3: Partner Assigned / Ready */}
+              {/* STEP 3: On the way */}
               <div className="relative z-10 flex flex-col items-center text-center">
                 <div
                   className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs transition ${
@@ -1288,53 +1352,31 @@ export default function TrackPage() {
                   {stepStatus.stepIndex > 3 ? (
                     <Check size={18} className="stroke-[3]" />
                   ) : (
-                    <Truck size={17} className="stroke-[2.2]" />
-                  )}
-                </div>
-                <span className="mt-2 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {orderStatusMeta.key === "ready" ? "Ready" : "Assigned"}
-                </span>
-              </div>
-
-              {/* STEP 4: Out for Delivery / Arrived */}
-              <div className="relative z-10 flex flex-col items-center text-center">
-                <div
-                  className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs transition ${
-                    stepStatus.stepIndex > 4
-                      ? "bg-[#22c55e] text-white"
-                      : stepStatus.stepIndex === 4
-                      ? "bg-[#22c55e] text-white ring-4 ring-emerald-100"
-                      : "bg-[#f1f5f9] dark:bg-slate-800 text-[#94a3b8] dark:text-slate-500"
-                  }`}
-                >
-                  {stepStatus.stepIndex > 4 ? (
-                    <Check size={18} className="stroke-[3]" />
-                  ) : (
                     <Bike size={17} className="stroke-[2.2]" />
                   )}
                 </div>
-                <span className="mt-2 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {orderStatusMeta.key === "arrived" ? "Arrived" : "On Way"}
+                <span className="mt-2 text-[10.5px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {orderStatusMeta.key === "arrived" ? "Arrived" : "On the way"}
                 </span>
               </div>
 
-              {/* STEP 5: Delivered */}
+              {/* STEP 4: Delivered */}
               <div className="relative z-10 flex flex-col items-center text-center">
                 <div
                   className={`flex h-9 w-9 items-center justify-center rounded-full shadow-xs transition ${
-                    stepStatus.stepIndex >= 5
+                    stepStatus.stepIndex >= 4
                       ? "bg-[#22c55e] text-white"
                       : "bg-[#f1f5f9] dark:bg-slate-800 text-[#94a3b8] dark:text-slate-500"
                   }`}
                 >
-                  {stepStatus.stepIndex >= 5 ? (
+                  {stepStatus.stepIndex >= 4 ? (
                     <Check size={18} className="stroke-[3]" />
                   ) : (
-                    <Package size={17} className="stroke-[2.2]" />
+                    <Truck size={17} className="stroke-[2.2]" />
                   )}
                 </div>
-                <span className="mt-2 text-[10px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
-                  Delivered
+                <span className="mt-2 text-[10.5px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {orderStatusMeta.key === "picked_up" ? "Picked up" : "Delivered"}
                 </span>
               </div>
             </div>
@@ -1808,18 +1850,24 @@ export default function TrackPage() {
 
                     {orderReturns.length > 0 && (
                       <div className="space-y-1.5">
-                        {orderReturns.map((ret: any) => (
-                          <div
-                            key={ret.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs"
-                          >
-                            <span className="font-mono font-bold text-slate-800">{ret.rma_number}</span>
-                            <span className="text-slate-600">{String(ret.reason_code || "").replaceAll("_", " ")}</span>
-                            <span className="rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-800">
-                              {ret.status} · {ret.refund_status}
-                            </span>
-                          </div>
-                        ))}
+                        {orderReturns.map((ret: any) => {
+                          const rMeta = getReturnStatusMeta(ret.status, darkMode, ret.refund_status);
+                          return (
+                            <div
+                              key={ret.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-2 text-xs"
+                            >
+                              <span className="font-mono font-bold text-slate-800 dark:text-slate-100">{ret.rma_number}</span>
+                              <span className="text-slate-600 dark:text-slate-300">{String(ret.reason_code || "").replaceAll("_", " ")}</span>
+                              <span
+                                className="rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                                style={{ backgroundColor: rMeta.bg, borderColor: rMeta.border, color: rMeta.text }}
+                              >
+                                {rMeta.label}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1831,14 +1879,22 @@ export default function TrackPage() {
           {/* Live Status Refresh Strip */}
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
             <span className="inline-flex items-center gap-1.5">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-              </span>
+              {orderFinished ? (
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${
+                    orderStatusMeta.isNegative ? "bg-rose-500" : "bg-emerald-500"
+                  }`}
+                />
+              ) : (
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                </span>
+              )}
               <span>
-                {isOrderFinished(order.status)
+                {orderFinished
                   ? `Final status · ${orderStatusMeta.shortLabel}`
-                  : "Live tracking · auto-updating every 10s"}
+                  : "Live tracking · auto-updating every 20s"}
               </span>
             </span>
 

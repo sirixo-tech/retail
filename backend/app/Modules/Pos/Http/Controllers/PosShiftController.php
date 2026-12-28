@@ -4,6 +4,7 @@ namespace App\Modules\Pos\Http\Controllers;
 
 use App\Modules\Pos\Http\Controllers\Concerns\ResolvesStoreScope;
 use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -105,6 +106,25 @@ class PosShiftController
 
             return ['id' => $id, 'counter_id' => $finalCounterId, 'status' => 'open', 'created' => true];
         });
+
+        if ($result['created']) {
+            ActivityLogger::record(
+                tenantId: (string) $model->tenant_id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'pos',
+                action: 'shift.opened',
+                entityType: 'shift',
+                entityId: (string) $result['id'],
+                entityLabel: 'POS Shift',
+                after: [
+                    'counter_id' => $result['counter_id'] ?? null,
+                    'opening_cash_paise' => (int) $data['opening_cash_paise'],
+                    'status' => 'open',
+                ],
+                request: $request,
+                storeId: (string) $model->id,
+            );
+        }
 
         return ApiResponse::ok(
             ['id' => $result['id'], 'counter_id' => $result['counter_id'] ?? null, 'status' => 'open'],
@@ -259,6 +279,30 @@ class PosShiftController
             ]);
         }
 
+        $variancePaise = (int) $data['actual_cash_paise'] - (int) $expected['expected_paise'];
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'shift.closed',
+            entityType: 'shift',
+            entityId: (string) $open->id,
+            entityLabel: 'POS Shift',
+            before: ['status' => 'open', 'opening_cash_paise' => (int) $open->opening_cash_paise],
+            after: [
+                'status' => 'closed',
+                'expected_cash_paise' => (int) $expected['expected_paise'],
+                'actual_cash_paise' => (int) $data['actual_cash_paise'],
+                'variance_paise' => $variancePaise,
+                'cash_sales_paise' => (int) $expected['sales_paise'],
+                'paid_in_paise' => (int) $expected['paid_in_paise'],
+                'paid_out_paise' => (int) $expected['paid_out_paise'],
+            ],
+            severity: $variancePaise !== 0 ? 'warning' : 'info',
+            request: $request,
+            storeId: (string) $model->id,
+        );
+
         return ApiResponse::ok($closePayload);
     }
 
@@ -323,6 +367,7 @@ class PosShiftController
 
             return [
                 'id' => $id,
+                'shift_id' => (string) $open->id,
                 'expected_paise' => $this->expectedCash($open)['expected_paise'],
             ];
         });
@@ -334,7 +379,30 @@ class PosShiftController
             return ApiResponse::error('conflict.cash_short', 'The drawer does not have that much cash.', 422);
         }
 
-        return ApiResponse::ok($tx, 201);
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: $data['direction'] === 'in' ? 'shift.cash_in' : 'shift.cash_out',
+            entityType: 'shift',
+            entityId: (string) ($tx['shift_id'] ?? $tx['id']),
+            entityLabel: ($data['direction'] === 'in' ? 'Cash In' : 'Cash Out').': '.$data['reason'],
+            after: [
+                'movement_id' => $tx['id'],
+                'direction' => $data['direction'],
+                'amount_paise' => (int) $data['amount_paise'],
+                'reason' => $data['reason'],
+                'expected_paise' => $tx['expected_paise'],
+            ],
+            severity: $data['direction'] === 'out' ? 'warning' : 'info',
+            request: $request,
+            storeId: (string) $model->id,
+        );
+
+        return ApiResponse::ok([
+            'id' => $tx['id'],
+            'expected_paise' => $tx['expected_paise'],
+        ], 201);
     }
 
     /**

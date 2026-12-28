@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatDateTimeIST } from "@selfx/types";
 import { Badge, Button, ErrorStateBanner, InfoTooltip, StatusBadge, notify, useBrandConfig } from "@selfx/ui";
 import {
   ArrowLeft,
@@ -436,11 +437,7 @@ export default function TenantDetailPage() {
               </div>
               <p className="text-[13px] text-slate-500">
                 Registered on{" "}
-                {new Date(tenant.created_at).toLocaleDateString("en-IN", {
-                  day: "numeric",
-                  month: "short",
-                  year: "numeric",
-                })}{" "}
+                {formatDateIST(tenant.created_at)}{" "}
                 • Slug: <span className="font-mono font-medium text-slate-700">{tenant.slug}</span>
               </p>
             </div>
@@ -611,10 +608,7 @@ export default function TenantDetailPage() {
                   Registered at
                 </span>
                 <span className="text-slate-600">
-                  {new Date(tenant.created_at).toLocaleString("en-IN", {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                  })}
+                  {formatDateTimeIST(tenant.created_at, { showTzSuffix: true })}
                 </span>
               </div>
             </div>

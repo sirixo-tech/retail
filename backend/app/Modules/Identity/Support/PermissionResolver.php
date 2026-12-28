@@ -229,8 +229,11 @@ final class PermissionResolver
                 array_merge(['*'], PermissionCatalog::allKeys()),
                 true,
             );
+        } elseif ($role === null) {
+            // Decision #16: Fail closed when a staff user has zero assigned roles (Pending Role Assignment).
+            return [];
         } else {
-            $effectiveRole = $role ?? 'cashier';
+            $effectiveRole = $role;
             $configuredPerms = null;
 
             if ($activeStoreId) {

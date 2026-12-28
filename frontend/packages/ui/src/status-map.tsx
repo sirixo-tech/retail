@@ -120,6 +120,9 @@ const STATUS_ALIASES: Record<string, { label: string; color: StatusColorKey }> =
   voided: { label: "Voided", color: "rose" },
   refunded: { label: "Refunded", color: "rose" },
   failed: { label: "Failed", color: "rose" },
+  delivery_failed: { label: "Delivery Failed", color: "rose" },
+  inspected: { label: "Inspected", color: "indigo" },
+  processing: { label: "Processing", color: "sky" },
 
   // Payments & Subscriptions
   paid: { label: "Paid", color: "emerald" },
@@ -131,7 +134,7 @@ const STATUS_ALIASES: Record<string, { label: string; color: StatusColorKey }> =
   // Purchases & Supplier Lifecycle
   po_created: { label: "PO Created", color: "slate" },
   quote_requested: { label: "Quote Requested", color: "amber" },
-  quotation_sent: { label: "Quote Requested", color: "amber" },
+  quotation_sent: { label: "Quote Received", color: "violet" },
   quote_received: { label: "Quote Received", color: "violet" },
   quotation_accepted: { label: "Quote Accepted", color: "blue" },
   ordered: { label: "Ordered", color: "blue" },
@@ -143,6 +146,7 @@ const STATUS_ALIASES: Record<string, { label: string; color: StatusColorKey }> =
   partially_received: { label: "Partially Received", color: "amber" },
   fully_received: { label: "Fully Received", color: "emerald" },
   received: { label: "Received", color: "emerald" },
+  posted: { label: "Posted", color: "emerald" },
 
   // Stock & Expiry
   in_stock: { label: "In stock", color: "emerald" },
@@ -152,17 +156,44 @@ const STATUS_ALIASES: Record<string, { label: string; color: StatusColorKey }> =
   out_of_stock: { label: "Out of stock", color: "rose" },
   oos: { label: "Out of stock", color: "rose" },
   expired: { label: "Expired", color: "rose" },
+  recalled: { label: "Recalled", color: "rose" },
   critical: { label: "Critical", color: "rose" },
   expiring_soon: { label: "Expiring Soon", color: "amber" },
 
-  // Inter-Branch Transfers
+  // Inter-Branch Transfers & Fleet
   draft: { label: "Draft", color: "slate" },
   requested: { label: "Requested", color: "amber" },
   approved: { label: "Approved", color: "blue" },
   picking: { label: "Picking", color: "indigo" },
   in_transit: { label: "In Transit", color: "sky" },
+  delayed: { label: "Delayed", color: "amber" },
+  on_hold: { label: "On Hold", color: "amber" },
+  maintenance: { label: "Maintenance", color: "amber" },
+  idle: { label: "Idle", color: "slate" },
   discrepancy_open: { label: "Discrepancy Open", color: "rose" },
   closed: { label: "Closed", color: "emerald" },
+
+  // Support Tickets
+  in_progress: { label: "In Progress", color: "blue" },
+  waiting_customer: { label: "Waiting on Customer", color: "amber" },
+  escalated: { label: "Escalated", color: "rose" },
+  resolved: { label: "Resolved", color: "emerald" },
+
+  // Gift Cards, Coupons & Promotions
+  depleted: { label: "Depleted", color: "slate" },
+  paused: { label: "Paused", color: "amber" },
+  scheduled: { label: "Scheduled", color: "sky" },
+  cap_reached: { label: "Cap Reached", color: "amber" },
+
+  // HRM, Staff & Attendance
+  present: { label: "Present", color: "emerald" },
+  late: { label: "Late", color: "amber" },
+  half_day: { label: "Half Day", color: "amber" },
+  absent: { label: "Absent", color: "rose" },
+  on_leave: { label: "On Leave", color: "sky" },
+  terminated: { label: "Terminated", color: "rose" },
+  disabled: { label: "Disabled", color: "rose" },
+  pending_role: { label: "Pending Role", color: "amber" },
 
   // Tenants / Gateways / General
   active: { label: "Active", color: "emerald" },

@@ -9,7 +9,10 @@ use App\Modules\Fleet\Models\FleetTripStop;
 use App\Modules\Fleet\Models\FleetVehicle;
 use App\Modules\Fleet\Services\FleetGoogleMapsService;
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Inventory\Actions\ReceivePurchase;
 use App\Modules\Notifications\StoreOrderNotifier;
+use App\Modules\Orders\Actions\PlaceOrder;
+use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
 use App\Support\PlatformConfig;
@@ -18,7 +21,10 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -1128,6 +1134,10 @@ class FleetController
         $storesById = $stores->keyBy('id');
         $stopsChanged = false;
         $now = now();
+        /** @var list<array{order_id: string, stage: string, pod_photo_url: ?string}> $orderSyncActions */
+        $orderSyncActions = [];
+        /** @var list<string> $transferSyncIds */
+        $transferSyncIds = [];
 
         DB::transaction(function () use (
             $tenantId,
@@ -1136,6 +1146,8 @@ class FleetController
             $action,
             $storesById,
             &$stopsChanged,
+            &$orderSyncActions,
+            &$transferSyncIds,
             $now
         ): void {
             if (array_key_exists('notes', $data)) {
@@ -1177,6 +1189,24 @@ class FleetController
                     $stop->pod_photo_url = $data['pod_photo_url'];
                 }
                 $stop->save();
+
+                if ($stop->stop_type === 'customer_order' && ! empty($stop->order_id)) {
+                    $mappedOrderStage = match ($stopStatus) {
+                        'en_route' => 'out_for_delivery',
+                        'arrived' => 'arrived',
+                        'completed' => 'delivered',
+                        default => null,
+                    };
+                    if ($mappedOrderStage !== null) {
+                        $orderSyncActions[] = [
+                            'order_id' => (string) $stop->order_id,
+                            'stage' => $mappedOrderStage,
+                            'pod_photo_url' => $stop->pod_photo_url ? (string) $stop->pod_photo_url : null,
+                        ];
+                    }
+                } elseif ($stop->stop_type === 'branch_transfer' && ! empty($stop->stock_transfer_id) && $stopStatus === 'completed') {
+                    $transferSyncIds[] = (string) $stop->stock_transfer_id;
+                }
 
                 if ($stopStatus === 'delayed') {
                     $model->status = 'delayed';
@@ -1362,6 +1392,20 @@ class FleetController
                         $vehicle->status = 'in_transit';
                         $vehicle->save();
                     }
+                    $dispatchableStops = FleetTripStop::query()
+                        ->where('tenant_id', $tenantId)
+                        ->where('trip_id', $model->id)
+                        ->where('stop_type', 'customer_order')
+                        ->whereNotNull('order_id')
+                        ->whereNotIn('status', ['completed', 'skipped'])
+                        ->get(['order_id', 'pod_photo_url']);
+                    foreach ($dispatchableStops as $dStop) {
+                        $orderSyncActions[] = [
+                            'order_id' => (string) $dStop->order_id,
+                            'stage' => 'out_for_delivery',
+                            'pod_photo_url' => null,
+                        ];
+                    }
                 } elseif ($nextStatus === 'delayed') {
                     if ($vehicle && ! in_array($vehicle->status, ['maintenance', 'inactive'], true)) {
                         $vehicle->status = 'delayed';
@@ -1375,6 +1419,22 @@ class FleetController
                 } elseif ($nextStatus === 'completed') {
                     $model->completed_at = $model->completed_at ?? $now;
                     $model->remaining_distance_km = 0.0;
+                    $completingStops = FleetTripStop::query()
+                        ->where('tenant_id', $tenantId)
+                        ->where('trip_id', $model->id)
+                        ->whereNotIn('status', ['skipped'])
+                        ->get(['stop_type', 'order_id', 'stock_transfer_id', 'pod_photo_url']);
+                    foreach ($completingStops as $cStop) {
+                        if ($cStop->stop_type === 'customer_order' && ! empty($cStop->order_id)) {
+                            $orderSyncActions[] = [
+                                'order_id' => (string) $cStop->order_id,
+                                'stage' => 'delivered',
+                                'pod_photo_url' => $cStop->pod_photo_url ? (string) $cStop->pod_photo_url : null,
+                            ];
+                        } elseif ($cStop->stop_type === 'branch_transfer' && ! empty($cStop->stock_transfer_id)) {
+                            $transferSyncIds[] = (string) $cStop->stock_transfer_id;
+                        }
+                    }
                     FleetTripStop::query()
                         ->where('tenant_id', $tenantId)
                         ->where('trip_id', $model->id)
@@ -1549,6 +1609,20 @@ class FleetController
 
             $model->save();
         });
+
+        $actorId = $request->user()?->id ? (string) $request->user()->id : null;
+        foreach ($orderSyncActions as $syncItem) {
+            $this->syncFleetOrderStage(
+                tenantId: $tenantId,
+                orderId: $syncItem['order_id'],
+                targetStage: $syncItem['stage'],
+                actorId: $actorId,
+                podPhotoUrl: $syncItem['pod_photo_url'],
+            );
+        }
+        foreach (array_values(array_unique($transferSyncIds)) as $syncTransferId) {
+            $this->syncFleetTransferCompleted($tenantId, $syncTransferId);
+        }
 
         $model->refresh();
         $model->load(['vehicle', 'originStore', 'stops' => fn ($q) => $q->orderBy('sequence')]);
@@ -2667,20 +2741,228 @@ class FleetController
      */
     private function syncOrdersDriver(string $tenantId, array $orderIds, object $driverRow, ?string $deliveryStatus): void
     {
-        $update = [
+        if ($orderIds === []) {
+            return;
+        }
+
+        $now = now();
+        $baseUpdate = [
             'delivery_staff_id' => (string) $driverRow->id,
             'delivery_staff_name' => (string) $driverRow->display_name,
             'delivery_staff_phone' => (string) ($driverRow->phone_e164 ?? ''),
-            'updated_at' => now(),
+            'updated_at' => $now,
         ];
-        if ($deliveryStatus !== null) {
-            $update['delivery_status'] = $deliveryStatus;
-        }
 
-        DB::table('orders')
+        $orders = DB::table('orders')
             ->where('tenant_id', $tenantId)
             ->whereIn('id', $orderIds)
-            ->update($update);
+            ->whereNotIn('status', ['awaiting_payment', 'cancelled', 'rejected', 'voided', 'delivered', 'picked_up'])
+            ->get(['id', 'status', 'fulfillment', 'delivery_status']);
+
+        foreach ($orders as $order) {
+            $update = $baseUpdate;
+            $nextOrderStatus = (string) $order->status;
+            $effectiveDeliveryStatus = $deliveryStatus;
+
+            if ($deliveryStatus === 'assigned') {
+                $update['delivery_status'] = 'assigned';
+                if (in_array($nextOrderStatus, ['ready', 'delivery_failed'], true)) {
+                    $nextOrderStatus = 'partner_assigned';
+                    $update['status'] = 'partner_assigned';
+                }
+            } elseif ($deliveryStatus === 'out_for_delivery') {
+                $update['delivery_status'] = 'out_for_delivery';
+                if (in_array($nextOrderStatus, ['ready', 'partner_assigned', 'delivery_failed'], true)) {
+                    $nextOrderStatus = 'out_for_delivery';
+                    $update['status'] = 'out_for_delivery';
+                    if (Schema::hasColumn('orders', 'packing_status')) {
+                        $update['packing_status'] = 'collected';
+                    }
+                }
+            }
+
+            DB::table('orders')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $order->id)
+                ->update($update);
+
+            if ($effectiveDeliveryStatus !== null && Schema::hasTable('deliveries')) {
+                $existingDelivery = DB::table('deliveries')->where('order_id', $order->id)->first();
+                $delData = [
+                    'status' => $effectiveDeliveryStatus,
+                    'updated_at' => $now,
+                ];
+                if ($effectiveDeliveryStatus === 'out_for_delivery' && (! $existingDelivery || empty($existingDelivery->otp_hash))) {
+                    $otpCode = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+                    $encryptedOtp = Crypt::encryptString($otpCode);
+                    $delData['otp_hash'] = hash_hmac('sha256', $otpCode, (string) config('app.key'));
+                    $delData['otp_attempts'] = 0;
+                    if (Schema::hasColumn('deliveries', 'otp_encrypted')) {
+                        $delData['otp_encrypted'] = $encryptedOtp;
+                    }
+                    Cache::put("delivery_otp:{$order->id}", $encryptedOtp, now()->addDays(14));
+                }
+
+                if ($existingDelivery) {
+                    DB::table('deliveries')->where('order_id', $order->id)->update($delData);
+                } else {
+                    DB::table('deliveries')->insert(array_merge([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $tenantId,
+                        'order_id' => $order->id,
+                        'otp_hash' => '',
+                        'otp_attempts' => 0,
+                        'created_at' => $now,
+                    ], $delData));
+                }
+            }
+
+            if ($nextOrderStatus !== (string) $order->status && Schema::hasTable('order_status_events')) {
+                DB::table('order_status_events')->insert([
+                    'id' => (string) Str::uuid7(),
+                    'order_id' => $order->id,
+                    'from_status' => $order->status,
+                    'to_status' => $nextOrderStatus,
+                    'actor_id' => null,
+                    'note' => $effectiveDeliveryStatus === 'out_for_delivery'
+                        ? "Dispatched on fleet trip with driver {$driverRow->display_name}"
+                        : "Assigned to fleet driver {$driverRow->display_name}",
+                    'created_at' => $now,
+                ]);
+            }
+        }
+    }
+
+    /**
+     * Synchronize a linked customer_order through canonical PlaceOrder::transition() when Fleet dispatch
+     * updates a stop or completes a trip.
+     */
+    private function syncFleetOrderStage(
+        string $tenantId,
+        string $orderId,
+        string $targetStage,
+        ?string $actorId = null,
+        ?string $podPhotoUrl = null,
+    ): void {
+        try {
+            app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $orderId, $targetStage, $actorId, $podPhotoUrl): void {
+                $order = DB::table('orders')
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $orderId)
+                    ->first();
+                if (! $order || (string) ($order->fulfillment ?? '') !== 'delivery') {
+                    return;
+                }
+                if (in_array((string) $order->status, ['awaiting_payment', 'cancelled', 'rejected', 'voided', 'delivered', 'picked_up'], true)) {
+                    return;
+                }
+
+                $placeOrder = app(PlaceOrder::class);
+
+                if ($targetStage === 'out_for_delivery') {
+                    if (in_array((string) $order->status, ['ready', 'partner_assigned'], true)) {
+                        $placeOrder->transition($tenantId, $orderId, 'out_for_delivery', $actorId, null, 'Dispatched on fleet trip', false);
+                    }
+                } elseif ($targetStage === 'arrived') {
+                    if (in_array((string) $order->status, ['ready', 'partner_assigned'], true)) {
+                        $placeOrder->transition($tenantId, $orderId, 'out_for_delivery', $actorId, null, 'Dispatched on fleet trip', false);
+                    }
+                    $curr = (string) (DB::table('orders')->where('id', $orderId)->value('status') ?? $order->status);
+                    if (in_array($curr, ['ready', 'partner_assigned', 'out_for_delivery'], true)) {
+                        $placeOrder->transition($tenantId, $orderId, 'arrived', $actorId, null, 'Arrived via fleet dispatch', false);
+                    }
+                } elseif ($targetStage === 'delivered') {
+                    if (in_array((string) $order->status, ['ready', 'partner_assigned'], true)) {
+                        $placeOrder->transition($tenantId, $orderId, 'out_for_delivery', $actorId, null, 'Dispatched on fleet trip', false);
+                    }
+                    $curr = (string) (DB::table('orders')->where('id', $orderId)->value('status') ?? $order->status);
+                    if (in_array($curr, ['out_for_delivery', 'arrived'], true)) {
+                        $placeOrder->transition($tenantId, $orderId, 'delivered', $actorId, null, 'Delivered via fleet trip', false);
+                    }
+                    if ($podPhotoUrl !== null && $podPhotoUrl !== '' && Schema::hasTable('deliveries') && Schema::hasColumn('deliveries', 'proof_photo_url')) {
+                        DB::table('deliveries')
+                            ->where('order_id', $orderId)
+                            ->update(['proof_photo_url' => $podPhotoUrl, 'updated_at' => now()]);
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::warning('FleetController order status sync skipped/failed', [
+                'tenant_id' => $tenantId,
+                'order_id' => $orderId,
+                'stage' => $targetStage,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Synchronize a linked inter-branch stock transfer when a fleet trip stop completes.
+     */
+    private function syncFleetTransferCompleted(string $tenantId, string $transferId): void
+    {
+        if (! Schema::hasTable('stock_transfers')) {
+            return;
+        }
+
+        try {
+            app(TenantContext::class)->actingAsTenant($tenantId, function () use ($tenantId, $transferId): void {
+                $transfer = DB::table('stock_transfers')
+                    ->where('tenant_id', $tenantId)
+                    ->where('id', $transferId)
+                    ->first();
+                if (! $transfer || ! in_array((string) $transfer->status, ['in_transit', 'dispatched', 'sent'], true)) {
+                    return;
+                }
+
+                $toStore = Store::query()->withoutGlobalScopes()->where('id', $transfer->to_store_id)->first();
+                $lines = Schema::hasTable('stock_transfer_lines')
+                    ? DB::table('stock_transfer_lines')->where('transfer_id', $transferId)->get()
+                    : collect();
+
+                $itemIds = $lines->pluck('store_item_id')->filter()->unique()->values()->all();
+                $allSourceItemsExist = $toStore !== null
+                    && $itemIds !== []
+                    && DB::table('store_items')->whereIn('id', $itemIds)->count() === count($itemIds);
+
+                if ($allSourceItemsExist) {
+                    $receiveLines = $lines->map(static function ($l): array {
+                        $dispatched = (float) ($l->dispatched_qty ?? $l->qty ?? 0);
+                        $already = (float) ($l->received_qty ?? 0);
+
+                        return [
+                            'line_id' => (string) $l->id,
+                            'received_qty' => max(0.0, $dispatched - $already),
+                        ];
+                    })->values()->all();
+
+                    app(ReceivePurchase::class)->receiveTransfer(
+                        toStore: $toStore,
+                        transferId: $transferId,
+                        lines: $receiveLines,
+                        varianceNotes: 'Received via Fleet trip completion',
+                    );
+                } else {
+                    $trUpdate = [
+                        'status' => 'received',
+                        'updated_at' => now(),
+                    ];
+                    if (Schema::hasColumn('stock_transfers', 'received_at')) {
+                        $trUpdate['received_at'] = now();
+                    }
+                    DB::table('stock_transfers')
+                        ->where('tenant_id', $tenantId)
+                        ->where('id', $transferId)
+                        ->update($trUpdate);
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::warning('FleetController transfer completion sync failed', [
+                'tenant_id' => $tenantId,
+                'transfer_id' => $transferId,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     private function generateTripNumber(string $tenantId): string

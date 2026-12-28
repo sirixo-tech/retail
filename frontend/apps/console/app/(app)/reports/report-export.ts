@@ -1,3 +1,5 @@
+import { formatDateTimeIST, todayDateIST } from "@selfx/types";
+
 export interface ReportPrintPreferences {
   default_range: "today" | "7d" | "30d" | "90d" | "mtd" | "ytd";
   default_export_format: "csv" | "xlsx" | "pdf" | "json";
@@ -233,7 +235,7 @@ function triggerDownload(blob: Blob, filename: string) {
  * Exports any active report payload to UTF-8 BOM CSV (Excel-safe INR ₹ rendering).
  */
 export function exportReportToCsv(payload: ReportExportPayload): boolean {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayDateIST();
   const lines: string[] = [];
 
   lines.push(csvCell(payload.title));
@@ -252,7 +254,7 @@ export function exportReportToCsv(payload: ReportExportPayload): boolean {
   if (payload.filterSummary && payload.filterSummary.length > 0) {
     lines.push(csvCell(`Filters: ${payload.filterSummary.join(" | ")}`));
   }
-  lines.push(csvCell(`Generated: ${new Date().toLocaleString("en-IN")}`));
+  lines.push(csvCell(`Generated: ${formatDateTimeIST(new Date(), { showTzSuffix: true })}`));
   lines.push("");
 
   if (payload.kpis && payload.kpis.length > 0) {
@@ -293,7 +295,7 @@ export function exportReportToExcel(payload: ReportExportPayload): boolean {
     return false;
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayDateIST();
   const sheetName = payload.title.replace(/[\\/?*[\]:]/g, "").slice(0, 30) || "Report";
 
   const rowsXml: string[] = [];
@@ -324,7 +326,7 @@ export function exportReportToExcel(payload: ReportExportPayload): boolean {
   if (payload.filterSummary && payload.filterSummary.length > 0) {
     addRow([{ value: `Filters: ${payload.filterSummary.join(" • ")}`, style: "Meta" }]);
   }
-  addRow([{ value: `Generated: ${new Date().toLocaleString("en-IN")}`, style: "Meta" }]);
+  addRow([{ value: `Generated: ${formatDateTimeIST(new Date(), { showTzSuffix: true })}`, style: "Meta" }]);
   addRow([{ value: "" }]);
 
   if (payload.kpis && payload.kpis.length > 0) {
@@ -441,7 +443,7 @@ export function printFormattedReport(payload: ReportExportPayload): boolean {
 
   const cellPad = prefs.print_density === "compact" ? "5px 7px" : "8px 10px";
   const fontSize = prefs.print_density === "compact" ? "10.5px" : "11.5px";
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayDateIST();
   const docTitle = `${payload.slug}-${today}`;
 
   const kpiHtml =
@@ -721,7 +723,7 @@ export function printFormattedReport(payload: ReportExportPayload): boolean {
       ${payload.tenantName ? `<div class="tenant-name">${escapeHtml(payload.tenantName)}</div>` : ""}
       ${payload.storeName ? `<div>Branch: ${escapeHtml(payload.storeName)}</div>` : ""}
       ${prefs.print_show_gstin && payload.gstin ? `<div>GSTIN: <strong>${escapeHtml(payload.gstin)}</strong></div>` : ""}
-      <div>Generated: ${escapeHtml(new Date().toLocaleString("en-IN"))}</div>
+      <div>Generated: ${escapeHtml(formatDateTimeIST(new Date(), { showTzSuffix: true }))}</div>
     </div>
   </div>
   ${filterChipsHtml}

@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, DatePicker, StatusBadge, confirmAction, notify } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatInr } from "@selfx/types";
 import {
   ArrowLeft,
   Building2,
@@ -1031,7 +1031,7 @@ export default function OrganizationDetailPage() {
                     <td className="px-4 py-2.5"><StatusBadge status={inv.status} /></td>
                     <td className="px-4 py-2.5 text-right font-bold tabular-nums text-ink">{formatInr(inv.total_paise)}</td>
                     <td className="px-4 py-2.5 text-right text-muted">
-                      {inv.created_at ? new Date(inv.created_at).toLocaleDateString("en-IN") : "—"}
+                      {formatDateIST(inv.created_at)}
                     </td>
                   </tr>
                 ))}

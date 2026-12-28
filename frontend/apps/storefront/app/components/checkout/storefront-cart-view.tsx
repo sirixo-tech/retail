@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { formatDateIST } from "@selfx/types";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1374,12 +1375,7 @@ export function StorefrontCartView({
                   </span>
                   {giftCardLookupInfo.expires_at ? (
                     <span>
-                      Expires{" "}
-                      {new Date(giftCardLookupInfo.expires_at).toLocaleDateString("en-IN", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })}
+                      Expires {formatDateIST(giftCardLookupInfo.expires_at)}
                     </span>
                   ) : null}
                 </div>

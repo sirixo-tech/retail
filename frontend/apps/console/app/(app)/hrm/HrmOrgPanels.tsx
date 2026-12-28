@@ -8,7 +8,7 @@ import {
   FilterSummaryBar,
   TimePicker,
 } from "@selfx/ui";
-import { Edit2, Plus, Trash2, X } from "lucide-react";
+import { Edit2, Lock, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   hrmCsrf,
@@ -35,6 +35,7 @@ export function HrmOrgPanels({
   departments,
   designations,
   shifts,
+  canManage = true,
   onReload,
   notify,
 }: {
@@ -43,6 +44,7 @@ export function HrmOrgPanels({
   departments: HrmDepartment[];
   designations: HrmDesignation[];
   shifts: HrmShift[];
+  canManage?: boolean;
   onReload: () => Promise<void>;
   notify: (text: string, kind?: "ok" | "err") => void;
 }) {
@@ -87,6 +89,9 @@ export function HrmOrgPanels({
   const [sStart, setSStart] = useState("09:00");
   const [sEnd, setSEnd] = useState("18:00");
   const [sGrace, setSGrace] = useState("15");
+  const [sLockClockout, setSLockClockout] = useState(true);
+  const [sEarlyGrace, setSEarlyGrace] = useState("15");
+  const [sMinShift, setSMinShift] = useState("");
   const [sDays, setSDays] = useState<string[]>(["mon", "tue", "wed", "thu", "fri", "sat"]);
   const [sStatus, setSStatus] = useState("active");
 
@@ -111,6 +116,9 @@ export function HrmOrgPanels({
     setSStart("09:00");
     setSEnd("18:00");
     setSGrace("15");
+    setSLockClockout(true);
+    setSEarlyGrace("15");
+    setSMinShift("");
     setSDays(["mon", "tue", "wed", "thu", "fri", "sat"]);
     setSStatus("active");
     setModalOpen(true);
@@ -145,6 +153,9 @@ export function HrmOrgPanels({
       setSStart(row.start_time || "09:00");
       setSEnd(row.end_time || "18:00");
       setSGrace(String(row.grace_minutes ?? 15));
+      setSLockClockout(row.lock_clockout_until_shift_end !== false);
+      setSEarlyGrace(String(row.early_clockout_grace_minutes ?? 15));
+      setSMinShift(row.min_shift_minutes != null ? String(row.min_shift_minutes) : "");
       setSDays(Array.isArray(row.weekly_schedule) ? row.weekly_schedule : ["mon", "tue", "wed", "thu", "fri", "sat"]);
       setSStatus(row.status || "active");
     }
@@ -189,12 +200,16 @@ export function HrmOrgPanels({
         };
       } else {
         url = editing ? `/api/v1/hrm/shifts/${editing.id}` : "/api/v1/hrm/shifts";
+        const parsedMin = sMinShift.trim() === "" ? null : Math.max(30, Math.min(1440, Number(sMinShift) || 0));
         payload = {
           name: sName.trim(),
           company_id: sCompanyId || null,
           start_time: sStart,
           end_time: sEnd,
           grace_minutes: Number(sGrace) || 0,
+          lock_clockout_until_shift_end: sLockClockout,
+          early_clockout_grace_minutes: Math.max(0, Math.min(180, Number(sEarlyGrace) || 0)),
+          min_shift_minutes: parsedMin,
           weekly_schedule: sDays,
           status: sStatus,
         };
@@ -248,7 +263,8 @@ export function HrmOrgPanels({
       notify("Record deleted.");
       await onReload();
     } else {
-      notify("Could not delete record.", "err");
+      const errBody = await res.json().catch(() => null);
+      notify(errBody?.error?.message || errBody?.message || "Could not delete record.", "err");
     }
   }
 
@@ -344,14 +360,16 @@ export function HrmOrgPanels({
                   : "Search shift name, timings, or company..."
           }
           right={
-            <button
-              type="button"
-              onClick={openAdd}
-              className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
-            >
-              <Plus size={14} />
-              Create {titleLabel}
-            </button>
+            canManage ? (
+              <button
+                type="button"
+                onClick={openAdd}
+                className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
+              >
+                <Plus size={14} />
+                Create {titleLabel}
+              </button>
+            ) : null
           }
         />
 
@@ -535,8 +553,27 @@ export function HrmOrgPanels({
                         <td className="px-5 py-3.5 font-semibold text-ink">{row.name}</td>
                         <td className="px-4 py-3.5 text-muted">{row.company_name || "All Companies"}</td>
                         <td className="px-4 py-3.5 font-mono text-ink whitespace-nowrap">
-                          {row.start_time} – {row.end_time}{" "}
-                          <span className="text-[11px] text-muted">({row.grace_minutes}m grace)</span>
+                          <div>
+                            {row.start_time} – {row.end_time}{" "}
+                            <span className="text-[11px] text-muted">({row.grace_minutes}m late grace)</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 font-sans">
+                            {row.lock_clockout_until_shift_end !== false ? (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+                                <Lock size={10} />
+                                Shift Lock ({row.early_clockout_grace_minutes ?? 15}m early grace)
+                              </span>
+                            ) : (
+                              <span className="rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                                Flexible clock-out
+                              </span>
+                            )}
+                            {row.min_shift_minutes ? (
+                              <span className="rounded-md border border-line bg-bg px-1.5 py-0.5 text-[10px] font-mono text-muted">
+                                Min {row.min_shift_minutes}m
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="px-4 py-3.5">
                           <div className="inline-flex items-center gap-1">
@@ -572,26 +609,30 @@ export function HrmOrgPanels({
                       </>
                     )}
                     <td className="px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(row)}
-                          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
-                          title={`Edit ${titleLabel}`}
-                          aria-label={`Edit ${titleLabel}`}
-                        >
-                          <Edit2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(row.id)}
-                          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          title={`Delete ${titleLabel}`}
-                          aria-label={`Delete ${titleLabel}`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                      {canManage ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(row)}
+                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
+                            title={`Edit ${titleLabel}`}
+                            aria-label={`Edit ${titleLabel}`}
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete(row.id)}
+                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            title={`Delete ${titleLabel}`}
+                            aria-label={`Delete ${titleLabel}`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-muted">View only</span>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -809,6 +850,52 @@ export function HrmOrgPanels({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+                {/* Shift Clock-Out Lock Policy */}
+                <div className="space-y-3 rounded-2xl border border-line bg-bg/50 p-3.5">
+                  <label className="flex items-start gap-2.5 text-xs font-semibold text-ink cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sLockClockout}
+                      onChange={(e) => setSLockClockout(e.target.checked)}
+                      className="mt-0.5 size-4 accent-accent cursor-pointer"
+                    />
+                    <span>
+                      Lock self clock-out until shift ends
+                      <span className="mt-0.5 block text-[11px] font-normal text-muted">
+                        Prevents early QR self clock-out before shift completion unless overridden with Manager PIN.
+                      </span>
+                    </span>
+                  </label>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-muted">
+                        Early Clock-Out Grace (min)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="180"
+                        value={sEarlyGrace}
+                        onChange={(e) => setSEarlyGrace(e.target.value)}
+                        className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-muted">
+                        Min Shift Duration (min, optional)
+                      </label>
+                      <input
+                        type="number"
+                        min="30"
+                        max="1440"
+                        placeholder="Auto from start/end"
+                        value={sMinShift}
+                        onChange={(e) => setSMinShift(e.target.value)}
+                        className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
+                      />
+                    </div>
                   </div>
                 </div>
                 {editing ? (

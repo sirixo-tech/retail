@@ -16,7 +16,7 @@ import {
   getStatusStyle,
   notify,
 } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatDateTimeIST, formatInr, formatRelativeIST, parseServerDate } from "@selfx/types";
 import {
   AlertCircle,
   ArrowLeft,
@@ -108,6 +108,8 @@ type OrderRow = {
   pincode?: string | null;
   landmark?: string | null;
   order_notes?: string | null;
+  otp_required?: boolean | null;
+  has_delivery_otp?: boolean | null;
   lines?: {
     name: string;
     qty: number;
@@ -120,10 +122,37 @@ const nextStatus: Record<string, string[]> = {
   placed: ["accepted", "rejected"],
   accepted: ["packing", "cancelled"],
   packing: ["ready", "cancelled"],
+  partner_assigned: ["packing", "ready", "out_for_delivery", "cancelled"],
   ready: ["out_for_delivery", "ready_for_pickup", "cancelled"],
-  out_for_delivery: ["delivered"],
+  out_for_delivery: ["arrived", "delivered", "delivery_failed"],
+  arrived: ["delivered", "delivery_failed"],
   ready_for_pickup: ["picked_up"],
+  delivery_failed: ["ready", "cancelled"],
 };
+
+function getOrderQuickAction(order: OrderRow): { label: string; to: string; tone?: "emerald" | "accent" | "amber" } | null {
+  if (order.channel === "counter") return null;
+  const st = (order.status || "").toLowerCase();
+  const isPickup = (order.fulfillment || "").toLowerCase() === "pickup";
+  if (st === "placed") return { label: "Accept order", to: "accepted", tone: "emerald" };
+  if (st === "accepted") return { label: "Start packing", to: "packing", tone: "accent" };
+  if (st === "packing") {
+    return isPickup
+      ? { label: "Ready for pickup", to: "ready_for_pickup", tone: "accent" }
+      : { label: "Mark ready", to: "ready", tone: "accent" };
+  }
+  if (st === "ready") {
+    return isPickup
+      ? { label: "Confirm pickup", to: "picked_up", tone: "emerald" }
+      : { label: "Dispatch order", to: "out_for_delivery", tone: "accent" };
+  }
+  if (st === "partner_assigned") return { label: "Out for delivery", to: "out_for_delivery", tone: "accent" };
+  if (st === "ready_for_pickup") return { label: "Confirm pickup", to: "picked_up", tone: "emerald" };
+  if (st === "out_for_delivery" || st === "arrived") {
+    return { label: "Mark delivered", to: "delivered", tone: "emerald" };
+  }
+  return null;
+}
 
 function channelLook(order: OrderRow) {
   if (order.channel === "kiosk") {
@@ -140,12 +169,7 @@ function channelLook(order: OrderRow) {
 
 function timeAgo(iso?: string) {
   if (!iso) return "";
-  const mins = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
-  if (mins < 1) return "Just now";
-  if (mins < 60) return `${mins} min ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  return new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+  return formatRelativeIST(iso, "");
 }
 
 function cardAccent(status: string) {
@@ -519,9 +543,11 @@ export default function OrdersPage() {
   async function move(id: string, to: string, providedOtp?: string): Promise<boolean> {
     if (to === "delivered" && providedOtp === undefined) {
       const targetOrder = orders.find((o) => o.id === id);
-      setDeliveryOtpTarget({ id, number: targetOrder?.number });
-      setDeliveryOtpCode("");
-      return false;
+      if (targetOrder?.otp_required !== false) {
+        setDeliveryOtpTarget({ id, number: targetOrder?.number });
+        setDeliveryOtpCode("");
+        return false;
+      }
     }
     const token = decodeURIComponent(
       document.cookie
@@ -900,14 +926,20 @@ export default function OrdersPage() {
           tabs={[
             { id: "all", label: "All", count: orders.length },
             { id: "completed", label: "Completed (POS)" },
+            { id: "awaiting_payment", label: "Awaiting Payment" },
             { id: "placed", label: "Placed" },
             { id: "accepted", label: "Accepted" },
             { id: "packing", label: "Packing" },
             { id: "ready", label: "Ready" },
+            { id: "partner_assigned", label: "Rider Assigned" },
             { id: "out_for_delivery", label: "Dispatched" },
+            { id: "arrived", label: "Rider Arrived" },
             { id: "delivered", label: "Delivered" },
             { id: "picked_up", label: "Picked Up" },
+            { id: "delivery_failed", label: "Delivery Failed" },
             { id: "cancelled", label: "Cancelled" },
+            { id: "rejected", label: "Rejected" },
+            { id: "expired", label: "Expired" },
           ]}
         />
 
@@ -1201,10 +1233,11 @@ export default function OrdersPage() {
               const routing = !isPos ? getRoutingSummary(order) : null;
               const isReassignable =
                 !isPos &&
-                !["cancelled", "rejected", "voided", "delivered", "picked_up", "completed"].includes(
+                !["cancelled", "rejected", "voided", "expired", "delivered", "picked_up", "completed"].includes(
                   (order.status || "").toLowerCase(),
                 );
-              const canAccept = order.channel !== "counter" && order.status === "placed";
+              const isDeliveryFailed = (order.status || "").toLowerCase() === "delivery_failed";
+              const quickAction = getOrderQuickAction(order);
               return (
                 <div key={`${order.channel ?? "ord"}-${order.id}`} className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3 last:border-0">
                   <span className={`h-10 w-1 rounded-full ${look.bar}`} />
@@ -1241,7 +1274,7 @@ export default function OrdersPage() {
                   </div>
                   <p className="hidden max-w-[220px] truncate text-[12px] text-muted lg:block">{order.lines_summary || `${order.items_count ?? 0} items`}</p>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold capitalize ${statusBadgeStyle(order.status)}`}>{order.status.replaceAll("_", " ")}</span>
+                    <StatusBadge status={order.status} />
                     {orderRma && orderRmaMeta ? (
                       <Link
                         href={`/returns?rma=${encodeURIComponent(orderRma.id)}`}
@@ -1311,16 +1344,50 @@ export default function OrdersPage() {
                         </button>
                       </>
                     ) : null}
-                    {canAccept ? (
+                    {isDeliveryFailed ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void move(order.id, "ready")}
+                          className="h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-amber-600 px-2.5 text-[11.5px] font-semibold text-white transition hover:bg-amber-700"
+                        >
+                          Re-dispatch (Back to Ready)
+                        </button>
+                        <Link
+                          href={`/orders/${order.id}#rider-assignment`}
+                          className="inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
+                        >
+                          Re-assign Rider
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCancelTarget({
+                              id: order.id,
+                              number: order.number,
+                              total_paise: order.total_paise,
+                              payment_status: payStatus,
+                            })
+                          }
+                          className="h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11.5px] font-semibold text-rose-700 transition hover:bg-rose-100 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200"
+                        >
+                          Cancel &amp; Refund
+                        </button>
+                      </>
+                    ) : quickAction ? (
                       <button
                         type="button"
-                        onClick={() => void move(order.id, "accepted")}
-                        className="h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-emerald-600 px-3 text-[12px] font-semibold text-white transition hover:bg-emerald-700"
+                        onClick={() => void move(order.id, quickAction.to)}
+                        className={`h-8 shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-3 text-[12px] font-semibold text-white transition ${
+                          quickAction.tone === "emerald"
+                            ? "bg-emerald-600 hover:bg-emerald-700"
+                            : "bg-accent text-accent-ink hover:opacity-95"
+                        }`}
                       >
-                        Accept order
+                        {quickAction.label}
                       </button>
                     ) : null}
-                    {!["cancelled", "rejected", "voided", "delivered", "picked_up"].includes(order.status) ? (
+                    {!isDeliveryFailed && !["cancelled", "rejected", "voided", "expired", "delivered", "picked_up"].includes(order.status) ? (
                       <button
                         type="button"
                         onClick={() =>
@@ -1380,17 +1447,18 @@ export default function OrdersPage() {
                 : (order.lines_summary || "").split(",").map((part) => part.trim()).filter(Boolean).map((part) => ({ name: part, qty: null as number | null }));
               const paidFull = payStatus === "paid" || payStatus === "captured";
               const when = order.created_at
-                ? new Date(order.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
+                ? formatDateTimeIST(order.created_at)
                 : "";
               const orderRma = activeReturnByOrderId.get(order.id);
               const orderRmaMeta = orderRma ? returnPillMeta(orderRma.status) : null;
               const routing = !isPos ? getRoutingSummary(order) : null;
               const isReassignable =
                 !isPos &&
-                !["cancelled", "rejected", "voided", "delivered", "picked_up", "completed"].includes(
+                !["cancelled", "rejected", "voided", "expired", "delivered", "picked_up", "completed"].includes(
                   (order.status || "").toLowerCase(),
                 );
-              const canAccept = order.channel !== "counter" && order.status === "placed";
+              const isDeliveryFailed = (order.status || "").toLowerCase() === "delivery_failed";
+              const quickAction = getOrderQuickAction(order);
 
               return (
                 <article key={`${order.channel ?? "ord"}-${order.id}`} className="flex flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-[0_10px_28px_rgba(15,23,42,0.05)]">
@@ -1408,9 +1476,7 @@ export default function OrdersPage() {
                       </p>
                     </div>
                     <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold capitalize ${accent.pill}`}>
-                        {order.status.replaceAll("_", " ")}
-                      </span>
+                      <StatusBadge status={order.status} />
                       {orderRma && orderRmaMeta ? (
                         <Link
                           href={`/returns?rma=${encodeURIComponent(orderRma.id)}`}
@@ -1472,77 +1538,116 @@ export default function OrdersPage() {
                     </span>
                   </div>
 
-                  <div className="mt-3 flex flex-nowrap items-center gap-1.5 px-3.5 pb-3.5">
-                    {canAccept ? (
+                  {isDeliveryFailed ? (
+                    <div className="mt-3 space-y-1.5 px-3.5 pb-3.5">
                       <button
                         type="button"
-                        onClick={() => void move(order.id, "accepted")}
-                        className="inline-flex h-9 flex-1 min-w-[112px] cursor-pointer items-center justify-center whitespace-nowrap rounded-xl bg-accent px-3.5 text-[12.5px] font-semibold text-accent-ink transition hover:opacity-95"
+                        onClick={() => void move(order.id, "ready")}
+                        className="inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-600 px-3 text-[12px] font-semibold text-white transition hover:bg-amber-700"
                       >
-                        Accept order
+                        <RotateCcw size={13} />
+                        Re-dispatch (Back to Ready)
                       </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => { window.location.href = `/orders/${order.id}`; }}
-                      className={`inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink transition hover:bg-surface-muted ${
-                        canAccept ? "shrink-0" : "flex-1"
-                      }`}
-                    >
-                      View
-                    </button>
-                    {!isPos ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <Link
+                          href={`/orders/${order.id}#rider-assignment`}
+                          className="inline-flex h-8.5 items-center justify-center rounded-xl border border-line bg-bg px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
+                        >
+                          Re-assign Rider
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCancelTarget({
+                              id: order.id,
+                              number: order.number,
+                              total_paise: order.total_paise,
+                              payment_status: payStatus,
+                            })
+                          }
+                          className="inline-flex h-8.5 cursor-pointer items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11.5px] font-semibold text-rose-700 transition hover:bg-rose-100 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200"
+                        >
+                          Cancel &amp; Refund
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-3 flex flex-nowrap items-center gap-1.5 px-3.5 pb-3.5">
+                      {quickAction ? (
+                        <button
+                          type="button"
+                          onClick={() => void move(order.id, quickAction.to)}
+                          className={`inline-flex h-9 flex-1 min-w-[112px] cursor-pointer items-center justify-center whitespace-nowrap rounded-xl px-3.5 text-[12.5px] font-semibold transition ${
+                            quickAction.tone === "emerald"
+                              ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                              : "bg-accent text-accent-ink hover:opacity-95"
+                          }`}
+                        >
+                          {quickAction.label}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        onClick={() => setRoutingLogOrder(order)}
-                        title="Why this location?"
-                        aria-label={`Why this location for ${order.number}`}
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
+                        onClick={() => { window.location.href = `/orders/${order.id}`; }}
+                        className={`inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-line bg-bg px-3 text-[12.5px] font-semibold text-ink transition hover:bg-surface-muted ${
+                          quickAction ? "shrink-0" : "flex-1"
+                        }`}
                       >
-                        <Route size={14} />
+                        View
                       </button>
-                    ) : null}
-                    {isReassignable ? (
-                      <button
-                        type="button"
-                        onClick={() => setReassignOrder(order)}
-                        title="Reassign fulfillment location"
-                        aria-label="Reassign fulfillment location"
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
-                      >
-                        <ArrowLeftRight size={14} />
-                      </button>
-                    ) : null}
-                    {!["cancelled", "rejected", "voided", "delivered", "picked_up"].includes(order.status) ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCancelTarget({
-                            id: order.id,
-                            number: order.number,
-                            total_paise: order.total_paise,
-                            payment_status: payStatus,
-                          })
-                        }
-                        title="Cancel order"
-                        aria-label="Cancel order"
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 transition hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
-                      >
-                        <X size={15} />
-                      </button>
-                    ) : null}
-                    {hasReceipt ? (
-                      <button
-                        type="button"
-                        onClick={() => void openReceipt(order)}
-                        title="Print receipt"
-                        aria-label={`Print receipt for ${order.number}`}
-                        className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:text-ink"
-                      >
-                        <Printer size={15} />
-                      </button>
-                    ) : null}
-                  </div>
+                      {!isPos ? (
+                        <button
+                          type="button"
+                          onClick={() => setRoutingLogOrder(order)}
+                          title="Why this location?"
+                          aria-label={`Why this location for ${order.number}`}
+                          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-accent/25 bg-accent-soft text-accent transition hover:bg-accent hover:text-accent-ink"
+                        >
+                          <Route size={14} />
+                        </button>
+                      ) : null}
+                      {isReassignable ? (
+                        <button
+                          type="button"
+                          onClick={() => setReassignOrder(order)}
+                          title="Reassign fulfillment location"
+                          aria-label="Reassign fulfillment location"
+                          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-ink transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent"
+                        >
+                          <ArrowLeftRight size={14} />
+                        </button>
+                      ) : null}
+                      {!["cancelled", "rejected", "voided", "expired", "delivered", "picked_up"].includes(order.status) ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCancelTarget({
+                              id: order.id,
+                              number: order.number,
+                              total_paise: order.total_paise,
+                              payment_status: payStatus,
+                            })
+                          }
+                          title="Cancel order"
+                          aria-label="Cancel order"
+                          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 text-rose-700 transition hover:bg-rose-100 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
+                        >
+                          <X size={15} />
+                        </button>
+                      ) : null}
+                      {hasReceipt ? (
+                        <button
+                          type="button"
+                          onClick={() => void openReceipt(order)}
+                          title="Print receipt"
+                          aria-label={`Print receipt for ${order.number}`}
+                          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted transition hover:text-ink"
+                        >
+                          <Printer size={15} />
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
                 </article>
               );
             })}

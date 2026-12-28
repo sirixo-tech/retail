@@ -598,13 +598,19 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     // Platform Database Backup & Restore Automation
     Route::get('platform/backups', [PlatformBackupController::class, 'index'])->middleware('platform.perm:system.backups');
     Route::post('platform/backups', [PlatformBackupController::class, 'store'])->middleware('platform.perm:system.backups');
+    Route::get('platform/backups/schedule', [PlatformBackupController::class, 'schedule'])->middleware('platform.perm:system.backups');
+    Route::put('platform/backups/schedule', [PlatformBackupController::class, 'updateSchedule'])->middleware('platform.perm:system.backups');
     Route::get('platform/backups/download/{filename}', [PlatformBackupController::class, 'download'])->middleware('platform.perm:system.backups');
     Route::post('platform/backups/restore', [PlatformBackupController::class, 'restore'])->middleware('platform.perm:system.backups');
+    Route::post('platform/backups/{filename}/verify', [PlatformBackupController::class, 'verify'])->middleware('platform.perm:system.backups');
+    Route::delete('platform/backups/{filename}', [PlatformBackupController::class, 'destroy'])->middleware('platform.perm:system.backups');
 
     // Background Job Queue Architecture & Monitoring
     Route::get('platform/queue-status', [PlatformQueueController::class, 'status'])->middleware('platform.perm:system.backups,logs.view');
     Route::post('platform/queue/retry-all', [PlatformQueueController::class, 'retryAll'])->middleware('platform.perm:system.backups');
     Route::post('platform/queue/flush', [PlatformQueueController::class, 'flush'])->middleware('platform.perm:system.backups');
+    Route::post('platform/queue/failed/{uuid}/retry', [PlatformQueueController::class, 'retryOne'])->middleware('platform.perm:system.backups');
+    Route::delete('platform/queue/failed/{uuid}', [PlatformQueueController::class, 'forgetOne'])->middleware('platform.perm:system.backups');
 
     // SelfX Hardware Catalog & Tenant Orders Management (SuperAdmin)
     Route::get('platform/hardware', [PlatformHardwareController::class, 'index'])->middleware('platform.perm:settings.view,settings.manage,apps.view');
@@ -1039,9 +1045,9 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::match(['put', 'patch'], 'roles/{role}', [StaffController::class, 'updateRole'])->middleware('perm:staff.manage');
     Route::delete('roles/{role}', [StaffController::class, 'destroyRole'])->middleware('perm:staff.manage');
     Route::middleware('module:hrm')->group(function () {
-        Route::get('attendance', [AttendanceController::class, 'index'])->middleware('perm:staff.attendance,staff.manage');
-        Route::post('attendance/in', [AttendanceController::class, 'in'])->middleware('perm:staff.attendance,staff.manage');
-        Route::post('attendance/out', [AttendanceController::class, 'out'])->middleware('perm:staff.attendance,staff.manage');
+        Route::get('attendance', [AttendanceController::class, 'index'])->middleware('perm:staff.attendance,staff.manage,hrm.view,hrm.manage');
+        Route::post('attendance/in', [AttendanceController::class, 'in'])->middleware('perm:staff.attendance,staff.manage,hrm.manage');
+        Route::post('attendance/out', [AttendanceController::class, 'out'])->middleware('perm:staff.attendance,staff.manage,hrm.manage');
     });
     Route::get('orders/poll-summary', [SaleController::class, 'pollSummary'])->middleware(['perm:orders.view,orders.manage,orders.delivery,delivery.dispatch,pos.sell,storefront.manage', 'module:orders']);
     Route::get('orders', [SaleController::class, 'orders'])->middleware(['perm:orders.view,orders.manage,orders.delivery,delivery.dispatch,pos.sell,storefront.manage', 'module:orders']);
@@ -1444,6 +1450,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::get('audit', [SalesReportController::class, 'audit'])->middleware('perm:reports.view');
     Route::get('activity', [ActivityController::class, 'index'])->middleware('perm:activity.view,reports.view,settings.manage');
     Route::get('activity/export', [ActivityController::class, 'export'])->middleware('perm:activity.export,reports.export,settings.manage');
+    Route::get('activity/{id}', [ActivityController::class, 'show'])->middleware('perm:activity.view,reports.view,settings.manage');
 
     // HRM (Human Resource Management) Routes
     Route::middleware(['module:hrm', 'entitlement:module.hrm'])->group(function () {
@@ -1477,9 +1484,14 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('hrm/attendance', [HrmController::class, 'attendance'])->middleware('perm:hrm.view,hrm.manage,staff.attendance,staff.manage');
         Route::post('hrm/attendance', [HrmController::class, 'storeAttendance'])->middleware('perm:hrm.manage,staff.manage');
         Route::put('hrm/attendance/{punch}', [HrmController::class, 'updateAttendance'])->middleware('perm:hrm.manage,staff.manage');
+        Route::delete('hrm/attendance/{punch}', [HrmController::class, 'destroyAttendance'])->middleware('perm:hrm.manage,staff.manage');
+        Route::get('hrm/attendance-settings', [HrmController::class, 'attendanceSettings'])->middleware('perm:hrm.view,hrm.manage,staff.view,staff.manage');
+        Route::put('hrm/attendance-settings', [HrmController::class, 'updateAttendanceSettings'])->middleware('perm:hrm.manage,staff.manage');
 
         Route::get('hrm/leave-types', [HrmController::class, 'leaveTypes'])->middleware('perm:hrm.view,hrm.manage,staff.view,staff.manage');
         Route::post('hrm/leave-types', [HrmController::class, 'storeLeaveType'])->middleware('perm:hrm.manage,staff.manage');
+        Route::put('hrm/leave-types/{leaveType}', [HrmController::class, 'updateLeaveType'])->middleware('perm:hrm.manage,staff.manage');
+        Route::delete('hrm/leave-types/{leaveType}', [HrmController::class, 'destroyLeaveType'])->middleware('perm:hrm.manage,staff.manage');
 
         Route::get('hrm/leave-requests', [HrmController::class, 'leaveRequests'])->middleware('perm:hrm.view,hrm.manage,staff.view,staff.manage');
         Route::post('hrm/leave-requests', [HrmController::class, 'storeLeaveRequest'])->middleware('perm:hrm.manage,staff.manage');

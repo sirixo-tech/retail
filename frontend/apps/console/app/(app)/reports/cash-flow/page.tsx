@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateTimeIST, formatInr } from "@selfx/types";
 import { ArrowDownLeft, ArrowUpRight, Landmark, Scale, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -86,7 +86,7 @@ export default function CashFlowReportPage() {
           rows: (data.shifts ?? []).map((r: any) => [
             String(r.store_name ?? "—"),
             String(r.cashier_name ?? "—"),
-            r.opened_at ? new Date(r.opened_at).toLocaleString("en-IN") : "—",
+            r.opened_at ? formatDateTimeIST(r.opened_at) : "—",
             formatInr(r.opening_cash_paise ?? 0),
             r.expected_cash_paise !== null ? formatInr(r.expected_cash_paise) : "—",
             r.actual_cash_paise !== null ? formatInr(r.actual_cash_paise) : "—",
@@ -167,7 +167,7 @@ export default function CashFlowReportPage() {
         columns={[
           { key: "store_name", label: "Branch" },
           { key: "cashier_name", label: "Cashier" },
-          { key: "opened_at", label: "Opened", render: (r) => new Date(r.opened_at).toLocaleString("en-IN") },
+          { key: "opened_at", label: "Opened", render: (r) => formatDateTimeIST(r.opened_at) },
           { key: "opening_cash_paise", label: "Opening", align: "right", render: (r) => formatInr(r.opening_cash_paise) },
           { key: "expected_cash_paise", label: "Expected", align: "right", render: (r) => r.expected_cash_paise !== null ? formatInr(r.expected_cash_paise) : "—" },
           { key: "actual_cash_paise", label: "Actual", align: "right", render: (r) => r.actual_cash_paise !== null ? formatInr(r.actual_cash_paise) : "—" },

@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatInr, todayDateIST } from "@selfx/types";
 import { DatePicker } from "@selfx/ui";
 import {
   Plus,
@@ -56,7 +56,7 @@ export default function ProfitLossPage() {
     expense_category_id: "",
     amount_rupees: "",
     payment_mode: "cash",
-    expense_date: new Date().toISOString().slice(0, 10),
+    expense_date: todayDateIST(),
     notes: "",
   });
   const [savingExp, setSavingExp] = useState(false);

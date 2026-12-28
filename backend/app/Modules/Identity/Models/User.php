@@ -21,6 +21,7 @@ class User extends Authenticatable
         'kind',
         'name',
         'email',
+        'email_verified_at',
         'phone_e164',
         'password',
         'must_change_password',

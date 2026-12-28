@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Promotions\Services;
 
+use App\Support\ActivityLogger;
+use App\Support\IsoTime;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -260,7 +262,7 @@ class GiftCardService
             throw new RuntimeException('gift_card.invalid_amount');
         }
 
-        return DB::transaction(function () use ($tenantId, $code, $amountPaise, $context, $pin, $allowPartial): array {
+        $result = DB::transaction(function () use ($tenantId, $code, $amountPaise, $context, $pin, $allowPartial): array {
             $cleanCode = strtoupper(trim($code));
             $card = DB::table('gift_cards')
                 ->where('tenant_id', $tenantId)
@@ -326,6 +328,29 @@ class GiftCardService
                 'balance_after_paise' => $nextBalance,
             ];
         });
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: isset($context['actor_user_id']) ? (string) $context['actor_user_id'] : null,
+            module: 'promotions',
+            action: 'gift_card.redeemed',
+            entityType: 'gift_card',
+            entityId: $result['gift_card_id'],
+            entityLabel: $result['code'],
+            before: ['balance_paise' => $result['balance_after_paise'] + $result['redeemed_paise']],
+            after: [
+                'balance_paise' => $result['balance_after_paise'],
+                'redeemed_paise' => $result['redeemed_paise'],
+                'status' => $result['balance_after_paise'] <= 0 ? 'depleted' : 'active',
+            ],
+            metadata: array_filter([
+                'sale_id' => $context['sale_id'] ?? null,
+                'order_id' => $context['order_id'] ?? null,
+            ], static fn ($v): bool => $v !== null && $v !== ''),
+            storeId: isset($context['store_id']) ? (string) $context['store_id'] : null,
+        );
+
+        return $result;
     }
 
     /**
@@ -666,6 +691,11 @@ class GiftCardService
      */
     public function presentCard(object $card): array
     {
+        $rawStatus = (string) $card->status;
+        $effectiveStatus = ($rawStatus === 'active' && $this->isExpired($card->expires_at))
+            ? 'expired'
+            : $rawStatus;
+
         return [
             'id' => (string) $card->id,
             'code' => (string) $card->code,
@@ -677,10 +707,11 @@ class GiftCardService
             'recipient_email' => $card->recipient_email,
             'customer_id' => $card->customer_id ? (string) $card->customer_id : null,
             'issued_store_id' => $card->issued_store_id ? (string) $card->issued_store_id : null,
-            'status' => (string) $card->status,
-            'expires_at' => $card->expires_at,
+            'status' => $rawStatus,
+            'effective_status' => $effectiveStatus,
+            'expires_at' => IsoTime::toIso($card->expires_at),
             'notes' => $card->notes,
-            'created_at' => $card->created_at,
+            'created_at' => IsoTime::toIso($card->created_at),
         ];
     }
 

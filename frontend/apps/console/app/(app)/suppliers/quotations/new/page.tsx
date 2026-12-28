@@ -1,5 +1,6 @@
 "use client";
 
+import { todayDateIST } from "@selfx/types";
 import { DatePicker, notify } from "@selfx/ui";
 
 import {
@@ -64,7 +65,7 @@ function CreateQuotationInner() {
 
   const [orders, setOrders] = useState<PoOption[]>([]);
   const [selectedPoId, setSelectedPoId] = useState(initialPoId);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayDateIST());
   const [expectedDelivery, setExpectedDelivery] = useState("");
   const [orderTaxPercent, setOrderTaxPercent] = useState(0);
   const [orderDiscount, setOrderDiscount] = useState(0);

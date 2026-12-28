@@ -17,6 +17,7 @@ use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Models\OrderFulfillment;
 use App\Modules\Orders\Services\DeliveryPromiseService;
 use App\Modules\Orders\Services\FulfillmentRouter;
+use App\Modules\Orders\Services\OrderDeliveryPolicy;
 use App\Modules\Orders\Support\OrderNumberGenerator;
 use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Organizations\Services\OrganizationCentralSupplyService;
@@ -31,6 +32,7 @@ use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
 use App\Support\ActiveItemPrice;
 use App\Support\AuditLog;
 use App\Support\BusinessFeatures;
+use App\Support\IsoTime;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Support\Carbon;
@@ -57,10 +59,11 @@ class PlaceOrder
         'placed' => ['accepted', 'rejected', 'cancelled'],
         'accepted' => ['packing', 'partner_assigned', 'cancelled'],
         'packing' => ['partner_assigned', 'ready', 'ready_for_pickup', 'accepted', 'cancelled'],
-        'partner_assigned' => ['packing', 'ready', 'out_for_delivery', 'arrived', 'cancelled'],
-        'arrived' => ['delivered', 'cancelled'],
+        'partner_assigned' => ['packing', 'ready', 'out_for_delivery', 'arrived', 'delivery_failed', 'cancelled'],
+        'arrived' => ['delivered', 'delivery_failed', 'cancelled'],
         'ready' => ['partner_assigned', 'out_for_delivery', 'arrived', 'ready_for_pickup', 'picked_up', 'packing', 'cancelled'],
-        'out_for_delivery' => ['ready', 'arrived', 'delivered', 'cancelled'],
+        'out_for_delivery' => ['ready', 'arrived', 'delivered', 'delivery_failed', 'cancelled'],
+        'delivery_failed' => ['ready', 'partner_assigned', 'cancelled'],
         'ready_for_pickup' => ['picked_up', 'packing', 'cancelled'],
     ];
 
@@ -681,6 +684,9 @@ class PlaceOrder
             ];
             if (Schema::hasColumn('orders', 'is_split_order')) {
                 $orderInsert['is_split_order'] = $isSplitOrder;
+            }
+            if (Schema::hasColumn('orders', 'otp_required')) {
+                $orderInsert['otp_required'] = OrderDeliveryPolicy::storeRequiresDeliveryOtp($store);
             }
             if (Schema::hasColumn('orders', 'tip_paise')) {
                 $orderInsert['tip_paise'] = $resolvedTipPaise;
@@ -1535,7 +1541,10 @@ class PlaceOrder
         if ($to === 'delivered' && $requireOtp) {
             $preOrder = DB::table('orders')->where('id', $orderId)->where('tenant_id', $tenantId)->first();
             if ($preOrder && in_array($to, self::EDGES[$preOrder->status] ?? [], true)) {
-                $this->checkOtp($preOrder->id, (string) $otp, persistFailure: true);
+                $preStore = Store::query()->withoutGlobalScopes()->find($preOrder->store_id);
+                if (OrderDeliveryPolicy::orderRequiresDeliveryOtp($preStore, $preOrder)) {
+                    $this->checkOtp($preOrder->id, (string) $otp, persistFailure: true);
+                }
             }
         }
 
@@ -1554,7 +1563,7 @@ class PlaceOrder
             if (! in_array($to, $allowed, true)) {
                 throw new RuntimeException('conflict.transition');
             }
-            if ($order->fulfillment === 'pickup' && in_array($to, ['partner_assigned', 'out_for_delivery', 'arrived', 'delivered'], true)) {
+            if ($order->fulfillment === 'pickup' && in_array($to, ['partner_assigned', 'out_for_delivery', 'arrived', 'delivered', 'delivery_failed'], true)) {
                 throw new RuntimeException('conflict.transition');
             }
             if ($order->fulfillment === 'delivery' && in_array($to, ['ready_for_pickup', 'picked_up'], true)) {
@@ -1565,10 +1574,14 @@ class PlaceOrder
                 $this->reservations->reserve($order);
             }
             if ($to === 'delivered' && $requireOtp) {
-                $this->checkOtp($order->id, (string) $otp, persistFailure: false);
+                $storeForOtp = Store::query()->withoutGlobalScopes()->find($order->store_id);
+                if (OrderDeliveryPolicy::orderRequiresDeliveryOtp($storeForOtp, $order)) {
+                    $this->checkOtp($order->id, (string) $otp, persistFailure: false);
+                }
             }
 
             $isRecallFromDispatch = ((string) $order->status === 'out_for_delivery' && $to === 'ready');
+            $isRequeueToReady = ($to === 'ready' && in_array((string) $order->status, ['partner_assigned', 'out_for_delivery', 'delivery_failed'], true));
             $packingStatus = $order->packing_status ?? 'new';
             $deliveryStatus = $order->delivery_status ?? ($order->fulfillment === 'delivery' ? 'unassigned' : 'not_applicable');
             $orderUpdates = [
@@ -1581,9 +1594,9 @@ class PlaceOrder
             } elseif ($to === 'packing') {
                 $packingStatus = 'packing';
             } elseif ($to === 'ready') {
-                $packingStatus = 'completed';
-                if ($isRecallFromDispatch) {
-                    // F-29: Audited Store Display recall clears active driver assignment and OTP
+                $packingStatus = 'ready';
+                if ($isRequeueToReady) {
+                    // Clear stale driver assignment & reset delivery_status when returning order to Ready queue
                     $deliveryStatus = 'unassigned';
                     if (Schema::hasColumn('orders', 'delivery_staff_id')) {
                         $orderUpdates['delivery_staff_id'] = null;
@@ -1604,6 +1617,8 @@ class PlaceOrder
                 $packingStatus = 'collected';
             } elseif ($to === 'arrived') {
                 $deliveryStatus = 'arrived';
+            } elseif ($to === 'delivery_failed') {
+                $deliveryStatus = 'failed';
             } elseif ($to === 'delivered') {
                 $deliveryStatus = 'delivered';
                 $packingStatus = 'collected';
@@ -1648,12 +1663,13 @@ class PlaceOrder
                 }
             }
 
+            $cleanReason = ($reason !== null && trim($reason) !== '') ? trim($reason) : null;
             $eventNote = $isRecallFromDispatch
-                ? ('Order recalled to ready'.($reason ? ": {$reason}" : ''))
-                : ($reason !== null && trim($reason) !== '' ? trim($reason) : null);
+                ? ('Order recalled to ready'.($cleanReason ? ": {$cleanReason}" : ''))
+                : ($to === 'delivery_failed' ? ($cleanReason ?? 'Delivery attempt failed') : $cleanReason);
             $this->event($order->id, $order->status, $to, $actorId, $eventNote);
 
-            if ($isRecallFromDispatch) {
+            if ($isRequeueToReady) {
                 Cache::forget("delivery_otp:{$order->id}");
                 if (Schema::hasTable('deliveries')) {
                     $recallDelUpdate = [
@@ -1667,13 +1683,23 @@ class PlaceOrder
                     }
                     DB::table('deliveries')->where('order_id', $order->id)->update($recallDelUpdate);
                 }
-                AuditLog::write($tenantId, $actorId, 'order.recalled', (string) $order->id, [
-                    'from' => 'out_for_delivery',
-                    'to' => 'ready',
-                    'previous_driver_id' => $order->delivery_staff_id ?? null,
-                    'reason' => $reason,
-                ]);
+                if ($isRecallFromDispatch) {
+                    AuditLog::write($tenantId, $actorId, 'order.recalled', (string) $order->id, [
+                        'from' => 'out_for_delivery',
+                        'to' => 'ready',
+                        'previous_driver_id' => $order->delivery_staff_id ?? null,
+                        'reason' => $cleanReason,
+                    ]);
+                }
             }
+
+            AuditLog::write($tenantId, $actorId, 'order.status_changed', (string) $order->id, [
+                'order_number' => (string) ($order->number ?? ''),
+                'from_status' => (string) $order->status,
+                'to_status' => $to,
+                'delivery_status' => $deliveryStatus,
+                'reason' => $cleanReason,
+            ]);
 
             $oneTimeCode = null;
             if ($to === 'out_for_delivery') {
@@ -1712,6 +1738,29 @@ class PlaceOrder
                 DB::table('deliveries')->where('order_id', $order->id)->update(['status' => 'assigned', 'updated_at' => now()]);
             } elseif ($to === 'arrived') {
                 DB::table('deliveries')->where('order_id', $order->id)->update(['status' => 'arrived', 'updated_at' => now()]);
+            } elseif ($to === 'delivery_failed') {
+                if (Schema::hasTable('deliveries')) {
+                    $failUpdate = [
+                        'status' => 'failed',
+                        'updated_at' => now(),
+                    ];
+                    if ($cleanReason !== null && Schema::hasColumn('deliveries', 'proof_note')) {
+                        $failUpdate['proof_note'] = mb_substr($cleanReason, 0, 250);
+                    }
+                    $existingDelivery = DB::table('deliveries')->where('order_id', $order->id)->first();
+                    if ($existingDelivery) {
+                        DB::table('deliveries')->where('order_id', $order->id)->update($failUpdate);
+                    } else {
+                        DB::table('deliveries')->insert(array_merge([
+                            'id' => (string) Str::uuid7(),
+                            'tenant_id' => $tenantId,
+                            'order_id' => $order->id,
+                            'otp_hash' => '',
+                            'otp_attempts' => 0,
+                            'created_at' => now(),
+                        ], $failUpdate));
+                    }
+                }
             } elseif ($to === 'delivered') {
                 DB::table('deliveries')->where('order_id', $order->id)->update(['status' => 'delivered', 'updated_at' => now()]);
             }
@@ -2179,7 +2228,7 @@ class PlaceOrder
             'order_notes' => $order->order_notes ?? null,
             'address_snapshot' => is_string($order->address_snapshot) ? json_decode($order->address_snapshot, true) : $order->address_snapshot,
             'sale_id' => $order->sale_id,
-            'created_at' => $order->created_at,
+            'created_at' => IsoTime::toIso($order->created_at),
         ];
     }
 
@@ -2227,7 +2276,7 @@ class PlaceOrder
                 'distance_km' => $row->distance_km !== null ? (float) $row->distance_km : null,
                 'eta_minutes' => $row->eta_minutes !== null ? (int) $row->eta_minutes : null,
                 'routing_meta' => is_array($row->routing_meta) ? $row->routing_meta : null,
-                'printed_at' => $row->printed_at?->toIso8601String(),
+                'printed_at' => IsoTime::toIso($row->printed_at),
             ];
         }
 

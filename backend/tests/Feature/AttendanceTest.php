@@ -40,10 +40,16 @@ class AttendanceTest extends TestCase
             'role' => 'cashier',
         ])->assertCreated();
 
+        $this->postJson('/api/v1/staff/pin', ['pin' => '4321'])->assertOk();
+
         $this->postJson('/api/v1/attendance/out')->assertStatus(409);
         $this->postJson('/api/v1/attendance/in')->assertCreated();
         $this->postJson('/api/v1/attendance/in')->assertStatus(409)->assertJsonPath('error.code', 'conflict.punched_in');
-        $this->postJson('/api/v1/attendance/out')->assertOk();
+        $this->postJson('/api/v1/attendance/out')->assertStatus(422)->assertJsonPath('error.code', 'attendance.clockout_locked');
+        $this->postJson('/api/v1/attendance/out', [
+            'manager_pin' => '4321',
+            'override_reason' => 'Early checkout approved by owner',
+        ])->assertOk();
         $this->postJson('/api/v1/attendance/out')->assertStatus(409)->assertJsonPath('error.code', 'conflict.punched_out');
         $this->assertNotNull(DB::table('attendance_punches')->value('punched_out_at'));
 

@@ -262,13 +262,18 @@ class HrmAndWarehouseFlowTest extends TestCase
         $leaveTypeId = (string) $hub->json('data.leaves.leave_types.0.id');
         $this->assertNotEmpty($leaveTypeId);
 
+        $this->postJson('/api/v1/staff/pin', ['pin' => '4321'])->assertOk();
+
         $this->withHeaders(['X-Staff-Qr-Token' => $sessionToken])
             ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/in")
             ->assertCreated()
             ->assertJsonPath('data.source', 'store_qr')
             ->assertJsonPath('data.store_id', $this->storeId);
         $this->withHeaders(['X-Staff-Qr-Token' => $sessionToken])
-            ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/out")
+            ->postJson("/api/v1/staff-qr/{$qrToken}/attendance/out", [
+                'manager_pin' => '4321',
+                'override_reason' => 'Approved early shift end',
+            ])
             ->assertOk()
             ->assertJsonStructure(['data' => ['id', 'punched_out_at', 'worked_minutes']]);
 

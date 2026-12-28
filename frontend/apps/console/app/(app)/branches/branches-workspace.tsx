@@ -1,5 +1,6 @@
 "use client";
 
+import { offsetDateIST, todayDateIST } from "@selfx/types";
 import {
   ArrowLeft,
   ArrowRight,
@@ -202,8 +203,8 @@ export function BranchesWorkspace({
   const [frLongitude, setFrLongitude] = useState("77.5946");
   const [frTerritoryName, setFrTerritoryName] = useState("");
   const [frTerritoryRadius, setFrTerritoryRadius] = useState("5");
-  const [frStartDate, setFrStartDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [frEndDate, setFrEndDate] = useState(() => new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10));
+  const [frStartDate, setFrStartDate] = useState(() => todayDateIST());
+  const [frEndDate, setFrEndDate] = useState(() => offsetDateIST(365));
   const [frNotes, setFrNotes] = useState("");
   const [frProofs, setFrProofs] = useState<FranchiseProof[]>(DEFAULT_PROOF_SLOTS);
   const [frCopyCatalog, setFrCopyCatalog] = useState(true);
@@ -345,8 +346,8 @@ export function BranchesWorkspace({
     setFrLatitude("12.9716");
     setFrLongitude("77.5946");
     setFrTerritoryName("");
-    setFrStartDate(new Date().toISOString().slice(0, 10));
-    setFrEndDate(new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10));
+    setFrStartDate(todayDateIST());
+    setFrEndDate(offsetDateIST(365));
     setFrNotes("");
     setFrProofs(DEFAULT_PROOF_SLOTS.map((p) => ({ ...p })));
     setFrCopyCatalog(true);
@@ -458,8 +459,8 @@ export function BranchesWorkspace({
       setFrLongitude(fr.longitude != null ? String(fr.longitude) : "77.5946");
       setFrTerritoryName(fr.territory_name || "");
       setFrTerritoryRadius(String(fr.territory_radius_km ?? 5));
-      setFrStartDate(fr.agreement_start_date || new Date().toISOString().slice(0, 10));
-      setFrEndDate(fr.agreement_end_date || new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10));
+      setFrStartDate(fr.agreement_start_date || todayDateIST());
+      setFrEndDate(fr.agreement_end_date || offsetDateIST(365));
       setFrNotes(fr.notes || "");
       setFrProofs(fr.proofs && fr.proofs.length > 0 ? fr.proofs : DEFAULT_PROOF_SLOTS.map((p) => ({ ...p })));
     } else {

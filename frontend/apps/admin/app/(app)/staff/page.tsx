@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST } from "@selfx/types";
 import { ErrorStateBanner, HeaderKpiChips, confirmAction, notify } from "@selfx/ui";
 import {
   Crown,
@@ -413,7 +414,7 @@ export default function SuperAdminStaffPage() {
                             <div className="truncate text-[12.5px] text-muted">{member.email}</div>
                             {member.last_login_at && (
                               <div className="mt-0.5 text-[11px] text-faint">
-                                Last login · {new Date(member.last_login_at).toLocaleString("en-IN")}
+                                Last login · {formatDateTimeIST(member.last_login_at, { showTzSuffix: true })}
                               </div>
                             )}
                           </div>

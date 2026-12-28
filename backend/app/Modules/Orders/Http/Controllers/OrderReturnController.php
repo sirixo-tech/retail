@@ -15,6 +15,7 @@ use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\IsoTime;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -584,9 +585,9 @@ class OrderReturnController
                     'refund_amount_paise' => (int) ($r->refund_amount_paise ?? 0),
                     'refund_reference' => $r->refund_reference,
                     'review_notes' => $r->review_notes,
-                    'inspected_at' => $r->inspected_at,
-                    'refunded_at' => $r->refunded_at,
-                    'created_at' => $r->created_at,
+                    'inspected_at' => IsoTime::toIso($r->inspected_at),
+                    'refunded_at' => IsoTime::toIso($r->refunded_at),
+                    'created_at' => IsoTime::toIso($r->created_at),
                     'lines' => ($lines->get($r->id) ?? collect())->values()->all(),
                 ];
             })->values();
@@ -620,16 +621,16 @@ class OrderReturnController
         } elseif ($assignedStores !== null) {
             $baseScope->whereIn('r.store_id', $assignedStores);
         }
-        if ($request->filled('date_from')) {
-            try {
-                $baseScope->where('r.created_at', '>=', Carbon::parse((string) $request->query('date_from'))->startOfDay());
-            } catch (\Throwable) {
+        if ($request->filled('date_from') || $request->filled('date_to')) {
+            $bounds = IsoTime::dateRangeToUtc(
+                $request->filled('date_from') ? (string) $request->query('date_from') : null,
+                $request->filled('date_to') ? (string) $request->query('date_to') : null,
+            );
+            if ($bounds['from'] !== null) {
+                $baseScope->where('r.created_at', '>=', $bounds['from']);
             }
-        }
-        if ($request->filled('date_to')) {
-            try {
-                $baseScope->where('r.created_at', '<=', Carbon::parse((string) $request->query('date_to'))->endOfDay());
-            } catch (\Throwable) {
+            if ($bounds['to'] !== null) {
+                $baseScope->where('r.created_at', '<=', $bounds['to']);
             }
         }
 
@@ -644,7 +645,10 @@ class OrderReturnController
         $total = $summaryRows->count();
         $requestedCount = 0;
         $approvedCount = 0;
+        $inspectedCount = 0;
         $rejectedCount = 0;
+        $closedCount = 0;
+        $cancelledCount = 0;
         $refundedCount = 0;
         $totalRefundedPaise = 0;
         $pendingRefundPaise = 0;
@@ -659,8 +663,14 @@ class OrderReturnController
                 $requestedCount++;
             } elseif ($st === 'approved') {
                 $approvedCount++;
+            } elseif ($st === 'inspected') {
+                $inspectedCount++;
             } elseif ($st === 'rejected') {
                 $rejectedCount++;
+            } elseif ($st === 'closed') {
+                $closedCount++;
+            } elseif ($st === 'cancelled') {
+                $cancelledCount++;
             }
             if ($st === 'refunded' || $st === 'closed' || $rs === 'refunded') {
                 $refundedCount++;
@@ -695,7 +705,16 @@ class OrderReturnController
             ->leftJoin('users as insp', 'insp.id', '=', 'r.inspected_by');
 
         if ($request->filled('status') && $request->query('status') !== 'all') {
-            $query->where('r.status', (string) $request->query('status'));
+            $statusParam = strtolower(trim((string) $request->query('status')));
+            if ($statusParam === 'refunded') {
+                // Align strictly with summary.refunded (status IN ('refunded','closed') OR refund_status = 'refunded')
+                $query->where(function ($sub): void {
+                    $sub->whereIn('r.status', ['refunded', 'closed'])
+                        ->orWhere('r.refund_status', 'refunded');
+                });
+            } else {
+                $query->where('r.status', $statusParam);
+            }
         }
         if ($request->filled('request_type') && $request->query('request_type') !== 'all' && Schema::hasColumn('order_returns', 'request_type')) {
             $query->where('r.request_type', (string) $request->query('request_type'));
@@ -774,7 +793,10 @@ class OrderReturnController
                 'total' => $total,
                 'requested' => $requestedCount,
                 'approved' => $approvedCount,
+                'inspected' => $inspectedCount,
                 'rejected' => $rejectedCount,
+                'closed' => $closedCount,
+                'cancelled' => $cancelledCount,
                 'refunded' => $refundedCount,
                 'total_refunded_paise' => $totalRefundedPaise,
                 'pending_refund_paise' => $pendingRefundPaise,
@@ -1612,7 +1634,7 @@ class OrderReturnController
             'order_total_paise' => (int) ($r->order_total_paise ?? 0),
             'order_payment_method' => $r->order_payment_method ?? null,
             'order_payment_status' => $r->order_payment_status ?? null,
-            'order_delivered_at' => $deliveredAt,
+            'order_delivered_at' => IsoTime::toIso($deliveredAt),
             'return_window_days' => $effectiveWindowDays,
             'within_return_window' => $withinReturnWindow,
             'sale_id' => $r->sale_id,
@@ -1641,11 +1663,11 @@ class OrderReturnController
             'review_notes' => $r->review_notes,
             'inspected_by' => $r->inspected_by,
             'inspector_name' => $r->inspector_name ?? null,
-            'inspected_at' => $r->inspected_at,
-            'restocked_at' => property_exists($r, 'restocked_at') ? $r->restocked_at : null,
-            'refunded_at' => $r->refunded_at,
-            'created_at' => $r->created_at,
-            'updated_at' => $r->updated_at,
+            'inspected_at' => IsoTime::toIso($r->inspected_at),
+            'restocked_at' => IsoTime::toIso(property_exists($r, 'restocked_at') ? $r->restocked_at : null),
+            'refunded_at' => IsoTime::toIso($r->refunded_at),
+            'created_at' => IsoTime::toIso($r->created_at),
+            'updated_at' => IsoTime::toIso($r->updated_at),
             'lines' => $lines,
         ];
     }

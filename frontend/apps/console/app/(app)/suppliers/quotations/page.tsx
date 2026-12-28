@@ -1,5 +1,6 @@
 "use client";
 
+import { parseServerDate, todayDateIST } from "@selfx/types";
 import { DateRangePicker, notify } from "@selfx/ui";
 import {
   CheckCircle2,
@@ -229,9 +230,10 @@ export default function AllSupplierQuotationsPage() {
   function exportCsv() {
     const header = "Date,Reference,Linked PO,Supplier,Warehouse,Source,Status,Total\n";
     const body = filteredRows
-      .map((q) =>
-        [
-          new Date(q.created_at).toISOString().slice(0, 10),
+      .map((q) => {
+        const dt = parseServerDate(q.created_at);
+        return [
+          dt ? todayDateIST(dt) : todayDateIST(),
           q.quote_number,
           q.po_number || "",
           `"${(q.supplier_name || "").replace(/"/g, '""')}"`,
@@ -239,14 +241,14 @@ export default function AllSupplierQuotationsPage() {
           q.submitted_by_source || "supplier",
           q.status,
           ((q.total_paise || 0) / 100).toFixed(2),
-        ].join(","),
-      )
+        ].join(",");
+      })
       .join("\n");
     const blob = new Blob([header + body], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `quotations-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `quotations-${todayDateIST()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { todayDateIST } from "@selfx/types";
 import { Button, DatePicker, PageHeader, SettingsToggleRow, StatusBadge, TimePicker, notify } from "@selfx/ui";
 import {
   AlertTriangle,
@@ -144,7 +145,7 @@ export default function OnlineStoreDeliverySlotsPage() {
   const [dIsActive, setDIsActive] = useState(true);
 
   // Holiday / capacity exception form
-  const [exDate, setExDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [exDate, setExDate] = useState(() => todayDateIST());
   const [exSlotId, setExSlotId] = useState<string>("");
   const [exAction, setExAction] = useState<"close" | "override_capacity">("close");
   const [exOverrideMax, setExOverrideMax] = useState(10);

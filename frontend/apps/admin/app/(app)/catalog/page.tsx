@@ -12,7 +12,7 @@ import {
   SettingsToggleRow,
   notify,
 } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatDateTimeIST, formatInr } from "@selfx/types";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, extractApiError, type ApiError } from "../../lib/api";
 import { AdminPageHeader } from "../admin-ui";
@@ -1214,7 +1214,7 @@ export default function CatalogPage() {
                       <div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-3.5">
                         <span className="text-[12px] text-slate-500">
                           {source.last_pulled_at
-                            ? `Synced ${new Date(source.last_pulled_at).toLocaleDateString("en-IN")}`
+                            ? `Synced ${formatDateIST(source.last_pulled_at)}`
                             : "No sync yet"}
                         </span>
 
@@ -1993,7 +1993,7 @@ function CatalogIntegrationDetailView({
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-medium text-slate-600">
                   <RefreshCw className="h-3 w-3 text-slate-400" />
                   {source.last_pulled_at
-                    ? `Last synced ${new Date(source.last_pulled_at).toLocaleString("en-IN")}`
+                    ? `Last synced ${formatDateTimeIST(source.last_pulled_at, { showTzSuffix: true })}`
                     : "No successful catalog sync yet"}
                 </span>
                 <a

@@ -36,7 +36,7 @@ const LEGACY_TAB_REDIRECTS: Record<string, string> = {
   "loyalty-points": "/loyalty?tab=reports",
   loyalty: "/loyalty?tab=reports",
   settings: "/reports/settings",
-  audit: "/activity",
+  audit: "/settings/activity",
 };
 
 function LegacyReportsRedirect() {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { todayDateIST } from "@selfx/types";
 import Link from "next/link";
 import QRCode from "qrcode";
 import { Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Home, Lock, MapPin, Plus, ShoppingBag, Truck, X } from "lucide-react";
@@ -159,7 +160,7 @@ export default function UnifiedStorefrontCartPage() {
 
   const [deliveryPromise, setDeliveryPromise] = useState<DeliveryPromiseInfo | null>(null);
   const [hasDeliverySlots, setHasDeliverySlots] = useState<boolean>(false);
-  const [slotDate, setSlotDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [slotDate, setSlotDate] = useState<string>(() => todayDateIST());
   const [liveSlots, setLiveSlots] = useState<LiveDeliverySlotOption[]>([]);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedSlotLabel, setSelectedSlotLabel] = useState<string>("");

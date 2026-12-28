@@ -1,5 +1,6 @@
 "use client";
 
+import { parseServerDate, todayDateIST } from "@selfx/types";
 import { DatePicker, notify } from "@selfx/ui";
 import { Edit2, Package, Plus, ScanBarcode, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
@@ -86,7 +87,7 @@ export function PurchaseOrderEditor({
   const [searchingProducts, setSearchingProducts] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
 
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => todayDateIST());
   const [supplierId, setSupplierId] = useState("");
   const [storeId, setStoreId] = useState("");
   const [productQuery, setProductQuery] = useState("");
@@ -215,7 +216,8 @@ export function PurchaseOrderEditor({
           return;
         }
         const po = d.purchase ?? d;
-        setDate(String(po.created_at ?? "").slice(0, 10) || new Date().toISOString().slice(0, 10));
+        const createdDt = parseServerDate(po.created_at);
+        setDate(createdDt ? todayDateIST(createdDt) : todayDateIST());
         setSupplierId(String(po.supplier_id ?? ""));
         setStoreId(String(po.store_id ?? ""));
         setOrderTaxPercent(Number(po.order_tax_rate ?? 0));

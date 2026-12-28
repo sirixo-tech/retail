@@ -293,7 +293,7 @@ export function LiveShopFloatingOverlays({
     !(viewMode === "checkout" || Boolean(orderConfirmed) || defaultSubViewKind === "product");
 
   const trackMeta = activeTrackingOrder
-    ? getOrderStatusMeta(activeTrackingOrder.status)
+    ? getOrderStatusMeta(activeTrackingOrder.status, activeTrackingOrder.delivery_status)
     : null;
   const stageProgress = !trackMeta
     ? 0.3

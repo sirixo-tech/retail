@@ -1,5 +1,6 @@
 "use client";
 
+import { formatTimeIST, parseServerDate, todayDateIST } from "@selfx/types";
 import {
   confirmAction,
   DatePicker,
@@ -8,19 +9,28 @@ import {
   FilterSearchRow,
   FilterSegmentedTabs,
   FilterSummaryBar,
+  StatusBadge,
   TimePicker,
 } from "@selfx/ui";
 import {
+  ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Edit2,
   Eye,
   EyeOff,
+  Info,
   KeyRound,
+  Lock,
   Mail,
   Phone,
   Plus,
   QrCode,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   X,
   XCircle,
@@ -40,21 +50,66 @@ import {
 } from "./HrmWorkspace";
 
 function todayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return todayDateIST();
 }
 
 function nowHhMm(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = parts.find((p) => p.type === "hour")?.value ?? "09";
+    const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+    return `${h}:${m}`;
+  } catch {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
 }
 
 function formatIsoTimeHhMm(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const d = parseServerDate(iso);
+  if (!d) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(d);
+    const h = parts.find((p) => p.type === "hour")?.value ?? "00";
+    const m = parts.find((p) => p.type === "minute")?.value ?? "00";
+    return `${h}:${m}`;
+  } catch {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
 }
+
+function formatMinutesCompact(mins?: number | null): string {
+  if (mins === null || mins === undefined || !Number.isFinite(Number(mins))) return "";
+  const total = Math.max(0, Math.round(Number(mins)));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+type AttendancePolicySettings = {
+  store_id: string;
+  store_name?: string;
+  has_supervisor_pin?: boolean;
+  enforce_shift_clockout_lock: boolean;
+  default_min_shift_minutes: number;
+  early_clockout_grace_minutes: number;
+  double_scan_cooldown_seconds: number;
+  geofence_enabled: boolean;
+  geofence_radius_meters: number;
+  auto_checkout_after_shift_hours: number;
+};
 
 export function HrmPeoplePanels({
   section,
@@ -64,6 +119,7 @@ export function HrmPeoplePanels({
   shifts,
   employees,
   stores,
+  canManage = true,
   onReload,
   onOpenStaffQr,
   notify,
@@ -75,10 +131,12 @@ export function HrmPeoplePanels({
   shifts: HrmShift[];
   employees: HrmEmployee[];
   stores: StoreOption[];
+  canManage?: boolean;
   onReload: () => Promise<void>;
   onOpenStaffQr?: () => void;
   notify: (text: string, kind?: "ok" | "err") => void;
 }) {
+  const [sectionError, setSectionError] = useState<string | null>(null);
   // Employees filters
   const [empSearch, setEmpSearch] = useState("");
   const [empDeptFilter, setEmpDeptFilter] = useState("");
@@ -97,8 +155,6 @@ export function HrmPeoplePanels({
   const [empCode, setEmpCode] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [loginPassword, setLoginPassword] = useState("");
-  const [showEmpPwd, setShowEmpPwd] = useState(false);
   const [dob, setDob] = useState("");
   const [gender, setGender] = useState("male");
   const [joiningDate, setJoiningDate] = useState(() => todayIso());
@@ -107,7 +163,6 @@ export function HrmPeoplePanels({
   const [desigId, setDesigId] = useState("");
   const [shiftId, setShiftId] = useState("");
   const [storeId, setStoreId] = useState("");
-  const [roleName, setRoleName] = useState("cashier");
   const [empType, setEmpType] = useState("full_time");
   const [empStatus, setEmpStatus] = useState("active");
   const [salaryRupees, setSalaryRupees] = useState("25000");
@@ -142,6 +197,13 @@ export function HrmPeoplePanels({
   const [attOut, setAttOut] = useState("18:00");
   const [attNotes, setAttNotes] = useState("");
 
+  // Attendance & Clock-Out Policy Settings state
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [policyStoreId, setPolicyStoreId] = useState("");
+  const [policyLoading, setPolicyLoading] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policy, setPolicy] = useState<AttendancePolicySettings | null>(null);
+
   // Edit / Clock Out Attendance Modal
   const [editingAtt, setEditingAtt] = useState<any | null>(null);
   const [editAttStatus, setEditAttStatus] = useState("present");
@@ -157,10 +219,13 @@ export function HrmPeoplePanels({
   const [leaveTypes, setLeaveTypes] = useState<any[]>([]);
   const [leaveReqs, setLeaveReqs] = useState<any[]>([]);
   const [ltModalOpen, setLtModalOpen] = useState(false);
+  const [editingLt, setEditingLt] = useState<any | null>(null);
   const [ltName, setLtName] = useState("");
   const [ltCode, setLtCode] = useState("");
   const [ltDays, setLtDays] = useState("12");
   const [ltPaid, setLtPaid] = useState(true);
+  const [ltDesc, setLtDesc] = useState("");
+  const [ltStatus, setLtStatus] = useState("active");
   const [lrModalOpen, setLrModalOpen] = useState(false);
   const [lrEmpId, setLrEmpId] = useState("");
   const [lrTypeId, setLrTypeId] = useState("");
@@ -171,40 +236,137 @@ export function HrmPeoplePanels({
   const [rejectTarget, setRejectTarget] = useState<any | null>(null);
   const [rejectReason, setRejectReason] = useState("");
 
-  const loadSectionData = useCallback(async () => {
-    if (section === "attendance") {
-      const qs = new URLSearchParams();
-      if (attDate) qs.set("date", attDate);
-      if (attEmpFilter) qs.set("employee_id", attEmpFilter);
-      const res = await fetch(`/api/v1/hrm/attendance${qs.toString() ? `?${qs}` : ""}`, {
+  const loadAttendancePolicy = useCallback(async (targetStoreId?: string) => {
+    setPolicyLoading(true);
+    try {
+      const qs = targetStoreId ? `?store_id=${encodeURIComponent(targetStoreId)}` : "";
+      const res = await fetch(`/api/v1/hrm/attendance-settings${qs}`, {
         credentials: "include",
         headers: { Accept: "application/json" },
       });
-      if (res.ok) {
-        const b = await res.json();
-        setAttRows(Array.isArray(b?.data) ? b.data : []);
+      const b = await res.json().catch(() => null);
+      if (res.ok && b?.data) {
+        const d = b.data;
+        setPolicy({
+          store_id: String(d.store_id ?? targetStoreId ?? ""),
+          store_name: d.store_name ?? undefined,
+          has_supervisor_pin: Boolean(d.has_supervisor_pin),
+          enforce_shift_clockout_lock: d.enforce_shift_clockout_lock !== false,
+          default_min_shift_minutes: Number(d.default_min_shift_minutes ?? 480),
+          early_clockout_grace_minutes: Number(d.early_clockout_grace_minutes ?? 15),
+          double_scan_cooldown_seconds: Number(d.double_scan_cooldown_seconds ?? 120),
+          geofence_enabled: Boolean(d.geofence_enabled),
+          geofence_radius_meters: Number(d.geofence_radius_meters ?? 200),
+          auto_checkout_after_shift_hours: Number(d.auto_checkout_after_shift_hours ?? 4),
+        });
+        if (!targetStoreId && d.store_id) {
+          setPolicyStoreId(String(d.store_id));
+        }
+      } else if (!res.ok) {
+        setSectionError(b?.error?.message || b?.message || "Could not load attendance policy settings.");
       }
-    } else if (section === "leave-request") {
-      const [ltRes, lrRes] = await Promise.all([
-        fetch("/api/v1/hrm/leave-types", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/hrm/leave-requests", { credentials: "include", headers: { Accept: "application/json" } }),
-      ]);
-      if (ltRes.ok) {
-        const b = await ltRes.json();
-        const lts = Array.isArray(b?.data) ? b.data : [];
-        setLeaveTypes(lts);
-        if (!lrTypeId && lts[0]?.id) setLrTypeId(lts[0].id);
+    } catch {
+      setSectionError("Network error while loading attendance policy settings.");
+    } finally {
+      setPolicyLoading(false);
+    }
+  }, []);
+
+  const loadSectionData = useCallback(async () => {
+    setSectionError(null);
+    try {
+      if (section === "attendance") {
+        const qs = new URLSearchParams();
+        if (attDate) qs.set("date", attDate);
+        if (attEmpFilter) qs.set("employee_id", attEmpFilter);
+        const res = await fetch(`/api/v1/hrm/attendance${qs.toString() ? `?${qs}` : ""}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        const b = await res.json().catch(() => null);
+        if (res.ok) {
+          setAttRows(Array.isArray(b?.data) ? b.data : []);
+        } else {
+          setSectionError(b?.error?.message || b?.message || "Could not load attendance punches.");
+        }
+      } else if (section === "leave-request") {
+        const [ltRes, lrRes] = await Promise.all([
+          fetch("/api/v1/hrm/leave-types", { credentials: "include", headers: { Accept: "application/json" } }),
+          fetch("/api/v1/hrm/leave-requests", { credentials: "include", headers: { Accept: "application/json" } }),
+        ]);
+        if (ltRes.ok) {
+          const b = await ltRes.json();
+          const lts = Array.isArray(b?.data) ? b.data : [];
+          setLeaveTypes(lts);
+          if (!lrTypeId && lts[0]?.id) setLrTypeId(lts[0].id);
+        } else {
+          const b = await ltRes.json().catch(() => null);
+          setSectionError(b?.error?.message || b?.message || "Could not load leave types.");
+        }
+        if (lrRes.ok) {
+          const b = await lrRes.json();
+          setLeaveReqs(Array.isArray(b?.data) ? b.data : []);
+        } else {
+          const b = await lrRes.json().catch(() => null);
+          setSectionError(b?.error?.message || b?.message || "Could not load leave requests.");
+        }
       }
-      if (lrRes.ok) {
-        const b = await lrRes.json();
-        setLeaveReqs(Array.isArray(b?.data) ? b.data : []);
-      }
+    } catch {
+      setSectionError("Network error while loading HRM records.");
     }
   }, [section, attDate, attEmpFilter, lrTypeId]);
 
   useEffect(() => {
     void loadSectionData();
   }, [loadSectionData]);
+
+  useEffect(() => {
+    if (section === "attendance") {
+      const initialStore = policyStoreId || stores.find((s) => s.is_default)?.id || stores[0]?.id || "";
+      if (initialStore && !policyStoreId) setPolicyStoreId(initialStore);
+      void loadAttendancePolicy(initialStore || undefined);
+    }
+  }, [section, policyStoreId, stores, loadAttendancePolicy]);
+
+  async function saveAttendancePolicy(e: FormEvent) {
+    e.preventDefault();
+    if (!policy) return;
+    setPolicySaving(true);
+    try {
+      const res = await fetch("/api/v1/hrm/attendance-settings", {
+        method: "PUT",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": hrmCsrf(),
+        },
+        body: JSON.stringify({
+          store_id: policyStoreId || policy.store_id || undefined,
+          enforce_shift_clockout_lock: policy.enforce_shift_clockout_lock,
+          default_min_shift_minutes: Math.max(0, Math.min(1440, Number(policy.default_min_shift_minutes) || 0)),
+          early_clockout_grace_minutes: Math.max(0, Math.min(180, Number(policy.early_clockout_grace_minutes) || 0)),
+          double_scan_cooldown_seconds: Math.max(0, Math.min(3600, Number(policy.double_scan_cooldown_seconds) || 0)),
+          geofence_enabled: policy.geofence_enabled,
+          geofence_radius_meters: Math.max(25, Math.min(5000, Number(policy.geofence_radius_meters) || 200)),
+          auto_checkout_after_shift_hours: Math.max(1, Math.min(24, Number(policy.auto_checkout_after_shift_hours) || 4)),
+        }),
+      });
+      const b = await res.json().catch(() => null);
+      if (!res.ok) {
+        notify(b?.error?.message || b?.message || "Could not save attendance policy.", "err");
+        return;
+      }
+      if (b?.data) {
+        setPolicy((prev) => (prev ? { ...prev, ...b.data } : prev));
+      }
+      notify("Attendance & clock-out policy saved.");
+    } catch {
+      notify("Network error while saving attendance policy.", "err");
+    } finally {
+      setPolicySaving(false);
+    }
+  }
 
   function openAddEmployee() {
     setEditingEmp(null);
@@ -213,8 +375,6 @@ export function HrmPeoplePanels({
     setEmpCode("");
     setEmail("");
     setPhone("");
-    setLoginPassword("");
-    setShowEmpPwd(false);
     setDob("");
     setGender("male");
     setJoiningDate(todayIso());
@@ -223,7 +383,6 @@ export function HrmPeoplePanels({
     setDesigId(designations[0]?.id || "");
     setShiftId(shifts[0]?.id || "");
     setStoreId(stores[0]?.id || "");
-    setRoleName("cashier");
     setEmpType("full_time");
     setEmpStatus("active");
     setSalaryRupees("25000");
@@ -245,8 +404,6 @@ export function HrmPeoplePanels({
     setEmpCode(emp.employee_code || "");
     setEmail(emp.email || "");
     setPhone(emp.phone || "");
-    setLoginPassword("");
-    setShowEmpPwd(false);
     setDob(emp.date_of_birth || "");
     setGender(emp.gender || "male");
     setJoiningDate(emp.joining_date || todayIso());
@@ -255,7 +412,6 @@ export function HrmPeoplePanels({
     setDesigId(emp.designation_id || "");
     setShiftId(emp.office_shift_id || "");
     setStoreId(emp.store_id || "");
-    setRoleName(emp.role_name || "cashier");
     setEmpType(emp.employment_type || "full_time");
     setEmpStatus(emp.status || "active");
     setSalaryRupees(String(Math.round((emp.base_salary_paise || 0) / 100)));
@@ -272,14 +428,6 @@ export function HrmPeoplePanels({
 
   async function saveEmployee(e: FormEvent) {
     e.preventDefault();
-    if (!editingEmp && loginPassword.length < 8) {
-      notify("Login password is required and must be at least 8 characters.", "err");
-      return;
-    }
-    if (editingEmp && loginPassword.trim() && loginPassword.trim().length < 8) {
-      notify("New password must be at least 8 characters.", "err");
-      return;
-    }
 
     setSaving(true);
     try {
@@ -297,7 +445,6 @@ export function HrmPeoplePanels({
         designation_id: desigId || null,
         office_shift_id: shiftId || null,
         store_id: storeId || null,
-        role_name: roleName,
         employment_type: empType,
         status: empStatus,
         base_salary_paise: Math.max(0, Math.round((Number(salaryRupees) || 0) * 100)),
@@ -310,9 +457,6 @@ export function HrmPeoplePanels({
         gov_id_number: govId.trim() || null,
         portal_enabled: portalEnabled,
       };
-      if (loginPassword.trim()) {
-        payload.password = loginPassword;
-      }
 
       const url = editingEmp ? `/api/v1/hrm/employees/${editingEmp.id}` : "/api/v1/hrm/employees";
       const res = await fetch(url, {
@@ -333,8 +477,8 @@ export function HrmPeoplePanels({
       setEmpModalOpen(false);
       notify(
         editingEmp
-          ? "Employee updated and synced with Team & Permissions."
-          : "Employee onboarded! Credentials synced for Console, POS, and Store Staff QR Check-In.",
+          ? "Employee HR record updated."
+          : "Employee hired! Assign Console/POS role & login access in Team → Staff.",
       );
       await onReload();
     } finally {
@@ -400,7 +544,30 @@ export function HrmPeoplePanels({
       notify("Employee deactivated.");
       await onReload();
     } else {
-      notify("Could not deactivate employee.", "err");
+      const errBody = await res.json().catch(() => null);
+      notify(errBody?.error?.message || errBody?.message || "Could not deactivate employee.", "err");
+    }
+  }
+
+  async function deleteAttendance(row: any) {
+    const confirmed = await confirmAction({
+      title: "Delete attendance punch?",
+      message: `Remove ${row.employee_name || "employee"}'s punch on ${row.work_date || ""}? This cannot be undone.`,
+      confirmLabel: "Delete Punch",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+    const res = await fetch(`/api/v1/hrm/attendance/${row.id}`, {
+      method: "DELETE",
+      credentials: "include",
+      headers: { Accept: "application/json", "X-XSRF-TOKEN": hrmCsrf() },
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok) {
+      notify("Attendance record deleted.");
+      await Promise.all([loadSectionData(), onReload()]);
+    } else {
+      notify(body?.error?.message || body?.message || "Could not delete attendance record.", "err");
     }
   }
 
@@ -495,7 +662,52 @@ export function HrmPeoplePanels({
       setRejectReason("");
       await Promise.all([loadSectionData(), onReload()]);
     } else {
-      notify("Could not update leave request.", "err");
+      const errBody = await res.json().catch(() => null);
+      notify(errBody?.error?.message || errBody?.message || "Could not update leave request.", "err");
+    }
+  }
+
+  function openAddLeaveType() {
+    setEditingLt(null);
+    setLtName("");
+    setLtCode("");
+    setLtDays("12");
+    setLtPaid(true);
+    setLtDesc("");
+    setLtStatus("active");
+    setLtModalOpen(true);
+  }
+
+  function openEditLeaveType(lt: any) {
+    setEditingLt(lt);
+    setLtName(lt.name || "");
+    setLtCode(lt.code || "");
+    setLtDays(String(lt.days_per_year ?? 0));
+    setLtPaid(Boolean(lt.is_paid));
+    setLtDesc(lt.description || "");
+    setLtStatus(lt.status || "active");
+    setLtModalOpen(true);
+  }
+
+  async function deleteLeaveType(lt: any) {
+    const confirmed = await confirmAction({
+      title: "Delete leave type?",
+      message: `Delete "${lt.name}"? Leave types with existing requests cannot be deleted.`,
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+    const res = await fetch(`/api/v1/hrm/leave-types/${lt.id}`, {
+      method: "DELETE",
+      credentials: "include",
+      headers: { Accept: "application/json", "X-XSRF-TOKEN": hrmCsrf() },
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok) {
+      notify("Leave type deleted.");
+      await loadSectionData();
+    } else {
+      notify(body?.error?.message || body?.message || "Could not delete leave type.", "err");
     }
   }
 
@@ -515,7 +727,11 @@ export function HrmPeoplePanels({
       if (empDesigFilter && String(e.designation_id || "") !== empDesigFilter) return false;
       if (empBranchFilter && String(e.store_id || "") !== empBranchFilter) return false;
       if (empTypeFilter && String(e.employment_type || "") !== empTypeFilter) return false;
-      if (empStatusFilter && String(e.status || "active").toLowerCase() !== empStatusFilter) return false;
+      if (empStatusFilter === "pending_role") {
+        if (e.role_name && e.role_assigned !== false) return false;
+      } else if (empStatusFilter && String(e.status || "active").toLowerCase() !== empStatusFilter) {
+        return false;
+      }
       if (q) {
         const hay = [
           e.employee_code,
@@ -605,22 +821,50 @@ export function HrmPeoplePanels({
 
   /* 1. EMPLOYEES VIEW */
   if (section === "employees") {
+    const pendingRoleCount = employees.filter((e) => !e.role_name || e.role_assigned === false).length;
     return (
       <div className="space-y-4">
+        {sectionError ? (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+            {sectionError}
+          </div>
+        ) : null}
+
+        {pendingRoleCount > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs dark:border-amber-800/60 dark:bg-amber-950/35">
+            <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+              <Info size={15} className="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>{pendingRoleCount}</strong> hired{" "}
+                {pendingRoleCount === 1 ? "employee is" : "employees are"} awaiting Console/POS role &amp; login access assignment.
+              </span>
+            </div>
+            <Link
+              href="/staff?status=pending_role"
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-amber-700"
+            >
+              Assign in Team &rarr; Staff
+              <ArrowRight size={12} />
+            </Link>
+          </div>
+        ) : null}
+
         <FilterPanel>
           <FilterSearchRow
             value={empSearch}
             onChange={setEmpSearch}
             placeholder="Search by employee code, name, email, mobile, or role..."
             right={
-              <button
-                type="button"
-                onClick={openAddEmployee}
-                className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
-              >
-                <Plus size={14} />
-                Add Employee
-              </button>
+              canManage ? (
+                <button
+                  type="button"
+                  onClick={openAddEmployee}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
+                >
+                  <Plus size={14} />
+                  Add Employee
+                </button>
+              ) : null
             }
           />
 
@@ -686,6 +930,7 @@ export function HrmPeoplePanels({
                 >
                   <option value="">All Statuses</option>
                   <option value="active">Active</option>
+                  <option value="pending_role">Pending Role</option>
                   <option value="on_leave">On Leave</option>
                   <option value="terminated">Terminated</option>
                 </select>
@@ -770,9 +1015,19 @@ export function HrmPeoplePanels({
                               <span>No mobile</span>
                             )}
                             <span>·</span>
-                            <span className="rounded border border-line bg-bg px-1.5 py-0.2 font-semibold capitalize text-ink">
-                              {emp.role_name}
-                            </span>
+                            {emp.role_name && emp.role_assigned !== false ? (
+                              <span className="rounded border border-line bg-bg px-1.5 py-0.2 font-semibold capitalize text-ink">
+                                {emp.role_name.replace(/_/g, " ")}
+                              </span>
+                            ) : (
+                              <Link
+                                href="/staff?status=pending_role"
+                                title="Assign role & login access in Team → Staff"
+                                className="inline-flex items-center gap-1 transition hover:opacity-85"
+                              >
+                                <StatusBadge status="pending_role" className="text-[10.5px] py-0" />
+                              </Link>
+                            )}
                           </div>
                         </td>
                         <td className="px-4 py-3.5 text-muted">
@@ -798,40 +1053,44 @@ export function HrmPeoplePanels({
                           {formatInr(emp.base_salary_paise)}
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setResetPwdTarget(emp);
-                                setResetPwdValue("");
-                                setResetPwdConfirm("");
-                                setShowResetPwd(false);
-                              }}
-                              title="Reset Login Password"
-                              aria-label="Reset Login Password"
-                              className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-950/40 cursor-pointer"
-                            >
-                              <KeyRound size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditEmployee(emp)}
-                              title="Edit Employee"
-                              aria-label="Edit Employee"
-                              className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
-                            >
-                              <Edit2 size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void deactivateEmp(emp)}
-                              title="Deactivate Employee"
-                              aria-label="Deactivate Employee"
-                              className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
+                          {canManage ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPwdTarget(emp);
+                                  setResetPwdValue("");
+                                  setResetPwdConfirm("");
+                                  setShowResetPwd(false);
+                                }}
+                                title="Reset Login Password"
+                                aria-label="Reset Login Password"
+                                className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-950/40 cursor-pointer"
+                              >
+                                <KeyRound size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditEmployee(emp)}
+                                title="Edit Employee"
+                                aria-label="Edit Employee"
+                                className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deactivateEmp(emp)}
+                                title="Deactivate Employee"
+                                aria-label="Deactivate Employee"
+                                className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted">View only</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -854,10 +1113,10 @@ export function HrmPeoplePanels({
                   <h3 className="text-sm font-semibold text-ink">
                     {editingEmp
                       ? `Edit Employee · ${editingEmp.employee_code}`
-                      : "Onboard New Employee"}
+                      : "Hire New Employee"}
                   </h3>
                   <p className="text-[11.5px] text-muted">
-                    Syncs automatically with Team &amp; Permissions (/staff) and enables Store Staff QR Check-In.
+                    Record HR profile, shift, salary, and Store Staff QR check-in access.
                   </p>
                 </div>
                 <button
@@ -868,6 +1127,17 @@ export function HrmPeoplePanels({
                 >
                   <X size={16} />
                 </button>
+              </div>
+
+              <div className="flex items-start gap-2.5 rounded-2xl border border-sky-200 bg-sky-50/70 px-3.5 py-2.5 text-xs text-sky-900 dark:border-sky-800/60 dark:bg-sky-950/40 dark:text-sky-200">
+                <Info size={15} className="mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                <span>
+                  Role, branch scope, and Console/POS login access are assigned in{" "}
+                  <Link href="/staff?status=pending_role" className="font-semibold underline hover:opacity-80">
+                    Team &rarr; Staff
+                  </Link>{" "}
+                  after hiring.
+                </span>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -899,7 +1169,7 @@ export function HrmPeoplePanels({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="text-xs font-semibold text-ink">
                   Work Email *
                   <input
@@ -922,31 +1192,6 @@ export function HrmPeoplePanels({
                     className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
                   />
                 </label>
-                <div>
-                  <label className="block text-xs font-semibold text-ink">
-                    {editingEmp ? "New Login Password (optional)" : "Login Password (min 8 chars) *"}
-                  </label>
-                  <div className="relative mt-1">
-                    <input
-                      type={showEmpPwd ? "text" : "password"}
-                      required={!editingEmp}
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={loginPassword}
-                      onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder={editingEmp ? "Leave blank to keep" : "Min 8 characters"}
-                      className="h-9.5 w-full rounded-xl border border-line bg-surface pl-3 pr-9 text-xs font-normal text-ink outline-none focus:border-accent"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowEmpPwd((v) => !v)}
-                      aria-label={showEmpPwd ? "Hide password" : "Show password"}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink cursor-pointer"
-                    >
-                      {showEmpPwd ? <EyeOff size={14} /> : <Eye size={14} />}
-                    </button>
-                  </div>
-                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
@@ -1012,9 +1257,9 @@ export function HrmPeoplePanels({
                 </label>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="text-xs font-semibold text-ink">
-                  Branch / Warehouse
+                  Home Branch / Warehouse
                   <select
                     value={storeId}
                     onChange={(e) => setStoreId(e.target.value)}
@@ -1026,19 +1271,6 @@ export function HrmPeoplePanels({
                         {s.name} ({s.code})
                       </option>
                     ))}
-                  </select>
-                </label>
-                <label className="text-xs font-semibold text-ink">
-                  Synced Role (/staff)
-                  <select
-                    value={roleName}
-                    onChange={(e) => setRoleName(e.target.value)}
-                    className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-2.5 text-xs font-normal text-ink cursor-pointer"
-                  >
-                    <option value="cashier">Cashier</option>
-                    <option value="manager">Manager</option>
-                    <option value="inventory">Inventory</option>
-                    <option value="delivery">Delivery</option>
                   </select>
                 </label>
                 <label className="text-xs font-semibold text-ink">
@@ -1091,7 +1323,18 @@ export function HrmPeoplePanels({
                     <option value="other">Other</option>
                   </select>
                 </label>
-                {editingEmp ? (
+                <label className="text-xs font-semibold text-ink">
+                  Gov ID / PAN / Aadhaar
+                  <input
+                    value={govId}
+                    onChange={(e) => setGovId(e.target.value)}
+                    className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+
+              {editingEmp ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="text-xs font-semibold text-ink">
                     Employment Status
                     <select
@@ -1104,17 +1347,8 @@ export function HrmPeoplePanels({
                       <option value="terminated">Terminated</option>
                     </select>
                   </label>
-                ) : (
-                  <label className="text-xs font-semibold text-ink">
-                    Gov ID / PAN / Aadhaar
-                    <input
-                      value={govId}
-                      onChange={(e) => setGovId(e.target.value)}
-                      className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent"
-                    />
-                  </label>
-                )}
-              </div>
+                </div>
+              ) : null}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="text-xs font-semibold text-ink">
@@ -1193,7 +1427,7 @@ export function HrmPeoplePanels({
                   disabled={saving}
                   className="h-9 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50 cursor-pointer"
                 >
-                  {saving ? "Saving..." : editingEmp ? "Save Employee" : "Onboard & Sync"}
+                  {saving ? "Saving..." : editingEmp ? "Save Employee" : "Hire Employee"}
                 </button>
               </div>
             </form>
@@ -1294,6 +1528,234 @@ export function HrmPeoplePanels({
     const isTodaySelected = attDate === todayIso();
     return (
       <div className="space-y-4">
+        {sectionError ? (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+            {sectionError}
+          </div>
+        ) : null}
+
+        {/* Attendance & Clock-Out Policy Settings Panel */}
+        <section className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setPolicyOpen((v) => !v)}
+            className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 py-3.5 text-left transition hover:bg-surface-muted/40"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+                <SlidersHorizontal size={16} />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold text-ink">Attendance &amp; Shift Clock-Out Policy</span>
+                  {policy ? (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        policy.enforce_shift_clockout_lock
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
+                          : "border-line bg-bg text-muted"
+                      }`}
+                    >
+                      <Lock size={9} />
+                      {policy.enforce_shift_clockout_lock ? "Shift Lock ON" : "Shift Lock OFF"}
+                    </span>
+                  ) : null}
+                  {policy?.geofence_enabled ? (
+                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
+                      Geofence {policy.geofence_radius_meters}m
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-muted">
+                  Configure shift clock-out lock, double-scan cooldown, geofence radius, and auto-checkout safety window.
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-accent shrink-0">
+              {policyOpen ? "Hide" : "Configure"}
+              {policyOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </span>
+          </button>
+
+          {policyOpen ? (
+            <form onSubmit={saveAttendancePolicy} className="space-y-4 border-t border-line bg-bg/30 p-5">
+              {stores.length > 1 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-ink">Policy Branch</span>
+                  <select
+                    aria-label="Attendance policy store"
+                    value={policyStoreId}
+                    onChange={(e) => {
+                      setPolicyStoreId(e.target.value);
+                      void loadAttendancePolicy(e.target.value);
+                    }}
+                    className={selectClass}
+                  >
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
+              {policyLoading || !policy ? (
+                <p className="py-4 text-center text-xs text-muted">Loading attendance policy...</p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <label className="flex items-start gap-2.5 rounded-xl border border-line bg-surface p-3.5 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canManage}
+                        checked={policy.enforce_shift_clockout_lock}
+                        onChange={(e) =>
+                          setPolicy((p) => (p ? { ...p, enforce_shift_clockout_lock: e.target.checked } : p))
+                        }
+                        className="mt-0.5 size-4 accent-accent cursor-pointer disabled:opacity-50"
+                      />
+                      <span>
+                        <span className="font-semibold text-ink">Enforce Shift Clock-Out Lock</span>
+                        <span className="mt-0.5 block text-[11px] text-muted">
+                          Staff scanning Store QR cannot clock out early until their shift ends (or a Manager PIN overrides).
+                        </span>
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 rounded-xl border border-line bg-surface p-3.5 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canManage}
+                        checked={policy.geofence_enabled}
+                        onChange={(e) => setPolicy((p) => (p ? { ...p, geofence_enabled: e.target.checked } : p))}
+                        className="mt-0.5 size-4 accent-accent cursor-pointer disabled:opacity-50"
+                      />
+                      <span>
+                        <span className="font-semibold text-ink">Enable Branch Geofence Check</span>
+                        <span className="mt-0.5 block text-[11px] text-muted">
+                          Require staff to be within the configured GPS radius of the store branch during QR check-in/out.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <label className="block text-xs font-semibold text-ink">
+                      Default Min Shift (min)
+                      <input
+                        type="number"
+                        min="0"
+                        max="1440"
+                        disabled={!canManage}
+                        value={policy.default_min_shift_minutes}
+                        onChange={(e) =>
+                          setPolicy((p) =>
+                            p ? { ...p, default_min_shift_minutes: Number(e.target.value) || 0 } : p,
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-60"
+                      />
+                    </label>
+
+                    <label className="block text-xs font-semibold text-ink">
+                      Early Clock-Out Grace (min)
+                      <input
+                        type="number"
+                        min="0"
+                        max="180"
+                        disabled={!canManage}
+                        value={policy.early_clockout_grace_minutes}
+                        onChange={(e) =>
+                          setPolicy((p) =>
+                            p ? { ...p, early_clockout_grace_minutes: Number(e.target.value) || 0 } : p,
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-60"
+                      />
+                    </label>
+
+                    <label className="block text-xs font-semibold text-ink">
+                      Double-Scan Cooldown (sec)
+                      <input
+                        type="number"
+                        min="0"
+                        max="3600"
+                        disabled={!canManage}
+                        value={policy.double_scan_cooldown_seconds}
+                        onChange={(e) =>
+                          setPolicy((p) =>
+                            p ? { ...p, double_scan_cooldown_seconds: Number(e.target.value) || 0 } : p,
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-60"
+                      />
+                    </label>
+
+                    <label className="block text-xs font-semibold text-ink">
+                      Geofence Radius (meters)
+                      <input
+                        type="number"
+                        min="25"
+                        max="5000"
+                        disabled={!canManage || !policy.geofence_enabled}
+                        value={policy.geofence_radius_meters}
+                        onChange={(e) =>
+                          setPolicy((p) =>
+                            p ? { ...p, geofence_radius_meters: Number(e.target.value) || 200 } : p,
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-50"
+                      />
+                    </label>
+
+                    <label className="block text-xs font-semibold text-ink">
+                      Auto Clock-Out After Shift (hrs)
+                      <input
+                        type="number"
+                        min="1"
+                        max="24"
+                        disabled={!canManage}
+                        value={policy.auto_checkout_after_shift_hours}
+                        onChange={(e) =>
+                          setPolicy((p) =>
+                            p ? { ...p, auto_checkout_after_shift_hours: Number(e.target.value) || 4 } : p,
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink outline-none focus:border-accent disabled:opacity-60"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                    <div className="flex items-center gap-1.5 text-[11.5px] text-muted">
+                      <ShieldCheck
+                        size={14}
+                        className={policy.has_supervisor_pin ? "text-emerald-600" : "text-amber-600"}
+                      />
+                      <span>
+                        {policy.has_supervisor_pin
+                          ? "Manager override PIN is configured for emergency early clock-outs."
+                          : "No Manager PIN configured yet — set a 4-digit PIN in Team → Staff for emergency early clock-out overrides."}
+                      </span>
+                    </div>
+                    {canManage ? (
+                      <button
+                        type="submit"
+                        disabled={policySaving}
+                        className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 disabled:opacity-50"
+                      >
+                        <Save size={13} />
+                        {policySaving ? "Saving Policy..." : "Save Policy"}
+                      </button>
+                    ) : null}
+                  </div>
+                </>
+              )}
+            </form>
+          ) : null}
+        </section>
+
         <FilterPanel>
           <FilterSearchRow
             value={attSearch}
@@ -1308,18 +1770,20 @@ export function HrmPeoplePanels({
                   <QrCode size={14} />
                   Store Staff QR
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAttEmpId(employees[0]?.id || "");
-                    setAttWorkDate(todayIso());
-                    setAttModalOpen(true);
-                  }}
-                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
-                >
-                  <Plus size={14} />
-                  Mark Attendance
-                </button>
+                {canManage ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttEmpId(employees[0]?.id || "");
+                      setAttWorkDate(todayIso());
+                      setAttModalOpen(true);
+                    }}
+                    className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    Mark Attendance
+                  </button>
+                ) : null}
               </>
             }
           />
@@ -1408,8 +1872,9 @@ export function HrmPeoplePanels({
                   <th className="px-5 py-3">Employee</th>
                   <th className="px-4 py-3">Work Date</th>
                   <th className="px-4 py-3">Shift</th>
-                  <th className="px-4 py-3">Clock In</th>
-                  <th className="px-4 py-3">Clock Out</th>
+                  <th className="px-4 py-3">Clock In (IST)</th>
+                  <th className="px-4 py-3">Clock Out (IST)</th>
+                  <th className="px-4 py-3">Worked / OT</th>
                   <th className="px-4 py-3">Source</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-5 py-3 text-right">Action</th>
@@ -1418,13 +1883,15 @@ export function HrmPeoplePanels({
               <tbody className="divide-y divide-line">
                 {filteredAttRows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-5 py-12 text-center text-muted">
+                    <td colSpan={9} className="px-5 py-12 text-center text-muted">
                       No attendance punches recorded for the selected filters.
                     </td>
                   </tr>
                 ) : (
                   filteredAttRows.map((a) => {
                     const isQr = String(a.source || "").toLowerCase().includes("qr");
+                    const workedLabel = formatMinutesCompact(a.worked_minutes);
+                    const overtimeMins = Number(a.overtime_minutes ?? 0);
                     return (
                       <tr key={a.id} className="transition-colors hover:bg-surface-muted/40">
                         <td className="px-5 py-3.5">
@@ -1437,26 +1904,49 @@ export function HrmPeoplePanels({
                             ) : null}
                           </div>
                           {a.notes ? <div className="text-[11px] text-muted">{a.notes}</div> : null}
+                          {a.early_checkout_reason ? (
+                            <div className="mt-1 inline-flex flex-wrap items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10.5px] font-medium text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200">
+                              Early override: {a.early_checkout_reason}
+                              {a.early_checkout_approved_by_name ? ` (by ${a.early_checkout_approved_by_name})` : ""}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="px-4 py-3.5 font-mono text-muted whitespace-nowrap">
                           {a.work_date || String(a.punched_in_at || "").slice(0, 10)}
                         </td>
                         <td className="px-4 py-3.5 text-muted">{a.shift_name || "Standard"}</td>
                         <td className="px-4 py-3.5 font-mono text-ink whitespace-nowrap">
-                          {a.punched_in_at
-                            ? new Date(a.punched_in_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                            : "—"}
+                          {a.punched_in_at ? formatTimeIST(a.punched_in_at) : "—"}
                         </td>
                         <td className="px-4 py-3.5 font-mono whitespace-nowrap">
                           {a.punched_out_at ? (
-                            <span className="text-ink">
-                              {new Date(a.punched_out_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                            </span>
+                            <div className="flex flex-col gap-1">
+                              <span className="text-ink">{formatTimeIST(a.punched_out_at)}</span>
+                              {a.auto_checked_out ? (
+                                <span className="inline-flex w-fit rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-700 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300">
+                                  Auto Clock-Out
+                                </span>
+                              ) : null}
+                            </div>
                           ) : (
                             <span className="inline-flex items-center gap-1 font-sans text-[11px] font-semibold text-emerald-600">
                               <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
                               Active
                             </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          {workedLabel ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-semibold text-ink">{workedLabel}</span>
+                              {overtimeMins > 0 ? (
+                                <span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800 dark:border-violet-800/70 dark:bg-violet-950/50 dark:text-violet-200">
+                                  +{formatMinutesCompact(overtimeMins)} OT
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="text-muted">—</span>
                           )}
                         </td>
                         <td className="px-4 py-3.5">
@@ -1472,23 +1962,32 @@ export function HrmPeoplePanels({
                           </span>
                         </td>
                         <td className="px-4 py-3.5">
-                          <span
-                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold uppercase ${hrmStatusPillClass(
-                              a.status || "present",
-                            )}`}
-                          >
-                            {String(a.status || "present").replaceAll("_", " ")}
-                          </span>
+                          <StatusBadge status={a.status || "present"} />
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openEditAttendance(a)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink hover:bg-surface-muted cursor-pointer"
-                          >
-                            {!a.punched_out_at ? <Clock size={12} className="text-accent" /> : <Edit2 size={12} className="text-accent" />}
-                            {!a.punched_out_at ? "Clock Out / Edit" : "Edit"}
-                          </button>
+                          {canManage ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditAttendance(a)}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+                              >
+                                {!a.punched_out_at ? <Clock size={12} className="text-accent" /> : <Edit2 size={12} className="text-accent" />}
+                                {!a.punched_out_at ? "Clock Out / Edit" : "Edit"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deleteAttendance(a)}
+                                title="Delete Attendance Punch"
+                                aria-label="Delete Attendance Punch"
+                                className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted">View only</span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1678,6 +2177,11 @@ export function HrmPeoplePanels({
   /* 3. LEAVE REQUESTS & LEAVE TYPES VIEW */
   return (
     <div className="space-y-4">
+      {sectionError ? (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+          {sectionError}
+        </div>
+      ) : null}
       <FilterPanel>
         <FilterSegmentedTabs
           value={leaveSubTab}
@@ -1687,26 +2191,28 @@ export function HrmPeoplePanels({
             { id: "types", label: "Leave Types", count: leaveTypes.length },
           ]}
           right={
-            leaveSubTab === "requests" ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setLrEmpId(employees[0]?.id || "");
-                  setLrModalOpen(true);
-                }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
-              >
-                <Plus size={14} /> Log Leave Request
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setLtModalOpen(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
-              >
-                <Plus size={14} /> Add Leave Type
-              </button>
-            )
+            canManage ? (
+              leaveSubTab === "requests" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLrEmpId(employees[0]?.id || "");
+                    setLrModalOpen(true);
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+                >
+                  <Plus size={14} /> Log Leave Request
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openAddLeaveType}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+                >
+                  <Plus size={14} /> Add Leave Type
+                </button>
+              )
+            ) : null
           }
         />
 
@@ -1847,7 +2353,7 @@ export function HrmPeoplePanels({
                         </span>
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        {lr.status === "pending" ? (
+                        {lr.status === "pending" && canManage ? (
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -1869,7 +2375,11 @@ export function HrmPeoplePanels({
                           </div>
                         ) : (
                           <span className="text-[11px] text-muted">
-                            {lr.reviewed_by_name ? `By ${lr.reviewed_by_name}` : "Reviewed"}
+                            {lr.status === "pending"
+                              ? "Pending review"
+                              : lr.reviewed_by_name
+                                ? `By ${lr.reviewed_by_name}`
+                                : "Reviewed"}
                           </span>
                         )}
                       </td>
@@ -1888,17 +2398,43 @@ export function HrmPeoplePanels({
             </div>
           ) : (
             filteredLeaveTypes.map((lt) => (
-              <div key={lt.id} className="rounded-2xl border border-line bg-surface p-4 shadow-2xs space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-ink text-sm">{lt.name}</span>
-                  <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[10.5px] font-bold text-accent">
-                    {lt.code || "LT"}
-                  </span>
+              <div key={lt.id} className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 shadow-2xs space-y-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-ink text-sm">{lt.name}</span>
+                    <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[10.5px] font-bold text-accent">
+                      {lt.code || "LT"}
+                    </span>
+                  </div>
+                  <div className="text-xl font-bold tabular-nums text-ink">{lt.days_per_year} days / yr</div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                    <span>{lt.is_paid ? "Paid Leave Allowance" : "Unpaid (Loss of Pay)"}</span>
+                    {lt.status && lt.status !== "active" ? <StatusBadge status={lt.status} /> : null}
+                  </div>
+                  {lt.description ? <p className="text-[11px] text-muted line-clamp-2">{lt.description}</p> : null}
                 </div>
-                <div className="text-xl font-bold tabular-nums text-ink">{lt.days_per_year} days / yr</div>
-                <div className="text-[11px] text-muted">
-                  {lt.is_paid ? "Paid Leave Allowance" : "Unpaid (Loss of Pay)"}
-                </div>
+                {canManage ? (
+                  <div className="flex items-center justify-end gap-1.5 border-t border-line/70 pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditLeaveType(lt)}
+                      title="Edit Leave Type"
+                      aria-label="Edit Leave Type"
+                      className="inline-flex h-7.5 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] font-semibold text-accent hover:bg-accent-soft cursor-pointer"
+                    >
+                      <Edit2 size={11} /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteLeaveType(lt)}
+                      title="Delete Leave Type"
+                      aria-label="Delete Leave Type"
+                      className="grid size-7.5 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ))
           )}
@@ -1955,14 +2491,15 @@ export function HrmPeoplePanels({
         </div>
       ) : null}
 
-      {/* Add Leave Type Modal */}
+      {/* Add / Edit Leave Type Modal */}
       {ltModalOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const res = await fetch("/api/v1/hrm/leave-types", {
-                method: "POST",
+              const url = editingLt ? `/api/v1/hrm/leave-types/${editingLt.id}` : "/api/v1/hrm/leave-types";
+              const res = await fetch(url, {
+                method: editingLt ? "PUT" : "POST",
                 credentials: "include",
                 headers: {
                   Accept: "application/json",
@@ -1974,25 +2511,35 @@ export function HrmPeoplePanels({
                   code: ltCode.trim() || null,
                   days_per_year: Number(ltDays) || 0,
                   is_paid: ltPaid,
+                  description: ltDesc.trim() || null,
+                  ...(editingLt ? { status: ltStatus } : {}),
                 }),
               });
+              const b = await res.json().catch(() => null);
               if (res.ok) {
                 setLtModalOpen(false);
+                setEditingLt(null);
                 setLtName("");
                 setLtCode("");
-                notify("Leave type added.");
+                setLtDesc("");
+                notify(editingLt ? "Leave type updated." : "Leave type added.");
                 await loadSectionData();
               } else {
-                notify("Could not add leave type.", "err");
+                notify(b?.error?.message || b?.message || "Could not save leave type.", "err");
               }
             }}
             className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h3 className="text-sm font-semibold text-ink">Create Leave Type</h3>
+              <h3 className="text-sm font-semibold text-ink">
+                {editingLt ? "Edit Leave Type" : "Create Leave Type"}
+              </h3>
               <button
                 type="button"
-                onClick={() => setLtModalOpen(false)}
+                onClick={() => {
+                  setLtModalOpen(false);
+                  setEditingLt(null);
+                }}
                 className="grid size-7 place-items-center rounded-full text-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
               >
                 <X size={16} />
@@ -2016,12 +2563,29 @@ export function HrmPeoplePanels({
                 required
                 type="number"
                 min="0"
+                max="365"
                 value={ltDays}
                 onChange={(e) => setLtDays(e.target.value)}
                 placeholder="Days/Yr"
                 className="h-9.5 rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
               />
             </div>
+            <input
+              value={ltDesc}
+              onChange={(e) => setLtDesc(e.target.value)}
+              placeholder="Short description (optional)"
+              className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink outline-none focus:border-accent"
+            />
+            {editingLt ? (
+              <select
+                value={ltStatus}
+                onChange={(e) => setLtStatus(e.target.value)}
+                className="h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs text-ink cursor-pointer"
+              >
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            ) : null}
             <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
               <input
                 type="checkbox"
@@ -2034,7 +2598,10 @@ export function HrmPeoplePanels({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setLtModalOpen(false)}
+                onClick={() => {
+                  setLtModalOpen(false);
+                  setEditingLt(null);
+                }}
                 className="h-9 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
               >
                 Cancel
@@ -2043,7 +2610,7 @@ export function HrmPeoplePanels({
                 type="submit"
                 className="h-9 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink hover:opacity-95 cursor-pointer"
               >
-                Save
+                {editingLt ? "Update" : "Save"}
               </button>
             </div>
           </form>
@@ -2079,7 +2646,8 @@ export function HrmPeoplePanels({
                 notify("Leave request logged.");
                 await Promise.all([loadSectionData(), onReload()]);
               } else {
-                notify("Could not log leave request.", "err");
+                const errBody = await res.json().catch(() => null);
+                notify(errBody?.error?.message || errBody?.message || "Could not log leave request.", "err");
               }
             }}
             className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4"

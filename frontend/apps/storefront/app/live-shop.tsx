@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateTimeIST, todayDateIST } from "@selfx/types";
 import { GoogleOneTapPrompt, GoogleSignInButton } from "@selfx/ui";
 import {
   AlertCircle,
@@ -544,7 +545,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   const [scheduleOpenTrigger, setScheduleOpenTrigger] = useState<number>(0);
   const [deliveryPopoverOpen, setDeliveryPopoverOpen] = useState(false);
   const [deliverySlot, setDeliverySlot] = useState("");
-  const [deliverySlotDate, setDeliverySlotDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [deliverySlotDate, setDeliverySlotDate] = useState(() => todayDateIST());
   const [selectedLiveSlotId, setSelectedLiveSlotId] = useState<string>("");
   const [liveFulfillmentSlots, setLiveFulfillmentSlots] = useState<
     Array<{
@@ -6496,7 +6497,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           >
             <div className="flex items-center gap-3 min-w-0">
               {(() => {
-                const trackMeta = getOrderStatusMeta(activeTrackingOrder.status);
+                const trackMeta = getOrderStatusMeta(
+                  activeTrackingOrder.status,
+                  activeTrackingOrder.delivery_status,
+                );
                 const driverVehicle = formatDriverVehicle(
                   activeTrackingOrder.delivery_vehicle_type,
                   activeTrackingOrder.delivery_vehicle_number,
@@ -7129,12 +7133,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                                             {entry.note || (isDebit ? "Points redeemed" : "Points earned")}
                                           </div>
                                           <div className="text-[10px]" style={{ color: unifiedPalette.muted }}>
-                                            {new Date(entry.created_at).toLocaleString("en-IN", {
-                                              day: "numeric",
-                                              month: "short",
-                                              hour: "2-digit",
-                                              minute: "2-digit",
-                                            })}
+                                            {formatDateTimeIST(entry.created_at)}
                                             {entry.channel ? ` · ${entry.channel.toUpperCase()}` : ""}
                                           </div>
                                         </div>
@@ -7414,14 +7413,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                           const ordReturns = mergeOrderReturns(ord, customerReturns);
                           const canReturnOrder = canOrderRequestReturn(ord, returnPolicy, customerReturns);
 
-                          const dateStr = ord.created_at
-                            ? new Date(ord.created_at).toLocaleDateString("en-IN", {
-                                month: "short",
-                                day: "numeric",
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })
-                            : "Recent";
+                          const dateStr = formatDateTimeIST(ord.created_at, { fallback: "Recent" });
 
                           const firstLine = ord.lines?.[0];
                           const matchingCatalogItem = firstLine
@@ -7484,7 +7476,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   {(() => {
-                                    const ordMeta = getOrderStatusMeta(ord.status);
+                                    const ordMeta = getOrderStatusMeta(ord.status, ord.delivery_status);
                                     const ordVehicle = formatDriverVehicle(
                                       ord.delivery_vehicle_type,
                                       ord.delivery_vehicle_number,
@@ -7564,7 +7556,7 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
                               {returnsEnabled && ordReturns.length > 0 && (
                                 <div className="flex flex-wrap gap-1.5">
                                   {ordReturns.map((r) => {
-                                    const meta = getReturnStatusMeta(r.status, unifiedPalette.isDark);
+                                    const meta = getReturnStatusMeta(r.status, unifiedPalette.isDark, r.refund_status);
                                     const code = r.rma_number || r.return_number || "Return";
                                     const isRefunded = ["refunded", "closed", "completed"].includes(
                                       String(r.status || "").toLowerCase(),

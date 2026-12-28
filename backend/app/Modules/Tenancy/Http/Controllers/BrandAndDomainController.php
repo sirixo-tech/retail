@@ -6,10 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use App\Support\BrandConfig;
 use App\Support\ErrorCode;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
@@ -301,6 +302,13 @@ class BrandAndDomainController extends Controller
             }
         }
 
+        $beforeDomains = [
+            'access_method' => $tenant->access_method,
+            'slug' => $tenant->slug,
+            'subdomain' => $tenant->subdomain,
+            'custom_domain' => $tenant->custom_domain,
+        ];
+
         $oldTenantSlug = strtolower(trim((string) $tenant->slug));
         $oldStoreSlug = $primaryStore ? strtolower(trim((string) ($primaryStore->public_slug ?? ''))) : '';
         $oldCustomSlug = $primaryStore
@@ -378,13 +386,34 @@ class BrandAndDomainController extends Controller
             }
         }
 
-        AuditLog::write((string) $tenant->id, $request->user()?->id ? (string) $request->user()->id : null, 'tenant.domains.updated', (string) $tenant->id, [
-            'access_method' => $method,
-            'subdomain' => $tenant->subdomain,
-            'custom_domain' => $tenant->custom_domain,
-        ]);
+        $freshTenant = $tenant->fresh();
+        $afterDomains = [
+            'access_method' => $freshTenant->access_method,
+            'slug' => $freshTenant->slug,
+            'subdomain' => $freshTenant->subdomain,
+            'custom_domain' => $freshTenant->custom_domain,
+        ];
+        $domainDiff = SettingsDiffHelper::diff($beforeDomains, $afterDomains);
 
-        return ApiResponse::ok($this->buildDomainPayload($tenant->fresh()));
+        ActivityLogger::record(
+            tenantId: (string) $tenant->id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'tenant.domains.updated',
+            entityType: 'domain',
+            entityId: (string) $tenant->id,
+            entityLabel: (string) ($freshTenant->custom_domain ?: ($freshTenant->subdomain ?: $freshTenant->slug)),
+            before: $domainDiff['before'],
+            after: $domainDiff['after'],
+            metadata: [
+                'access_method' => $method,
+                'subdomain' => $freshTenant->subdomain,
+                'custom_domain' => $freshTenant->custom_domain,
+            ],
+            request: $request,
+        );
+
+        return ApiResponse::ok($this->buildDomainPayload($freshTenant));
     }
 
     /**
@@ -406,6 +435,10 @@ class BrandAndDomainController extends Controller
         ]);
 
         $tenant = Tenant::query()->findOrFail($tenantId);
+        $beforeCustomDomain = [
+            'custom_domain' => $tenant->custom_domain,
+            'access_method' => $tenant->access_method,
+        ];
         $raw = trim((string) ($data['custom_domain'] ?? ''));
 
         if ($raw === '') {
@@ -418,8 +451,25 @@ class BrandAndDomainController extends Controller
                 $updates['access_method'] = 'subfolder';
             }
             $tenant->update($updates);
+            $freshTenant = $tenant->fresh();
+            $diff = SettingsDiffHelper::diff($beforeCustomDomain, [
+                'custom_domain' => $freshTenant->custom_domain,
+                'access_method' => $freshTenant->access_method,
+            ]);
+            ActivityLogger::record(
+                tenantId: (string) $tenant->id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'tenant.custom_domain.cleared',
+                entityType: 'domain',
+                entityId: (string) $tenant->id,
+                entityLabel: (string) ($beforeCustomDomain['custom_domain'] ?? $tenant->slug),
+                before: $diff['before'],
+                after: $diff['after'],
+                request: $request,
+            );
 
-            return ApiResponse::ok($this->buildDomainPayload($tenant->fresh()));
+            return ApiResponse::ok($this->buildDomainPayload($freshTenant));
         }
 
         $normalized = $this->brand->normalizeHost($raw);
@@ -460,11 +510,26 @@ class BrandAndDomainController extends Controller
             'access_method' => 'custom_domain',
         ]);
 
-        AuditLog::write((string) $tenant->id, $request->user()?->id ? (string) $request->user()->id : null, 'tenant.custom_domain.configured', (string) $tenant->id, [
-            'custom_domain' => $normalized,
+        $freshTenant = $tenant->fresh();
+        $diff = SettingsDiffHelper::diff($beforeCustomDomain, [
+            'custom_domain' => $freshTenant->custom_domain,
+            'access_method' => $freshTenant->access_method,
         ]);
+        ActivityLogger::record(
+            tenantId: (string) $tenant->id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'tenant.custom_domain.configured',
+            entityType: 'domain',
+            entityId: (string) $tenant->id,
+            entityLabel: $normalized,
+            before: $diff['before'],
+            after: $diff['after'],
+            metadata: ['custom_domain' => $normalized],
+            request: $request,
+        );
 
-        return ApiResponse::ok($this->buildDomainPayload($tenant->fresh()));
+        return ApiResponse::ok($this->buildDomainPayload($freshTenant));
     }
 
     /**
@@ -509,9 +574,19 @@ class BrandAndDomainController extends Controller
         }
 
         $tenant->update(['custom_domain_verified_at' => now()]);
-        AuditLog::write((string) $tenant->id, $request->user()?->id ? (string) $request->user()->id : null, 'tenant.custom_domain.verified', (string) $tenant->id, [
-            'custom_domain' => $tenant->custom_domain,
-        ]);
+        ActivityLogger::record(
+            tenantId: (string) $tenant->id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'tenant.custom_domain.verified',
+            entityType: 'domain',
+            entityId: (string) $tenant->id,
+            entityLabel: (string) $tenant->custom_domain,
+            before: ['verified' => false],
+            after: ['verified' => true, 'custom_domain' => $tenant->custom_domain],
+            metadata: ['custom_domain' => $tenant->custom_domain],
+            request: $request,
+        );
 
         return ApiResponse::ok($this->buildDomainPayload($tenant->fresh()));
     }
@@ -570,12 +645,24 @@ class BrandAndDomainController extends Controller
         ]);
 
         $tenant = Tenant::query()->findOrFail($tenantId);
-        $merged = array_merge(is_array($tenant->brand_config) ? $tenant->brand_config : [], $data);
+        $beforeBrand = is_array($tenant->brand_config) ? $tenant->brand_config : [];
+        $merged = array_merge($beforeBrand, $data);
         $tenant->update(['brand_config' => $merged]);
 
-        AuditLog::write((string) $tenant->id, $request->user()?->id ? (string) $request->user()->id : null, 'tenant.brand.updated', (string) $tenant->id, [
-            'fields' => array_keys($data),
-        ]);
+        $brandDiff = SettingsDiffHelper::diff($beforeBrand, $merged);
+        ActivityLogger::record(
+            tenantId: (string) $tenant->id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'tenant.brand.updated',
+            entityType: 'brand',
+            entityId: (string) $tenant->id,
+            entityLabel: (string) ($merged['app_name'] ?? $tenant->name ?? 'Brand'),
+            before: $brandDiff['before'],
+            after: $brandDiff['after'],
+            metadata: ['fields' => array_keys($data)],
+            request: $request,
+        );
 
         return ApiResponse::ok([
             'brand_config' => $tenant->brand_config,

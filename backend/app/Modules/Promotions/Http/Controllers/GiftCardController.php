@@ -6,9 +6,10 @@ namespace App\Modules\Promotions\Http\Controllers;
 
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
-use App\Support\AuditLog;
 use App\Support\BusinessFeatures;
+use App\Support\IsoTime;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use Illuminate\Http\JsonResponse;
@@ -32,11 +33,28 @@ class GiftCardController
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
 
+        $now = now();
+
         $query = DB::table('gift_cards')
             ->where('tenant_id', $tenantId)
             ->orderByDesc('created_at');
 
-        if ($status = trim((string) $request->query('status', ''))) {
+        $status = strtolower(trim((string) $request->query('status', '')));
+        if ($status === 'active') {
+            $query->where('status', 'active')
+                ->where(function ($sub) use ($now): void {
+                    $sub->whereNull('expires_at')->orWhere('expires_at', '>=', $now);
+                });
+        } elseif ($status === 'expired') {
+            $query->where(function ($sub) use ($now): void {
+                $sub->where('status', 'expired')
+                    ->orWhere(function ($exp) use ($now): void {
+                        $exp->where('status', 'active')
+                            ->whereNotNull('expires_at')
+                            ->where('expires_at', '<', $now);
+                    });
+            });
+        } elseif ($status !== '' && $status !== 'all') {
             $query->where('status', $status);
         }
         if ($q = trim((string) $request->query('q', ''))) {
@@ -50,7 +68,6 @@ class GiftCardController
 
         $cards = $query->limit(200)->get()->map(fn ($c): array => $this->giftCards->presentCard($c))->values()->all();
 
-        $now = now();
         $totalCards = (int) DB::table('gift_cards')->where('tenant_id', $tenantId)->count();
         $activeAgg = DB::table('gift_cards')
             ->where('tenant_id', $tenantId)
@@ -117,10 +134,26 @@ class GiftCardController
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
 
-        AuditLog::write($tenantId, $request->user()?->id, 'gift_card.issued', (string) $card['id'], [
-            'code' => $card['code'],
-            'initial_amount_paise' => $card['initial_amount_paise'],
-        ]);
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'gift_card.issued',
+            entityType: 'gift_card',
+            entityId: (string) $card['id'],
+            entityLabel: (string) $card['code'],
+            after: [
+                'code' => $card['code'],
+                'initial_amount_paise' => $card['initial_amount_paise'],
+                'balance_paise' => $card['balance_paise'],
+                'status' => $card['status'],
+                'expires_at' => $card['expires_at'],
+                'requires_pin' => $card['requires_pin'],
+                'recipient_name' => $card['recipient_name'],
+            ],
+            storeId: $card['issued_store_id'] ? (string) $card['issued_store_id'] : null,
+            request: $request,
+        );
 
         return ApiResponse::ok($card, 201);
     }
@@ -164,6 +197,8 @@ class GiftCardController
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
+        $beforeCard = DB::table('gift_cards')->where('tenant_id', $tenantId)->where('id', $card)->first();
+
         try {
             $updated = $this->giftCards->topup(
                 $tenantId,
@@ -178,6 +213,30 @@ class GiftCardController
 
             return ApiResponse::error($e->getMessage(), 'Unable to top up gift card.', $code);
         }
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'gift_card.topped_up',
+            entityType: 'gift_card',
+            entityId: (string) $updated['id'],
+            entityLabel: (string) $updated['code'],
+            before: $beforeCard ? [
+                'balance_paise' => (int) $beforeCard->balance_paise,
+                'status' => (string) $beforeCard->status,
+            ] : null,
+            after: [
+                'balance_paise' => (int) $updated['balance_paise'],
+                'status' => (string) $updated['status'],
+            ],
+            metadata: [
+                'amount_paise' => (int) $data['amount_paise'],
+                'note' => $data['note'] ?? null,
+            ],
+            storeId: $data['store_id'] ?? ($updated['issued_store_id'] ? (string) $updated['issued_store_id'] : null),
+            request: $request,
+        );
 
         return ApiResponse::ok($updated);
     }
@@ -196,6 +255,8 @@ class GiftCardController
             'note' => ['nullable', 'string', 'max:255'],
         ]);
 
+        $beforeCard = DB::table('gift_cards')->where('tenant_id', $tenantId)->where('id', $card)->first();
+
         try {
             $updated = $this->giftCards->cancel(
                 $tenantId,
@@ -206,6 +267,30 @@ class GiftCardController
         } catch (RuntimeException $e) {
             return ApiResponse::error($e->getMessage(), 'Gift card not found.', 404);
         }
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'gift_card.cancelled',
+            entityType: 'gift_card',
+            entityId: (string) $updated['id'],
+            entityLabel: (string) $updated['code'],
+            severity: 'warning',
+            before: $beforeCard ? [
+                'status' => (string) $beforeCard->status,
+                'balance_paise' => (int) $beforeCard->balance_paise,
+            ] : null,
+            after: [
+                'status' => 'cancelled',
+                'balance_paise' => 0,
+            ],
+            metadata: [
+                'note' => $data['note'] ?? null,
+            ],
+            storeId: $updated['issued_store_id'] ? (string) $updated['issued_store_id'] : null,
+            request: $request,
+        );
 
         return ApiResponse::ok($updated);
     }
@@ -231,6 +316,11 @@ class GiftCardController
             ->orderByDesc('created_at')
             ->limit(200)
             ->get()
+            ->map(static function (object $t): object {
+                $t->created_at = IsoTime::toIso($t->created_at);
+
+                return $t;
+            })
             ->values()
             ->all();
 

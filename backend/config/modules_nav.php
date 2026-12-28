@@ -228,7 +228,7 @@ return [
             'default_enabled' => true,
             'core' => false,
             'requires' => [],
-            'routes' => ['/activity'],
+            'routes' => ['/settings/activity', '/activity'],
         ],
         [
             'key' => 'settings',

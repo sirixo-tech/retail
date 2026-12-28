@@ -1,5 +1,6 @@
 "use client";
 
+import { todayDateIST } from "@selfx/types";
 import {
   ArrowDown,
   ArrowRight,
@@ -6562,7 +6563,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                     email: newSubEmail.trim() || "—",
                     phone: newSubPhone.trim() || "—",
                     source: "Manual Console Entry",
-                    subscribedAt: new Date().toISOString().slice(0, 10),
+                    subscribedAt: todayDateIST(),
                     status: "active",
                   };
                   const next: OnlineStoreConfig = {

@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { offsetDateIST } from "@selfx/types";
 import { DatePicker, promptAction } from "@selfx/ui";
 import { PinMap } from "../../../components/pin-map";
 import {
@@ -98,7 +99,7 @@ export function Franchise360Modal({
   const [payType, setPayType] = useState("royalty");
   const [payTitle, setPayTitle] = useState("Monthly Sales Royalty");
   const [payAmountRupees, setPayAmountRupees] = useState("5000");
-  const [payDueDate, setPayDueDate] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  const [payDueDate, setPayDueDate] = useState(() => offsetDateIST(7));
   const [savingPayment, setSavingPayment] = useState(false);
 
   // Maintenance Creation Form

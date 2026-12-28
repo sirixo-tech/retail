@@ -273,7 +273,8 @@ class ReportsV2Controller
             ->sortBy('date')
             ->values();
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows->values()->all());
+        $payload = [
             'meta' => $ctx->meta() + ['type' => $type],
             'kpis' => [
                 'payments_count' => $count,
@@ -284,8 +285,13 @@ class ReportsV2Controller
             ],
             'by_mode' => $byMode,
             'over_time' => $overTime,
-            'rows' => $rows->values(),
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -460,7 +466,27 @@ class ReportsV2Controller
         ksort($daily);
         $trend = collect($daily)->map(fn ($r) => $r + ['net_paise' => $r['inflow_paise'] - $r['outflow_paise']])->values();
 
-        return ApiResponse::ok([
+        $shiftRows = $shifts->map(function ($s) {
+            $variance = ($s->actual_cash_paise !== null && $s->expected_cash_paise !== null)
+                ? (int) $s->actual_cash_paise - (int) $s->expected_cash_paise
+                : null;
+
+            return [
+                'id' => $s->id,
+                'store_name' => $s->store_name ?? 'Main Store',
+                'cashier_name' => $s->cashier_name ?? 'Staff',
+                'opened_at' => $s->opened_at,
+                'closed_at' => $s->closed_at,
+                'opening_cash_paise' => (int) ($s->opening_cash_paise ?? 0),
+                'expected_cash_paise' => $s->expected_cash_paise !== null ? (int) $s->expected_cash_paise : null,
+                'actual_cash_paise' => $s->actual_cash_paise !== null ? (int) $s->actual_cash_paise : null,
+                'variance_paise' => $variance,
+                'status' => $s->status,
+            ];
+        })->values()->all();
+        $paginatedShifts = $this->paginateIfRequested($request, $shiftRows);
+
+        $payload = [
             'meta' => $ctx->meta(),
             'kpis' => [
                 'opening_balance_paise' => $openingCashPaise,
@@ -484,25 +510,13 @@ class ReportsV2Controller
             ],
             'by_mode' => $byMode,
             'trend' => $trend,
-            'shifts' => $shifts->map(function ($s) {
-                $variance = ($s->actual_cash_paise !== null && $s->expected_cash_paise !== null)
-                    ? (int) $s->actual_cash_paise - (int) $s->expected_cash_paise
-                    : null;
+            'shifts' => $paginatedShifts['rows'],
+        ];
+        if ($paginatedShifts['pagination'] !== null) {
+            $payload['pagination'] = $paginatedShifts['pagination'];
+        }
 
-                return [
-                    'id' => $s->id,
-                    'store_name' => $s->store_name ?? 'Main Store',
-                    'cashier_name' => $s->cashier_name ?? 'Staff',
-                    'opened_at' => $s->opened_at,
-                    'closed_at' => $s->closed_at,
-                    'opening_cash_paise' => (int) ($s->opening_cash_paise ?? 0),
-                    'expected_cash_paise' => $s->expected_cash_paise !== null ? (int) $s->expected_cash_paise : null,
-                    'actual_cash_paise' => $s->actual_cash_paise !== null ? (int) $s->actual_cash_paise : null,
-                    'variance_paise' => $variance,
-                    'status' => $s->status,
-                ];
-            })->values(),
-        ]);
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -519,13 +533,16 @@ class ReportsV2Controller
         $storeFilter = $this->resolveStoreFilter($request, $ctx);
         $fromDate = $ctx->from->copy()->setTimezone($ctx->timezone)->toDateString();
         $toDate = $ctx->to->copy()->setTimezone($ctx->timezone)->toDateString();
-        $workingDaysInRange = max(1, Carbon::parse($fromDate)->diffInDays(Carbon::parse($toDate)) + 1);
+        $fromCarbon = Carbon::parse($fromDate, $ctx->timezone)->startOfDay();
+        $toCarbon = Carbon::parse($toDate, $ctx->timezone)->startOfDay();
+        $workingDaysInRange = max(1, (int) round($fromCarbon->diffInDays($toCarbon, false)) + 1);
 
         $employees = DB::table('hrm_employees as e')
             ->leftJoin('hrm_departments as d', 'd.id', '=', 'e.department_id')
             ->leftJoin('stores as st', 'st.id', '=', 'e.store_id')
             ->leftJoin('hrm_office_shifts as os', 'os.id', '=', 'e.office_shift_id')
             ->where('e.tenant_id', $ctx->tenantId)
+            ->where('e.status', '!=', 'terminated')
             ->when($storeFilter !== null, fn ($q) => $q->whereIn('e.store_id', $storeFilter))
             ->when($departmentId !== '', fn ($q) => $q->where('e.department_id', $departmentId))
             ->get([
@@ -544,7 +561,13 @@ class ReportsV2Controller
 
         $punches = DB::table('attendance_punches')
             ->where('tenant_id', $ctx->tenantId)
-            ->whereBetween(DB::raw('COALESCE(work_date, DATE(punched_in_at))'), [$fromDate, $toDate])
+            ->where(function ($q) use ($fromDate, $toDate, $ctx): void {
+                $q->whereBetween('work_date', [$fromDate, $toDate])
+                    ->orWhere(function ($sub) use ($ctx): void {
+                        $sub->whereNull('work_date')
+                            ->whereBetween('punched_in_at', [$ctx->from, $ctx->to]);
+                    });
+            })
             ->get();
 
         $leaves = Schema::hasTable('hrm_leave_requests')
@@ -560,7 +583,7 @@ class ReportsV2Controller
         $heatmap = [];
         $totalPresent = 0;
         $totalLate = 0;
-        $totalLeave = 0;
+        $totalLeave = 0.0;
         $totalWorkedMinutes = 0;
         $totalOvertimeMinutes = 0;
 
@@ -574,30 +597,63 @@ class ReportsV2Controller
             $shiftStart = $emp->shift_start ?: '09:00';
             $shiftEnd = $emp->shift_end ?: '18:00';
             $grace = (int) ($emp->grace_minutes ?? 15);
-            $expectedShiftMins = max(60, Carbon::parse("2026-01-01 {$shiftStart}")->diffInMinutes(Carbon::parse("2026-01-01 {$shiftEnd}")));
+
+            // Night-shift safe expected shift duration (wrap end <= start by adding 1 day so Carbon 3 never returns negative minutes)
+            $shiftStartRef = Carbon::parse("2026-01-01 {$shiftStart}", $ctx->timezone);
+            $shiftEndRef = Carbon::parse("2026-01-01 {$shiftEnd}", $ctx->timezone);
+            if ($shiftEndRef->lessThanOrEqualTo($shiftStartRef)) {
+                $shiftEndRef->addDay();
+            }
+            $expectedShiftMins = max(60, (int) round($shiftStartRef->diffInMinutes($shiftEndRef, false)));
 
             foreach ($empPunches as $p) {
-                $wDate = $p->work_date ?: Carbon::parse($p->punched_in_at)->setTimezone($ctx->timezone)->toDateString();
+                $inAt = Carbon::parse((string) $p->punched_in_at, 'UTC')->setTimezone($ctx->timezone);
+                $wDate = $p->work_date ?: $inAt->toDateString();
+                if ($wDate < $fromDate || $wDate > $toDate) {
+                    continue;
+                }
                 $presentDates[$wDate] = true;
                 $heatmap[$wDate] = ($heatmap[$wDate] ?? 0) + 1;
 
-                $inAt = Carbon::parse($p->punched_in_at)->setTimezone($ctx->timezone);
                 $shiftStartAt = Carbon::parse("{$wDate} {$shiftStart}", $ctx->timezone)->addMinutes($grace);
-                if ($inAt->gt($shiftStartAt)) {
+                if ((string) ($p->status ?? '') === 'late' || $inAt->gt($shiftStartAt)) {
                     $lateCount++;
                 }
 
                 if ($p->punched_out_at) {
-                    $outAt = Carbon::parse($p->punched_out_at)->setTimezone($ctx->timezone);
-                    $mins = max(0, (int) $inAt->diffInMinutes($outAt));
+                    $outAt = Carbon::parse((string) $p->punched_out_at, 'UTC')->setTimezone($ctx->timezone);
+                    $mins = isset($p->worked_minutes) && $p->worked_minutes !== null
+                        ? max(0, (int) $p->worked_minutes)
+                        : max(0, (int) round($inAt->diffInMinutes($outAt, false)));
                     $workedMins += $mins;
-                    if ($mins > $expectedShiftMins) {
+
+                    if (! empty($p->auto_checked_out)) {
+                        $overtimeMins += isset($p->overtime_minutes) && $p->overtime_minutes !== null
+                            ? max(0, (int) $p->overtime_minutes)
+                            : 0;
+                    } elseif ($mins > $expectedShiftMins) {
                         $overtimeMins += ($mins - $expectedShiftMins);
                     }
                 }
             }
 
-            $leaveDays = (float) $leaves->where('employee_id', $emp->id)->sum('total_days');
+            $leaveDays = 0.0;
+            foreach ($leaves->where('employee_id', $emp->id) as $lv) {
+                $lvStart = Carbon::parse((string) $lv->start_date, $ctx->timezone)->startOfDay();
+                $lvEnd = Carbon::parse((string) $lv->end_date, $ctx->timezone)->startOfDay();
+                if ($lvEnd->lt($fromCarbon) || $lvStart->gt($toCarbon)) {
+                    continue;
+                }
+                if (! empty($lv->is_half_day)) {
+                    $leaveDays += 0.5;
+                } else {
+                    $cStart = $lvStart->max($fromCarbon);
+                    $cEnd = $lvEnd->min($toCarbon);
+                    $leaveDays += (float) (round($cStart->diffInDays($cEnd, false)) + 1);
+                }
+            }
+            $leaveDays = round($leaveDays, 1);
+
             $presentDays = count($presentDates);
             $absentDays = max(0, $workingDaysInRange - $presentDays - (int) round($leaveDays));
 
@@ -629,21 +685,27 @@ class ReportsV2Controller
 
         ksort($heatmap);
         $departments = DB::table('hrm_departments')->where('tenant_id', $ctx->tenantId)->orderBy('name')->get(['id', 'name']);
+        $paginated = $this->paginateIfRequested($request, $rows);
 
-        return ApiResponse::ok([
+        $payload = [
             'meta' => $ctx->meta(),
             'kpis' => [
                 'employees_count' => count($rows),
                 'total_present_days' => $totalPresent,
                 'total_late_days' => $totalLate,
-                'total_leave_days' => $totalLeave,
+                'total_leave_days' => round($totalLeave, 1),
                 'total_worked_hours' => round($totalWorkedMinutes / 60, 1),
                 'total_overtime_hours' => round($totalOvertimeMinutes / 60, 1),
             ],
             'departments' => $departments,
             'heatmap' => collect($heatmap)->map(fn ($cnt, $date) => ['date' => $date, 'present_count' => $cnt])->values(),
-            'rows' => $rows,
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -878,7 +940,8 @@ class ReportsV2Controller
 
         arsort($byCategory);
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows);
+        $payload = [
             'meta' => $ctx->meta() + [
                 'valuation_method' => $valuationMethod,
                 'inventory_classification' => $classFilter !== '' ? $classFilter : 'all',
@@ -898,8 +961,13 @@ class ReportsV2Controller
             ],
             'watchlist' => $watchlist,
             'units_by_category' => collect($byCategory)->map(fn ($u, $c) => ['category' => $c, 'units' => round($u, 2)])->values(),
-            'rows' => $rows,
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -998,7 +1066,8 @@ class ReportsV2Controller
         usort($rows, fn ($a, $b) => $b['revenue_paise'] <=> $a['revenue_paise']);
         $top10 = array_slice(array_filter($rows, fn ($r) => $r['revenue_paise'] > 0), 0, 10);
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows);
+        $payload = [
             'meta' => $ctx->meta(),
             'kpis' => [
                 'total_products' => $catalog->count(),
@@ -1007,8 +1076,13 @@ class ReportsV2Controller
                 'revenue_paise' => $totalRevenue,
             ],
             'top_10' => array_values($top10),
-            'rows' => $rows,
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -1175,7 +1249,8 @@ class ReportsV2Controller
             $rows[] = $entry;
         }
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows);
+        $payload = [
             'meta' => $ctx->meta() + ['inventory_classification' => $classFilter !== '' ? $classFilter : 'all'],
             'kpis' => [
                 'total_batches' => count($rows),
@@ -1185,9 +1260,14 @@ class ReportsV2Controller
                 'value_at_risk_paise' => $valueAtRiskPaise,
             ],
             'buckets' => $buckets,
-            'rows' => $rows,
+            'rows' => $paginated['rows'],
             'recalled_batches' => $recalledRows,
-        ]);
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -1343,7 +1423,8 @@ class ReportsV2Controller
         $fullSellersCount = max((int) ($kpiAgg->sellers_count ?? 0), count($bySeller));
         $fullOfflineCount = (int) ($kpiAgg->offline_synced_count ?? 0);
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows);
+        $payload = [
             'meta' => $ctx->meta(),
             'kpis' => [
                 'sales_count' => $fullSalesCount,
@@ -1355,8 +1436,13 @@ class ReportsV2Controller
             'by_seller' => collect($bySeller)->sortByDesc('total_paise')->values(),
             'by_mode' => collect($byMode)->map(fn ($amt, $mode) => ['mode' => $mode, 'amount_paise' => $amt])->sortByDesc('amount_paise')->values(),
             'by_hour' => array_values($byHour),
-            'rows' => $rows,
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -1470,7 +1556,8 @@ class ReportsV2Controller
             'total_paise' => (int) $g->sum('total_paise'),
         ])->sortByDesc('total_paise')->values();
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $sales->values()->all());
+        $payload = [
             'meta' => $ctx->meta() + ['group_by' => $groupBy, 'channel' => $channelFilter],
             'kpis' => [
                 'bills' => $bills,
@@ -1484,8 +1571,13 @@ class ReportsV2Controller
             'trend' => $trend,
             'by_channel' => $byChannel,
             'breakdown' => $breakdown,
-            'invoices' => $sales->values(),
-        ]);
+            'invoices' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -1557,7 +1649,8 @@ class ReportsV2Controller
         usort($rows, fn ($a, $b) => $b['profit_paise'] <=> $a['profit_paise']);
         $totalProfit = $totalRev - $totalCost;
 
-        return ApiResponse::ok([
+        $paginated = $this->paginateIfRequested($request, $rows);
+        $payload = [
             'meta' => $ctx->meta() + ['dimension' => $dimension],
             'kpis' => [
                 'groups_count' => count($rows),
@@ -1569,8 +1662,13 @@ class ReportsV2Controller
             ],
             'top_10' => array_slice($rows, 0, 10),
             'bottom_10' => array_slice(array_reverse($rows), 0, 10),
-            'rows' => $rows,
-        ]);
+            'rows' => $paginated['rows'],
+        ];
+        if ($paginated['pagination'] !== null) {
+            $payload['pagination'] = $paginated['pagination'];
+        }
+
+        return ApiResponse::ok($payload);
     }
 
     /**
@@ -2491,17 +2589,35 @@ class ReportsV2Controller
             ->sortByDesc('total_spend_paise')
             ->values();
 
+        $wasteRows = collect(array_values($wasteByItem))->sortByDesc('cost_paise')->values()->all();
+        $pStockValue = $this->paginateIfRequested($request, $stockValueRows->all());
+        $pUsage = $this->paginateIfRequested($request, $usageRows->all());
+        $pTurnover = $this->paginateIfRequested($request, $turnoverRows);
+        $pForecast = $this->paginateIfRequested($request, $forecastRows);
+        $pCogs = $this->paginateIfRequested($request, $cogsRows->all());
+        $pWaste = $this->paginateIfRequested($request, $wasteRows);
+        $pPurchasing = $this->paginateIfRequested($request, $purchasingRows->all());
+
+        $withPag = static function (array $section, array $paginated): array {
+            $section['rows'] = $paginated['rows'];
+            if ($paginated['pagination'] !== null) {
+                $section['pagination'] = $paginated['pagination'];
+            }
+
+            return $section;
+        };
+
         return ApiResponse::ok([
             'range' => [
-                'from' => $ctx->from->toDateString(),
-                'to' => $ctx->to->toDateString(),
+                'from' => $ctx->from->copy()->setTimezone($ctx->timezone)->toDateString(),
+                'to' => $ctx->to->copy()->setTimezone($ctx->timezone)->toDateString(),
                 'days' => $daysInRange,
                 'store_id' => $ctx->storeId,
                 'valuation_method' => $valuationMethod,
                 'dead_stock_days' => $deadStockDays,
                 'inventory_classification' => $classFilter !== '' ? $classFilter : 'all',
             ],
-            'stock_value' => [
+            'stock_value' => $withPag([
                 'kpis' => [
                     'valuation_method' => $valuationMethod,
                     'total_stock_value_paise' => $totalStockValuePaise,
@@ -2515,9 +2631,8 @@ class ReportsV2Controller
                 ],
                 'category_distribution' => $categoryDistribution,
                 'top_value_items' => $topValueItems,
-                'rows' => $stockValueRows,
-            ],
-            'usage' => [
+            ], $pStockValue),
+            'usage' => $withPag([
                 'kpis' => [
                     'total_units_out' => round($totalUnitsOut, 2),
                     'total_usage_cost_paise' => $totalUsageCostPaise,
@@ -2525,9 +2640,8 @@ class ReportsV2Controller
                     'active_moving_skus' => $usageRows->count(),
                 ],
                 'daily_trend' => array_values($dailyUsage),
-                'rows' => $usageRows,
-            ],
-            'turnover' => [
+            ], $pUsage),
+            'turnover' => $withPag([
                 'kpis' => [
                     'avg_turnover_ratio' => $turnoverActiveCount > 0 ? round($turnoverSum / $turnoverActiveCount, 2) : 0.0,
                     'fast_moving_count' => $fastCount,
@@ -2541,18 +2655,16 @@ class ReportsV2Controller
                     ['label' => 'Slow Moving', 'count' => $slowCount],
                     ['label' => 'Dead Stock', 'count' => $deadCount],
                 ],
-                'rows' => $turnoverRows,
-            ],
-            'forecast' => [
+            ], $pTurnover),
+            'forecast' => $withPag([
                 'kpis' => [
                     'needs_reorder_count' => $needsReorderCount,
                     'critical_stockout_count' => $criticalCount,
                     'suggested_order_units' => round($suggestedOrderUnits, 0),
                     'estimated_restock_cost_paise' => $estimatedRestockCostPaise,
                 ],
-                'rows' => $forecastRows,
-            ],
-            'cogs_margin' => [
+            ], $pForecast),
+            'cogs_margin' => $withPag([
                 'kpis' => [
                     'revenue_paise' => $totalRevPaise,
                     'cogs_paise' => $totalCogsPaise,
@@ -2560,9 +2672,8 @@ class ReportsV2Controller
                     'gross_margin_pct' => $totalRevPaise > 0 ? round(($totalGrossProfitPaise / $totalRevPaise) * 100, 1) : 0.0,
                 ],
                 'daily_trend' => array_values($cogsDaily),
-                'rows' => $cogsRows,
-            ],
-            'waste' => [
+            ], $pCogs),
+            'waste' => $withPag([
                 'kpis' => [
                     'total_waste_units' => round($totalWasteUnits, 2),
                     'total_waste_cost_paise' => $totalWasteCostPaise,
@@ -2570,9 +2681,8 @@ class ReportsV2Controller
                     'shrinkage_pct_of_stock' => $totalStockValuePaise > 0 ? round(($totalWasteCostPaise / $totalStockValuePaise) * 100, 2) : 0.0,
                 ],
                 'by_reason' => array_values($wasteByReason),
-                'rows' => collect(array_values($wasteByItem))->sortByDesc('cost_paise')->values(),
-            ],
-            'purchasing' => [
+            ], $pWaste),
+            'purchasing' => $withPag([
                 'kpis' => [
                     'total_po_spend_paise' => $totalPoSpend,
                     'total_paid_paise' => $totalPoPaid,
@@ -2581,9 +2691,43 @@ class ReportsV2Controller
                     'suppliers_engaged' => $purchasingRows->count(),
                 ],
                 'spend_by_supplier' => $purchasingRows->take(10)->values(),
-                'rows' => $purchasingRows,
-            ],
+            ], $pPurchasing),
         ]);
+    }
+
+    /**
+     * Optional backward-compatible pagination for report row lists.
+     * When neither `page` nor `per_page` is provided, returns the full array and `pagination => null`
+     * so existing Web Console consumers remain unchanged; when supplied (e.g. by pos_app), slices
+     * cleanly and attaches standard pagination metadata.
+     *
+     * @param  list<mixed>  $items
+     * @return array{rows: list<mixed>, pagination: array{page: int, per_page: int, total: int, last_page: int, has_more: bool}|null}
+     */
+    private function paginateIfRequested(Request $request, array $items): array
+    {
+        $hasPage = $request->query->has('page') && trim((string) $request->query('page', '')) !== '';
+        $hasPerPage = $request->query->has('per_page') && trim((string) $request->query('per_page', '')) !== '';
+        if (! $hasPage && ! $hasPerPage) {
+            return ['rows' => array_values($items), 'pagination' => null];
+        }
+
+        $total = count($items);
+        $perPage = max(1, min(200, (int) $request->query('per_page', 50)));
+        $page = max(1, (int) $request->query('page', 1));
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $offset = ($page - 1) * $perPage;
+
+        return [
+            'rows' => array_slice(array_values($items), $offset, $perPage),
+            'pagination' => [
+                'page' => $page,
+                'per_page' => $perPage,
+                'total' => $total,
+                'last_page' => $lastPage,
+                'has_more' => $page < $lastPage,
+            ],
+        ];
     }
 
     /**

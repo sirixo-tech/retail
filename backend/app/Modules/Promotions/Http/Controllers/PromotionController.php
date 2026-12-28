@@ -7,7 +7,9 @@ namespace App\Modules\Promotions\Http\Controllers;
 use App\Modules\Promotions\Models\Promotion;
 use App\Modules\Promotions\Services\PromotionEngineService;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -35,14 +37,25 @@ class PromotionController
         if ($request->filled('promo_type')) {
             $query->where('promo_type', (string) $request->query('promo_type'));
         }
-        if ($request->filled('status')) {
-            $query->where('status', (string) $request->query('status'));
-        }
         if ($request->filled('is_active')) {
             $query->where('is_active', $request->boolean('is_active'));
         }
 
-        $rows = $query->get()->values()->all();
+        $now = now();
+        $defaultTz = $this->resolveTenantStoreTimezone($tenantId, null);
+        $statusFilter = strtolower(trim((string) $request->query('status', '')));
+
+        $rows = $query->get()
+            ->map(function (Promotion $promo) use ($now, $defaultTz): Promotion {
+                $promo->setAttribute('effective_status', $this->computeEffectiveStatus($promo, $now, $defaultTz));
+
+                return $promo;
+            })
+            ->when($statusFilter !== '' && $statusFilter !== 'all', function ($collection) use ($statusFilter) {
+                return $collection->filter(fn (Promotion $promo): bool => (string) $promo->getAttribute('effective_status') === $statusFilter);
+            })
+            ->values()
+            ->all();
 
         return ApiResponse::ok($rows);
     }
@@ -65,6 +78,9 @@ class PromotionController
         if (! $model) {
             return ApiResponse::error('resource.not_found', 'Promotion not found.', 404);
         }
+
+        $storeTz = $this->resolveTenantStoreTimezone($tenantId, is_array($model->store_ids) ? $model->store_ids : null);
+        $model->setAttribute('effective_status', $this->computeEffectiveStatus($model, now(), $storeTz));
 
         return ApiResponse::ok($model);
     }
@@ -179,6 +195,20 @@ class PromotionController
             'redemption_count' => 0,
         ]);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'promotion.created',
+            entityType: 'promotion',
+            entityId: (string) $promo->id,
+            entityLabel: (string) $promo->name,
+            after: $this->auditSnapshot($promo),
+            request: $request,
+        );
+
+        $promo->setAttribute('effective_status', $this->computeEffectiveStatus($promo, now(), $storeTz));
+
         return ApiResponse::ok($promo, 201);
     }
 
@@ -283,8 +313,30 @@ class PromotionController
             }
         }
 
+        $before = $this->auditSnapshot($model);
         $model->fill($data);
         $model->save();
+        $after = $this->auditSnapshot($model);
+        $diff = SettingsDiffHelper::diff($before, $after);
+
+        if ($diff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'promotions',
+                action: 'promotion.updated',
+                entityType: 'promotion',
+                entityId: (string) $model->id,
+                entityLabel: (string) $model->name,
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: ['changed_fields' => array_column($diff['changes'], 'field')],
+                request: $request,
+            );
+        }
+
+        $effectiveTz = $this->resolveTenantStoreTimezone($tenantId, is_array($model->store_ids) ? $model->store_ids : null);
+        $model->setAttribute('effective_status', $this->computeEffectiveStatus($model, now(), $effectiveTz));
 
         return ApiResponse::ok($model);
     }
@@ -308,15 +360,33 @@ class PromotionController
             return ApiResponse::error('resource.not_found', 'Promotion not found.', 404);
         }
 
+        $prevActive = (bool) $model->is_active;
+        $prevStatus = (string) ($model->status ?? ($prevActive ? 'active' : 'paused'));
         $nextActive = $request->has('is_active') ? $request->boolean('is_active') : ! $model->is_active;
         $model->is_active = $nextActive;
         $model->status = $nextActive ? 'active' : 'paused';
         $model->save();
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: $nextActive ? 'promotion.activated' : 'promotion.paused',
+            entityType: 'promotion',
+            entityId: (string) $model->id,
+            entityLabel: (string) $model->name,
+            before: ['is_active' => $prevActive, 'status' => $prevStatus],
+            after: ['is_active' => (bool) $model->is_active, 'status' => (string) $model->status],
+            request: $request,
+        );
+
+        $storeTz = $this->resolveTenantStoreTimezone($tenantId, is_array($model->store_ids) ? $model->store_ids : null);
+
         return ApiResponse::ok([
             'id' => (string) $model->id,
             'is_active' => (bool) $model->is_active,
             'status' => (string) $model->status,
+            'effective_status' => $this->computeEffectiveStatus($model, now(), $storeTz),
         ]);
     }
 
@@ -330,10 +400,27 @@ class PromotionController
             return ApiResponse::error('auth.unauthorized', 'Active tenant session required.', 401);
         }
 
-        $deleted = Promotion::query()->where('tenant_id', $tenantId)->where('id', $promotion)->delete();
-        if (! $deleted) {
+        $existing = Promotion::query()->where('tenant_id', $tenantId)->where('id', $promotion)->first();
+        if (! $existing) {
             return ApiResponse::error('resource.not_found', 'Promotion not found.', 404);
         }
+
+        $before = $this->auditSnapshot($existing);
+        $name = (string) $existing->name;
+        $existing->delete();
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'promotions',
+            action: 'promotion.deleted',
+            entityType: 'promotion',
+            entityId: $promotion,
+            entityLabel: $name,
+            severity: 'warning',
+            before: $before,
+            request: $request,
+        );
 
         return ApiResponse::ok(['deleted' => true, 'id' => $promotion]);
     }
@@ -488,6 +575,61 @@ class PromotionController
         $clean = trim(explode(' ', trim($raw))[0] ?: 'Asia/Kolkata');
 
         return in_array($clean, timezone_identifiers_list(), true) ? $clean : 'Asia/Kolkata';
+    }
+
+    private function computeEffectiveStatus(Promotion $promo, Carbon $now, string $storeTz): string
+    {
+        $rawStatus = strtolower(trim((string) ($promo->status ?? ($promo->is_active ? 'active' : 'paused'))));
+        if ($rawStatus === 'draft') {
+            return 'draft';
+        }
+        if ($rawStatus === 'expired') {
+            return 'expired';
+        }
+        if ($rawStatus === 'paused' || ! $promo->is_active) {
+            return 'paused';
+        }
+
+        $effectiveEnd = PromotionEngineService::resolveEffectiveEndsAt($promo->ends_at, $storeTz);
+        if ($effectiveEnd !== null && $now->gt($effectiveEnd)) {
+            return 'expired';
+        }
+        if ($promo->max_redemptions !== null && (int) $promo->max_redemptions > 0 && (int) $promo->redemption_count >= (int) $promo->max_redemptions) {
+            return 'expired';
+        }
+
+        $effectiveStart = PromotionEngineService::resolveEffectiveStartsAt($promo->starts_at, $storeTz);
+        if ($effectiveStart !== null && $now->lt($effectiveStart)) {
+            return 'scheduled';
+        }
+
+        return 'active';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function auditSnapshot(Promotion $promo): array
+    {
+        return [
+            'name' => (string) $promo->name,
+            'code' => $promo->code,
+            'promo_type' => (string) $promo->promo_type,
+            'status' => (string) ($promo->status ?? 'active'),
+            'is_active' => (bool) $promo->is_active,
+            'discount_type' => $promo->discount_type,
+            'discount_amount_paise' => $promo->discount_amount_paise !== null ? (int) $promo->discount_amount_paise : null,
+            'get_discount_bps' => (int) $promo->get_discount_bps,
+            'min_cart_paise' => (int) $promo->min_cart_paise,
+            'max_discount_paise' => $promo->max_discount_paise !== null ? (int) $promo->max_discount_paise : null,
+            'max_redemptions' => $promo->max_redemptions !== null ? (int) $promo->max_redemptions : null,
+            'priority' => (int) $promo->priority,
+            'stackable' => (bool) $promo->stackable,
+            'channels' => $promo->channels,
+            'store_ids' => $promo->store_ids,
+            'starts_at' => $promo->starts_at?->toIso8601String(),
+            'ends_at' => $promo->ends_at?->toIso8601String(),
+        ];
     }
 
     private function tenantId(Request $request): string

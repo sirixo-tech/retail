@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, formatDateTimeIST } from "@selfx/types";
 import {
   Button,
   ErrorStateBanner,
@@ -74,23 +75,11 @@ type PaymentLinksResponse = {
 };
 
 function fmtDateTime(val?: string | null): string {
-  if (!val) return "—";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDateTimeIST(val, { showTzSuffix: true });
 }
 
 function fmtDate(val?: string | null): string {
-  if (!val) return "No expiry";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "No expiry";
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return formatDateIST(val, { fallback: "No expiry" });
 }
 
 function PaymentLinkStatusPill({ status }: { status: string }) {

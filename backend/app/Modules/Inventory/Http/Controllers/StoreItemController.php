@@ -12,8 +12,11 @@ use App\Modules\Orders\Support\OrderTaxCalculator;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActiveItemPrice;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
+use App\Support\IsoTime;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -509,6 +512,11 @@ class StoreItemController
         $sub->auto_update_name = (bool) $sub->auto_update_name;
         $sub->auto_update_description = (bool) $sub->auto_update_description;
         $sub->auto_update_tax = (bool) $sub->auto_update_tax;
+        foreach (['subscribed_at', 'last_synced_at', 'created_at', 'updated_at'] as $tsCol) {
+            if (isset($sub->{$tsCol})) {
+                $sub->{$tsCol} = IsoTime::toIso($sub->{$tsCol});
+            }
+        }
 
         return ApiResponse::ok($sub);
     }
@@ -544,6 +552,11 @@ class StoreItemController
         $fresh->auto_update_name = (bool) $fresh->auto_update_name;
         $fresh->auto_update_description = (bool) $fresh->auto_update_description;
         $fresh->auto_update_tax = (bool) $fresh->auto_update_tax;
+        foreach (['subscribed_at', 'last_synced_at', 'created_at', 'updated_at'] as $tsCol) {
+            if (isset($fresh->{$tsCol})) {
+                $fresh->{$tsCol} = IsoTime::toIso($fresh->{$tsCol});
+            }
+        }
 
         return ApiResponse::ok($fresh);
     }
@@ -762,8 +775,23 @@ class StoreItemController
         if (! $row) {
             return ApiResponse::error('resource.not_found', 'That item is not in this store.', 404);
         }
+        $beforeReorder = (float) ($row->reorder_point ?? 0);
         $row->reorder_point = $data['reorder_point'];
         $row->save();
+
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'inventory',
+            action: 'inventory.reorder_point_updated',
+            entityType: 'store_item',
+            entityId: (string) $row->id,
+            entityLabel: (string) ($row->name_override ?: $row->sku),
+            before: ['reorder_point' => $beforeReorder],
+            after: ['reorder_point' => (float) $row->reorder_point],
+            request: $request,
+            storeId: (string) $model->id,
+        );
 
         return ApiResponse::ok(['id' => $row->id, 'reorder_point' => (string) $row->reorder_point]);
     }
@@ -910,6 +938,20 @@ class StoreItemController
         $details['featured'] = $next;
         $row->details = $details;
         $row->save();
+
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'catalog',
+            action: 'catalog.item_popular_toggled',
+            entityType: 'store_item',
+            entityId: (string) $row->id,
+            entityLabel: (string) ($row->name_override ?: $row->sku),
+            before: ['is_popular' => $current],
+            after: ['is_popular' => $next],
+            request: $request,
+            storeId: (string) $model->id,
+        );
 
         return ApiResponse::ok([
             'id' => $row->id,
@@ -1125,7 +1167,7 @@ class StoreItemController
             'available' => $availableQty,
             'stock_status' => $this->computeStockStatus((bool) $row->track_stock, $availableQty, (float) ($row->reorder_point ?? 0)),
             'cost_value_paise' => (int) round(max(0.0, $rawOnHand) * $costPaise),
-            'last_received_at' => $lastReceivedAt ? (string) $lastReceivedAt : null,
+            'last_received_at' => IsoTime::toIso($lastReceivedAt),
             'total_movements' => (int) ($movData['total'] ?? count($movData['items'])),
             'recent_movements' => $movData['items'],
             'stock_across_locations' => $acrossLocations,
@@ -1373,6 +1415,25 @@ class StoreItemController
 
         $onHand = (float) (DB::table('stock_balances')->where('store_item_id', $item->id)->value('on_hand') ?? 0);
 
+        ActivityLogger::record(
+            tenantId: (string) $model->tenant_id,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'inventory',
+            action: 'inventory.warehouse_item_assigned',
+            entityType: 'store_item',
+            entityId: (string) $item->id,
+            entityLabel: (string) ($item->name_override ?: $item->sku),
+            after: [
+                'sku' => (string) $item->sku,
+                'cost_paise' => (int) ($item->cost_paise ?? 0),
+                'reorder_point' => (float) ($item->reorder_point ?? 0),
+                'on_hand' => $onHand,
+                'status' => (string) $item->status,
+            ],
+            request: $request,
+            storeId: (string) $model->id,
+        );
+
         return ApiResponse::ok([
             'id' => (string) $item->id,
             'store_id' => (string) $item->store_id,
@@ -1413,6 +1474,18 @@ class StoreItemController
             'preferred_supplier_id' => ['nullable', 'uuid'],
             'notes' => ['nullable', 'string', 'max:1000'],
         ]);
+
+        $beforeMeta = [
+            'name' => $row->name_override ?: $row->sku,
+            'sku' => $row->sku,
+            'unit_id' => $row->unit_id,
+            'cost_paise' => (int) ($row->cost_paise ?? 0),
+            'cess_bps' => (int) ($row->cess_bps ?? 0),
+            'reorder_point' => (float) ($row->reorder_point ?? 0),
+            'status' => $row->status,
+            'preferred_supplier_id' => is_array($row->details) ? ($row->details['preferred_supplier_id'] ?? null) : null,
+            'notes' => is_array($row->details) ? ($row->details['notes'] ?? '') : '',
+        ];
 
         if (! empty($data['sku']) && $data['sku'] !== $row->sku) {
             $dup = StoreItem::query()
@@ -1488,6 +1561,34 @@ class StoreItemController
         }
         $row->details = $details;
         $row->save();
+
+        $afterMeta = [
+            'name' => $row->name_override ?: $row->sku,
+            'sku' => $row->sku,
+            'unit_id' => $row->unit_id,
+            'cost_paise' => (int) ($row->cost_paise ?? 0),
+            'cess_bps' => (int) ($row->cess_bps ?? 0),
+            'reorder_point' => (float) ($row->reorder_point ?? 0),
+            'status' => $row->status,
+            'preferred_supplier_id' => $details['preferred_supplier_id'] ?? null,
+            'notes' => $details['notes'] ?? '',
+        ];
+        $metaDiff = SettingsDiffHelper::diff($beforeMeta, $afterMeta);
+        if ($metaDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: (string) $model->tenant_id,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'inventory',
+                action: 'inventory.item_meta_updated',
+                entityType: 'store_item',
+                entityId: (string) $row->id,
+                entityLabel: (string) ($row->name_override ?: $row->sku),
+                before: $metaDiff['before'],
+                after: $metaDiff['after'],
+                request: $request,
+                storeId: (string) $model->id,
+            );
+        }
 
         return ApiResponse::ok([
             'id' => (string) $row->id,
@@ -1760,7 +1861,7 @@ class StoreItemController
                 'source_label' => $sourceLabel,
                 'source_href' => $sourceHref,
                 'actor_name' => (string) ($r->actor_name ?? 'System'),
-                'occurred_at' => (string) ($r->occurred_at ?? $r->created_at),
+                'occurred_at' => IsoTime::toIso($r->occurred_at ?? $r->created_at),
             ];
         })->values();
 
@@ -1988,7 +2089,7 @@ class StoreItemController
                 'qty_delta' => (float) $s->qty_delta,
                 'unit_cost_paise' => $s->unit_cost_paise !== null ? (int) $s->unit_cost_paise : null,
                 'reason' => (string) ($s->reason ?? ''),
-                'occurred_at' => (string) $s->occurred_at,
+                'occurred_at' => IsoTime::toIso($s->occurred_at),
             ])->values()->all();
         }
 
@@ -2058,7 +2159,7 @@ class StoreItemController
                             'actor_id' => $al->actor_id ? (string) $al->actor_id : null,
                             'actor_name' => (string) $al->actor_name,
                             'meta' => $meta,
-                            'created_at' => (string) $al->created_at,
+                            'created_at' => IsoTime::toIso($al->created_at),
                         ];
                     })
                     ->values()
@@ -2078,8 +2179,8 @@ class StoreItemController
             'reference_type' => $entry->reference_type,
             'reference_id' => $refId,
             'warehouse_hub_id' => $entry->warehouse_hub_id ?? null,
-            'occurred_at' => $occurredAt,
-            'created_at' => $createdAt,
+            'occurred_at' => IsoTime::toIso($occurredAt),
+            'created_at' => IsoTime::toIso($createdAt),
             'balance_before' => $balanceBefore,
             'balance_after' => $balanceAfter,
             'balance' => [
@@ -2234,7 +2335,7 @@ class StoreItemController
                     'purchase_order_number' => $po?->number,
                     'supplier' => $supplier,
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $grn->created_at,
+                    'created_at' => IsoTime::toIso($grn->created_at),
                     'href' => $po ? ('/purchases/'.$po->id) : '/inventory/purchase-orders',
                 ];
             }
@@ -2259,7 +2360,7 @@ class StoreItemController
                     'total_paise' => (int) ($po->total_paise ?? 0),
                     'supplier' => $supplier,
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $po->created_at,
+                    'created_at' => IsoTime::toIso($po->created_at),
                     'href' => '/purchases/'.$po->id,
                 ];
             }
@@ -2286,7 +2387,7 @@ class StoreItemController
                     'driver_name' => $tr->driver_name ?? null,
                     'driver_phone' => $tr->driver_phone ?? null,
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $tr->created_at,
+                    'created_at' => IsoTime::toIso($tr->created_at),
                     'href' => '/warehouse/transfers/'.$tr->id,
                 ];
             }
@@ -2315,7 +2416,7 @@ class StoreItemController
                         'phone' => $ord->customer_phone ?? null,
                     ],
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $ord->created_at,
+                    'created_at' => IsoTime::toIso($ord->created_at),
                     'href' => '/orders/'.$ord->id,
                 ];
             }
@@ -2354,7 +2455,7 @@ class StoreItemController
                     ] : ['id' => null, 'name' => 'Walk-in Customer', 'phone' => null],
                     'lines' => $lines->values()->all(),
                     'batches' => $batches,
-                    'created_at' => (string) $sale->created_at,
+                    'created_at' => IsoTime::toIso($sale->created_at),
                     'href' => '/orders/'.$sale->id,
                 ];
             }
@@ -2381,7 +2482,7 @@ class StoreItemController
                     'sale_id' => $origSale ? (string) $origSale->id : null,
                     'sale_number' => $origSale?->number,
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $cn->created_at,
+                    'created_at' => IsoTime::toIso($cn->created_at),
                     'href' => $origSale ? ('/orders/'.$origSale->id) : '/orders',
                 ];
             }
@@ -2400,7 +2501,7 @@ class StoreItemController
                     'refund_amount_paise' => (int) ($ret->refund_amount_paise ?? 0),
                     'order_id' => $ret->order_id ? (string) $ret->order_id : null,
                     'lines' => $lines->values()->all(),
-                    'created_at' => (string) $ret->created_at,
+                    'created_at' => IsoTime::toIso($ret->created_at),
                     'href' => '/orders/returns',
                 ];
             }
@@ -2424,7 +2525,7 @@ class StoreItemController
                     'number' => 'CNT-'.strtoupper(substr((string) $cnt->id, 0, 8)),
                     'status' => (string) ($cnt->status ?? 'posted'),
                     'lines' => $lines,
-                    'created_at' => (string) $cnt->created_at,
+                    'created_at' => IsoTime::toIso($cnt->created_at),
                     'href' => '/inventory/counts',
                 ];
             }
@@ -2443,7 +2544,7 @@ class StoreItemController
                     'qty_purchased' => (float) ($batch->qty_purchased ?? 0),
                     'qty_remaining' => (float) ($batch->qty_remaining ?? 0),
                     'recall_reason' => $batch->recall_reason ?? null,
-                    'created_at' => (string) $batch->created_at,
+                    'created_at' => IsoTime::toIso($batch->created_at),
                     'href' => '/inventory/expiry',
                 ];
             }
@@ -2463,7 +2564,7 @@ class StoreItemController
                     'status' => (string) ($pr->status ?? 'posted'),
                     'amount_paise' => (int) ($pr->amount_paise ?? 0),
                     'supplier' => $supplier,
-                    'created_at' => (string) $pr->created_at,
+                    'created_at' => IsoTime::toIso($pr->created_at),
                     'href' => '/inventory/purchase-returns',
                 ];
             }
@@ -2483,7 +2584,7 @@ class StoreItemController
                     'status' => (string) ($rr->status ?? ''),
                     'request_type' => $rr->request_type ?? null,
                     'supplier' => $supplier,
-                    'created_at' => (string) $rr->created_at,
+                    'created_at' => IsoTime::toIso($rr->created_at),
                     'href' => '/inventory/damages',
                 ];
             }
@@ -2502,7 +2603,7 @@ class StoreItemController
                     'number' => (string) ($ind->indent_number ?? ('IND-'.substr((string) $ind->id, 0, 8))),
                     'status' => (string) ($ind->status ?? ''),
                     'lines' => $lines,
-                    'created_at' => (string) $ind->created_at,
+                    'created_at' => IsoTime::toIso($ind->created_at),
                     'href' => '/organization/central-supply',
                 ];
             }
@@ -2518,7 +2619,7 @@ class StoreItemController
                     'status' => (string) ($imp->status ?? ''),
                     'total_rows' => (int) ($imp->total_rows ?? 0),
                     'valid_rows' => (int) ($imp->valid_rows ?? 0),
-                    'created_at' => (string) $imp->created_at,
+                    'created_at' => IsoTime::toIso($imp->created_at),
                     'href' => '/inventory/opening-stock',
                 ];
             }
@@ -2534,7 +2635,7 @@ class StoreItemController
                     'status' => (string) $cb->condition,
                     'reason' => $cb->reason ?? null,
                     'qty' => (float) $cb->qty,
-                    'created_at' => (string) $cb->created_at,
+                    'created_at' => IsoTime::toIso($cb->created_at),
                     'href' => '/inventory/damages',
                 ];
             }

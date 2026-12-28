@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatInr, formatTimeIST, parseServerDate, todayDateIST } from "@selfx/types";
 import { Button, DatePicker, Modal, notify } from "@selfx/ui";
 import {
   AlertCircle,
@@ -346,7 +346,7 @@ function isPrepaidPaid(order: DisplayOrder): boolean {
 
 function resolveOrderColumn(order: DisplayOrder): FulfillmentColumn | "ignored" {
   const s = (order.status || "").toLowerCase();
-  if (["voided", "cancelled", "rejected", "awaiting_payment", "draft"].includes(s)) {
+  if (["voided", "cancelled", "rejected", "expired", "awaiting_payment", "draft"].includes(s)) {
     return "ignored";
   }
   if (isCounterOrder(order)) {
@@ -359,8 +359,21 @@ function resolveOrderColumn(order: DisplayOrder): FulfillmentColumn | "ignored" 
   }
   if (s === "placed" || s === "accepted") return "incoming";
   if (s === "packing") return "packing";
-  if (s === "ready" || s === "ready_for_pickup" || s === "partner_assigned") return "ready";
-  if (s === "out_for_delivery" || s === "arrived" || s === "delivered" || s === "picked_up" || s === "completed") {
+  if (s === "partner_assigned") {
+    const p = (order.packing_status || "").toLowerCase();
+    if (p === "packing" || p === "preparing") return "packing";
+    if (p === "new") return "incoming";
+    return "ready";
+  }
+  if (s === "ready" || s === "ready_for_pickup") return "ready";
+  if (
+    s === "out_for_delivery" ||
+    s === "arrived" ||
+    s === "delivery_failed" ||
+    s === "delivered" ||
+    s === "picked_up" ||
+    s === "completed"
+  ) {
     return "dispatched";
   }
   return "ignored";
@@ -368,34 +381,29 @@ function resolveOrderColumn(order: DisplayOrder): FulfillmentColumn | "ignored" 
 
 function elapsedMinutesSince(iso?: string | null): number {
   if (!iso) return 0;
-  const ms = new Date(iso).getTime();
+  const ms = parseServerDate(iso)?.getTime() ?? NaN;
   if (Number.isNaN(ms)) return 0;
   return Math.max(0, Math.floor((Date.now() - ms) / 60000));
 }
 
 function isWithinHours(iso?: string | null, windowMs = TWELVE_HOURS_MS): boolean {
   if (!iso) return true;
-  const ms = new Date(iso).getTime();
+  const ms = parseServerDate(iso)?.getTime() ?? NaN;
   if (Number.isNaN(ms)) return true;
   return Date.now() - ms <= windowMs;
 }
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return "";
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00`) : new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return formatDateIST(iso, { day: "numeric", month: "short", year: undefined, fallback: iso });
 }
 
 function formatFrozenTimestamp(order: DisplayOrder): string {
   const s = (order.status || "").toLowerCase();
   const rawTs = order.delivered_at || order.dispatched_at || order.updated_at || order.created_at;
-  const d = rawTs ? new Date(rawTs) : null;
-  const timeStr =
-    d && !Number.isNaN(d.getTime())
-      ? d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true })
-      : "";
+  const timeStr = rawTs ? formatTimeIST(rawTs, { fallback: "" }) : "";
   if (isCounterOrder(order)) return timeStr ? `Collected at ${timeStr}` : "Collected";
+  if (s === "delivery_failed") return timeStr ? `Failed at ${timeStr}` : "Delivery Failed";
   if (s === "delivered") return timeStr ? `Delivered at ${timeStr}` : "Delivered";
   if (s === "picked_up" || s === "completed") return timeStr ? `Picked up at ${timeStr}` : "Picked up";
   if (s === "arrived") return timeStr ? `Arrived at ${timeStr}` : "Arrived";
@@ -1698,7 +1706,7 @@ function StoreDisplayContent() {
   // Estimated Delivery Modal open & save
   const openEstDeliveryModal = (order: DisplayOrder) => {
     setEstModalOrder(order);
-    setEstDateValue(order.estimated_delivery_date || new Date().toISOString().slice(0, 10));
+    setEstDateValue(order.estimated_delivery_date || todayDateIST());
     setEstNoteValue(order.estimated_delivery_note || "");
     setEstNotifyCustomer(true);
   };
@@ -2053,26 +2061,33 @@ function StoreDisplayContent() {
           ...(driver.phone ? { staff_phone: driver.phone } : {}),
         }),
       });
+      const respBody = (await res.json().catch(() => null)) as {
+        data?: { status?: string };
+        error?: { message?: string };
+        message?: string;
+      } | null;
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: { message?: string }; message?: string } | null;
-        notify.error(body?.error?.message || body?.message || "Could not assign driver.");
+        notify.error(respBody?.error?.message || respBody?.message || "Could not assign driver.");
         return;
       }
 
-      // Keep card cleanly visible in Column 3 with partner_assigned + assigned driver badge!
+      // Preserve pre-assigned accepted/packing orders in their current column until packed!
       setOrders((prev) =>
-        prev.map((o) =>
-          o.id === order.id
-            ? {
-                ...o,
-                status: "partner_assigned",
-                delivery_status: "assigned",
-                delivery_staff_id: driver.id,
-                delivery_staff_name: driverName,
-                delivery_staff_phone: driver.phone || null,
-              }
-            : o,
-        ),
+        prev.map((o) => {
+          if (o.id !== order.id) return o;
+          const prevSt = (o.status || "").toLowerCase();
+          const nextSt =
+            respBody?.data?.status ??
+            (["ready", "delivery_failed"].includes(prevSt) ? "partner_assigned" : o.status);
+          return {
+            ...o,
+            status: nextSt,
+            delivery_status: "assigned",
+            delivery_staff_id: driver.id,
+            delivery_staff_name: driverName,
+            delivery_staff_phone: driver.phone || null,
+          };
+        }),
       );
       playTransitionChime();
       notify.ok(`Assigned ${driverName} to ${order.number}`);
@@ -3847,21 +3862,34 @@ function FulfillmentOrderCard({
 
   // Compact Dispatched Card (Column 4)
   if (column === "dispatched") {
+    const isDeliveryFailed = status === "delivery_failed";
     const statusLabel = isCounter
       ? "Collected"
-      : status === "delivered"
-        ? "Delivered"
-        : status === "picked_up" || status === "completed"
-          ? "Picked Up"
-          : status === "arrived"
-            ? "Arrived"
-            : "Out for Delivery";
+      : isDeliveryFailed
+        ? "Delivery Failed"
+        : status === "delivered"
+          ? "Delivered"
+          : status === "picked_up" || status === "completed"
+            ? "Picked Up"
+            : status === "arrived"
+              ? "Arrived"
+              : "Out for Delivery";
     return (
-      <article className="rounded-2xl border border-line bg-surface p-3 shadow-2xs transition hover:border-emerald-300 dark:hover:border-emerald-500/40">
+      <article
+        className={`rounded-2xl border bg-surface p-3 shadow-2xs transition ${
+          isDeliveryFailed
+            ? "border-rose-300 hover:border-rose-400 dark:border-rose-700/70 dark:hover:border-rose-500"
+            : "border-line hover:border-emerald-300 dark:hover:border-emerald-500/40"
+        }`}
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {token ? (
-              <span className="inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-600 px-1.5 font-mono text-xs font-bold text-white tabular-nums">
+              <span
+                className={`inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg px-1.5 font-mono text-xs font-bold text-white tabular-nums ${
+                  isDeliveryFailed ? "bg-rose-600" : "bg-emerald-600"
+                }`}
+              >
                 #{token}
               </span>
             ) : null}
@@ -3885,7 +3913,13 @@ function FulfillmentOrderCard({
               </p>
             </div>
           </div>
-          <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+          <span
+            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+              isDeliveryFailed
+                ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-700/70 dark:bg-rose-950/60 dark:text-rose-200"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+            }`}
+          >
             {statusLabel}
           </span>
         </div>
@@ -3941,7 +3975,18 @@ function FulfillmentOrderCard({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {!isCounter && status === "out_for_delivery" && canManageOrders ? (
+            {!isCounter && isDeliveryFailed && canDispatch ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onAssignDriver}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 text-[11px] font-semibold text-sky-700 transition hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300"
+              >
+                <Bike size={10.5} />
+                <span>Reassign</span>
+              </button>
+            ) : null}
+            {!isCounter && (status === "out_for_delivery" || isDeliveryFailed) && canManageOrders ? (
               <button
                 type="button"
                 disabled={busy}
@@ -3949,7 +3994,7 @@ function FulfillmentOrderCard({
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-semibold text-amber-700 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
               >
                 <RotateCcw size={10.5} />
-                <span>Recall</span>
+                <span>{isDeliveryFailed ? "Re-dispatch" : "Recall"}</span>
               </button>
             ) : null}
             <a

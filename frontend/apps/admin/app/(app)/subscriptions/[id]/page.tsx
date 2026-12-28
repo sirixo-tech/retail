@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatInr } from "@selfx/types";
 import { ErrorStateBanner, StatusBadge } from "@selfx/ui";
 import {
   ArrowLeft,
@@ -50,11 +50,7 @@ interface TenantExtra {
 }
 
 function fmtDate(val?: string | null) {
-  if (!val) return "—";
-  const d = new Date(val);
-  return Number.isNaN(d.getTime())
-    ? "—"
-    : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return formatDateIST(val);
 }
 
 export default function SubscriptionDetailPage() {

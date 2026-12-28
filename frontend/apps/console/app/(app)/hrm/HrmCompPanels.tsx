@@ -1,5 +1,6 @@
 "use client";
 
+import { currentMonthIST, todayDateIST } from "@selfx/types";
 import {
   confirmAction,
   DatePicker,
@@ -39,6 +40,7 @@ export function HrmCompPanels({
   companies,
   departments,
   employees,
+  canManage = true,
   onReload,
   notify,
 }: {
@@ -46,12 +48,14 @@ export function HrmCompPanels({
   companies: HrmCompany[];
   departments: HrmDepartment[];
   employees: HrmEmployee[];
+  canManage?: boolean;
   onReload: () => Promise<void>;
   notify: (text: string, kind?: "ok" | "err") => void;
 }) {
   const [holidays, setHolidays] = useState<any[]>([]);
   const [payrolls, setPayrolls] = useState<any[]>([]);
   const [contracts, setContracts] = useState<any[]>([]);
+  const [sectionError, setSectionError] = useState<string | null>(null);
 
   // Holidays filters & modal
   const [hSearch, setHSearch] = useState("");
@@ -62,12 +66,12 @@ export function HrmCompPanels({
   const [editingHoliday, setEditingHoliday] = useState<any | null>(null);
   const [hTitle, setHTitle] = useState("");
   const [hCompanyId, setHCompanyId] = useState("");
-  const [hStart, setHStart] = useState(() => new Date().toISOString().slice(0, 10));
-  const [hEnd, setHEnd] = useState(() => new Date().toISOString().slice(0, 10));
+  const [hStart, setHStart] = useState(() => todayDateIST());
+  const [hEnd, setHEnd] = useState(() => todayDateIST());
   const [hOpt, setHOpt] = useState(false);
 
   // Payroll filters & modals
-  const [payMonth, setPayMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [payMonth, setPayMonth] = useState(() => currentMonthIST());
   const [pSearch, setPSearch] = useState("");
   const [pDeptFilter, setPDeptFilter] = useState("");
   const [pStatusFilter, setPStatusFilter] = useState("");
@@ -77,6 +81,10 @@ export function HrmCompPanels({
   const [pDeductions, setPDeductions] = useState("0");
   const [pStatus, setPStatus] = useState("draft");
   const [payslipModal, setPayslipModal] = useState<any | null>(null);
+  const [payConfirmTarget, setPayConfirmTarget] = useState<any | null>(null);
+  const [payMethod, setPayMethod] = useState("bank_transfer");
+  const [payRef, setPayRef] = useState("");
+  const [markingPaid, setMarkingPaid] = useState(false);
 
   // Contracts filters & modal
   const [cSearch, setCSearch] = useState("");
@@ -88,30 +96,41 @@ export function HrmCompPanels({
   const [cTitle, setCTitle] = useState("");
   const [cType, setCType] = useState("permanent");
   const [cStatus, setCStatus] = useState("active");
-  const [cStart, setCStart] = useState(() => new Date().toISOString().slice(0, 10));
+  const [cStart, setCStart] = useState(() => todayDateIST());
   const [cEnd, setCEnd] = useState("");
   const [cCompRupees, setCCompRupees] = useState("25000");
   const [cTerms, setCTerms] = useState("");
 
   const loadData = useCallback(async () => {
-    if (section === "holidays") {
-      const res = await fetch("/api/v1/hrm/holidays", {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (res.ok) setHolidays((await res.json())?.data ?? []);
-    } else if (section === "payroll") {
-      const res = await fetch(`/api/v1/hrm/payrolls?pay_month=${encodeURIComponent(payMonth)}`, {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (res.ok) setPayrolls((await res.json())?.data ?? []);
-    } else {
-      const res = await fetch("/api/v1/hrm/contracts", {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (res.ok) setContracts((await res.json())?.data ?? []);
+    setSectionError(null);
+    try {
+      if (section === "holidays") {
+        const res = await fetch("/api/v1/hrm/holidays", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        const b = await res.json().catch(() => null);
+        if (res.ok) setHolidays(Array.isArray(b?.data) ? b.data : []);
+        else setSectionError(b?.error?.message || b?.message || "Could not load holidays.");
+      } else if (section === "payroll") {
+        const res = await fetch(`/api/v1/hrm/payrolls?pay_month=${encodeURIComponent(payMonth)}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        const b = await res.json().catch(() => null);
+        if (res.ok) setPayrolls(Array.isArray(b?.data) ? b.data : []);
+        else setSectionError(b?.error?.message || b?.message || "Could not load payroll records.");
+      } else {
+        const res = await fetch("/api/v1/hrm/contracts", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        const b = await res.json().catch(() => null);
+        if (res.ok) setContracts(Array.isArray(b?.data) ? b.data : []);
+        else setSectionError(b?.error?.message || b?.message || "Could not load contracts.");
+      }
+    } catch {
+      setSectionError("Network error while loading HRM data.");
     }
   }, [section, payMonth]);
 
@@ -188,7 +207,7 @@ export function HrmCompPanels({
     setEditingHoliday(null);
     setHTitle("");
     setHCompanyId(companies[0]?.id || "");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayDateIST();
     setHStart(today);
     setHEnd(today);
     setHOpt(false);
@@ -199,8 +218,8 @@ export function HrmCompPanels({
     setEditingHoliday(h);
     setHTitle(h.title || "");
     setHCompanyId(h.company_id || "");
-    setHStart(h.start_date || new Date().toISOString().slice(0, 10));
-    setHEnd(h.end_date || h.start_date || new Date().toISOString().slice(0, 10));
+    setHStart(h.start_date || todayDateIST());
+    setHEnd(h.end_date || h.start_date || todayDateIST());
     setHOpt(Boolean(h.is_optional));
     setHModalOpen(true);
   }
@@ -211,7 +230,7 @@ export function HrmCompPanels({
     setCTitle("");
     setCType("permanent");
     setCStatus("active");
-    setCStart(new Date().toISOString().slice(0, 10));
+    setCStart(todayDateIST());
     setCEnd("");
     setCCompRupees("25000");
     setCTerms("");
@@ -224,7 +243,7 @@ export function HrmCompPanels({
     setCTitle(c.title || "");
     setCType(c.contract_type || "permanent");
     setCStatus(c.status || "active");
-    setCStart(c.start_date || new Date().toISOString().slice(0, 10));
+    setCStart(c.start_date || todayDateIST());
     setCEnd(c.end_date || "");
     setCCompRupees(String(Math.round((c.compensation_paise || 0) / 100)));
     setCTerms(c.terms || "");
@@ -236,19 +255,26 @@ export function HrmCompPanels({
     const hasFilters = Boolean(hSearch.trim() || hCompanyFilter || hTypeFilter || hYearFilter);
     return (
       <div className="space-y-4">
+        {sectionError ? (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+            {sectionError}
+          </div>
+        ) : null}
         <FilterPanel>
           <FilterSearchRow
             value={hSearch}
             onChange={setHSearch}
             placeholder="Search holiday title, company, or date..."
             right={
-              <button
-                type="button"
-                onClick={openAddHoliday}
-                className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
-              >
-                <Plus size={14} /> Add Holiday
-              </button>
+              canManage ? (
+                <button
+                  type="button"
+                  onClick={openAddHoliday}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+                >
+                  <Plus size={14} /> Add Holiday
+                </button>
+              ) : null
             }
           />
           <FilterControlsRow
@@ -350,45 +376,50 @@ export function HrmCompPanels({
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openEditHoliday(h)}
-                            title="Edit Holiday"
-                            aria-label="Edit Holiday"
-                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
-                          >
-                            <Edit2 size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const confirmed = await confirmAction({
-                                title: "Delete holiday?",
-                                message: `Delete holiday "${h.title}"?`,
-                                confirmLabel: "Delete",
-                                tone: "danger",
-                              });
-                              if (!confirmed) return;
-                              const r = await fetch(`/api/v1/hrm/holidays/${h.id}`, {
-                                method: "DELETE",
-                                credentials: "include",
-                                headers: { "X-XSRF-TOKEN": hrmCsrf() },
-                              });
-                              if (r.ok) {
-                                notify("Holiday removed.");
-                                await Promise.all([loadData(), onReload()]);
-                              } else {
-                                notify("Could not remove holiday.", "err");
-                              }
-                            }}
-                            title="Delete Holiday"
-                            aria-label="Delete Holiday"
-                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                        {canManage ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditHoliday(h)}
+                              title="Edit Holiday"
+                              aria-label="Edit Holiday"
+                              className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const confirmed = await confirmAction({
+                                  title: "Delete holiday?",
+                                  message: `Delete holiday "${h.title}"?`,
+                                  confirmLabel: "Delete",
+                                  tone: "danger",
+                                });
+                                if (!confirmed) return;
+                                const r = await fetch(`/api/v1/hrm/holidays/${h.id}`, {
+                                  method: "DELETE",
+                                  credentials: "include",
+                                  headers: { Accept: "application/json", "X-XSRF-TOKEN": hrmCsrf() },
+                                });
+                                if (r.ok) {
+                                  notify("Holiday removed.");
+                                  await Promise.all([loadData(), onReload()]);
+                                } else {
+                                  const errBody = await r.json().catch(() => null);
+                                  notify(errBody?.error?.message || errBody?.message || "Could not remove holiday.", "err");
+                                }
+                              }}
+                              title="Delete Holiday"
+                              aria-label="Delete Holiday"
+                              className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-muted">View only</span>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -520,39 +551,46 @@ export function HrmCompPanels({
     const hasFilters = Boolean(pSearch.trim() || pDeptFilter || pStatusFilter);
     return (
       <div className="space-y-4">
+        {sectionError ? (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+            {sectionError}
+          </div>
+        ) : null}
         <FilterPanel>
           <FilterSearchRow
             value={pSearch}
             onChange={setPSearch}
             placeholder="Search employee name, code, email, or department..."
             right={
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await fetch("/api/v1/hrm/payrolls/generate", {
-                    method: "POST",
-                    credentials: "include",
-                    headers: {
-                      Accept: "application/json",
-                      "Content-Type": "application/json",
-                      "X-XSRF-TOKEN": hrmCsrf(),
-                    },
-                    body: JSON.stringify({ pay_month: payMonth }),
-                  });
-                  const b = await res.json().catch(() => null);
-                  if (res.ok) {
-                    notify(
-                      `Payroll generated for ${payMonth}: ${b?.data?.created ?? 0} created, ${b?.data?.updated ?? 0} updated.`,
-                    );
-                    await Promise.all([loadData(), onReload()]);
-                  } else {
-                    notify(b?.error?.message || "Could not generate monthly payroll.", "err");
-                  }
-                }}
-                className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
-              >
-                <Play size={13} /> Generate Monthly Payroll
-              </button>
+              canManage ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch("/api/v1/hrm/payrolls/generate", {
+                      method: "POST",
+                      credentials: "include",
+                      headers: {
+                        Accept: "application/json",
+                        "Content-Type": "application/json",
+                        "X-XSRF-TOKEN": hrmCsrf(),
+                      },
+                      body: JSON.stringify({ pay_month: payMonth }),
+                    });
+                    const b = await res.json().catch(() => null);
+                    if (res.ok) {
+                      notify(
+                        `Payroll generated for ${payMonth}: ${b?.data?.created ?? 0} created, ${b?.data?.updated ?? 0} updated.`,
+                      );
+                      await Promise.all([loadData(), onReload()]);
+                    } else {
+                      notify(b?.error?.message || b?.message || "Could not generate monthly payroll.", "err");
+                    }
+                  }}
+                  className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+                >
+                  <Play size={13} /> Generate Monthly Payroll
+                </button>
+              ) : null
             }
           />
 
@@ -702,7 +740,7 @@ export function HrmCompPanels({
                           >
                             <Printer size={13} />
                           </button>
-                          {p.status !== "paid" ? (
+                          {canManage && p.status !== "paid" ? (
                             <>
                               <button
                                 type="button"
@@ -721,26 +759,10 @@ export function HrmCompPanels({
                               </button>
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  const r = await fetch(`/api/v1/hrm/payrolls/${p.id}/mark-paid`, {
-                                    method: "POST",
-                                    credentials: "include",
-                                    headers: {
-                                      Accept: "application/json",
-                                      "Content-Type": "application/json",
-                                      "X-XSRF-TOKEN": hrmCsrf(),
-                                    },
-                                    body: JSON.stringify({
-                                      payment_method: "bank_transfer",
-                                      payment_reference: `PAY-${payMonth}`,
-                                    }),
-                                  });
-                                  if (r.ok) {
-                                    notify("Payroll marked as paid.");
-                                    await Promise.all([loadData(), onReload()]);
-                                  } else {
-                                    notify("Could not mark payroll as paid.", "err");
-                                  }
+                                onClick={() => {
+                                  setPayConfirmTarget(p);
+                                  setPayMethod("bank_transfer");
+                                  setPayRef(`PAY-${payMonth}-${p.employee_code || p.id.slice(0, 6)}`);
                                 }}
                                 className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                               >
@@ -784,7 +806,8 @@ export function HrmCompPanels({
                   notify("Payroll adjustments saved.");
                   await Promise.all([loadData(), onReload()]);
                 } else {
-                  notify("Could not save payroll adjustments.", "err");
+                  const errBody = await res.json().catch(() => null);
+                  notify(errBody?.error?.message || errBody?.message || "Could not save payroll adjustments.", "err");
                 }
               }}
               className="w-full max-w-sm rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4"
@@ -856,6 +879,116 @@ export function HrmCompPanels({
                   className="h-9 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink hover:opacity-95 cursor-pointer"
                 >
                   Save
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : null}
+
+        {/* Mark Payroll Paid Confirmation Modal */}
+        {payConfirmTarget ? (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+            <form
+              onSubmit={async (e: FormEvent) => {
+                e.preventDefault();
+                setMarkingPaid(true);
+                try {
+                  const r = await fetch(`/api/v1/hrm/payrolls/${payConfirmTarget.id}/mark-paid`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: {
+                      Accept: "application/json",
+                      "Content-Type": "application/json",
+                      "X-XSRF-TOKEN": hrmCsrf(),
+                    },
+                    body: JSON.stringify({
+                      payment_method: payMethod,
+                      payment_reference: payRef.trim() || `PAY-${payMonth}`,
+                    }),
+                  });
+                  const body = await r.json().catch(() => null);
+                  if (r.ok) {
+                    setPayConfirmTarget(null);
+                    notify(`Payroll marked as paid for ${payConfirmTarget.first_name}.`);
+                    await Promise.all([loadData(), onReload()]);
+                  } else {
+                    notify(body?.error?.message || body?.message || "Could not mark payroll as paid.", "err");
+                  }
+                } finally {
+                  setMarkingPaid(false);
+                }
+              }}
+              className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-start justify-between border-b border-line pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-ink">Confirm Payroll Payout</h3>
+                  <p className="mt-0.5 text-xs text-muted">
+                    {payConfirmTarget.first_name} {payConfirmTarget.last_name || ""} ({payConfirmTarget.employee_code}) · {payMonth}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPayConfirmTarget(null)}
+                  className="grid size-7 place-items-center rounded-full text-muted hover:bg-surface-muted hover:text-ink cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/35">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                  Net Take-Home Amount
+                </p>
+                <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-900 dark:text-emerald-100">
+                  {formatInr(payConfirmTarget.net_pay_paise)}
+                </p>
+                <p className="mt-1 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                  Marking as paid locks this payslip and records an immutable payroll disbursement audit entry.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <label className="block text-xs font-semibold text-ink">
+                  Payment Method
+                  <select
+                    value={payMethod}
+                    onChange={(e) => setPayMethod(e.target.value)}
+                    className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-3 text-xs font-normal text-ink cursor-pointer"
+                  >
+                    <option value="bank_transfer">Bank Transfer (NEFT / IMPS)</option>
+                    <option value="upi">UPI</option>
+                    <option value="cash">Cash</option>
+                    <option value="cheque">Cheque</option>
+                  </select>
+                </label>
+                <label className="block text-xs font-semibold text-ink">
+                  Payment Reference / UTR
+                  <input
+                    value={payRef}
+                    onChange={(e) => setPayRef(e.target.value)}
+                    placeholder={`PAY-${payMonth}`}
+                    className="mt-1 h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-line pt-3">
+                <button
+                  type="button"
+                  disabled={markingPaid}
+                  onClick={() => setPayConfirmTarget(null)}
+                  className="h-9 rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={markingPaid}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 size={13} />
+                  {markingPaid ? "Recording..." : "Confirm & Mark Paid"}
                 </button>
               </div>
             </form>
@@ -941,19 +1074,26 @@ export function HrmCompPanels({
   const hasContractFilters = Boolean(cSearch.trim() || cTypeFilter || cStatusFilter);
   return (
     <div className="space-y-4">
+      {sectionError ? (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+          {sectionError}
+        </div>
+      ) : null}
       <FilterPanel>
         <FilterSearchRow
           value={cSearch}
           onChange={setCSearch}
           placeholder="Search contract #, title, employee name, or code..."
           right={
-            <button
-              type="button"
-              onClick={openAddContract}
-              className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
-            >
-              <Plus size={14} /> Add Contract
-            </button>
+            canManage ? (
+              <button
+                type="button"
+                onClick={openAddContract}
+                className="inline-flex h-9.5 items-center gap-1.5 rounded-xl bg-accent-btn px-4 text-xs font-semibold text-accent-ink shadow-xs hover:opacity-95 cursor-pointer"
+              >
+                <Plus size={14} /> Add Contract
+              </button>
+            ) : null
           }
         />
 
@@ -1058,45 +1198,50 @@ export function HrmCompPanels({
                       {formatInr(c.compensation_paise)}
                     </td>
                     <td className="px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditContract(c)}
-                          title="Edit Contract"
-                          aria-label="Edit Contract"
-                          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
-                        >
-                          <Edit2 size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const confirmed = await confirmAction({
-                              title: "Delete contract?",
-                              message: `Delete contract ${c.contract_number}?`,
-                              confirmLabel: "Delete",
-                              tone: "danger",
-                            });
-                            if (!confirmed) return;
-                            const r = await fetch(`/api/v1/hrm/contracts/${c.id}`, {
-                              method: "DELETE",
-                              credentials: "include",
-                              headers: { "X-XSRF-TOKEN": hrmCsrf() },
-                            });
-                            if (r.ok) {
-                              notify("Contract removed.");
-                              await Promise.all([loadData(), onReload()]);
-                            } else {
-                              notify("Could not remove contract.", "err");
-                            }
-                          }}
-                          title="Delete Contract"
-                          aria-label="Delete Contract"
-                          className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
+                      {canManage ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditContract(c)}
+                            title="Edit Contract"
+                            aria-label="Edit Contract"
+                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-accent hover:bg-accent-soft cursor-pointer"
+                          >
+                            <Edit2 size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const confirmed = await confirmAction({
+                                title: "Delete contract?",
+                                message: `Delete contract ${c.contract_number}?`,
+                                confirmLabel: "Delete",
+                                tone: "danger",
+                              });
+                              if (!confirmed) return;
+                              const r = await fetch(`/api/v1/hrm/contracts/${c.id}`, {
+                                method: "DELETE",
+                                credentials: "include",
+                                headers: { Accept: "application/json", "X-XSRF-TOKEN": hrmCsrf() },
+                              });
+                              if (r.ok) {
+                                notify("Contract removed.");
+                                await Promise.all([loadData(), onReload()]);
+                              } else {
+                                const errBody = await r.json().catch(() => null);
+                                notify(errBody?.error?.message || errBody?.message || "Could not remove contract.", "err");
+                              }
+                            }}
+                            title="Delete Contract"
+                            aria-label="Delete Contract"
+                            className="grid size-8 place-items-center rounded-lg border border-line bg-surface text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-muted">View only</span>
+                      )}
                     </td>
                   </tr>
                 ))

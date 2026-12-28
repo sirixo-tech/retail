@@ -1,6 +1,5 @@
 import type { NavGroup, NavItem } from "@selfx/ui";
 import {
-  Activity,
   Award,
   BarChart3,
   Boxes,
@@ -173,7 +172,7 @@ export const CANONICAL_SIDEBAR_ITEMS: readonly CanonicalSidebarItemMeta[] = [
     description: "Branches, staff directory, and role permissions",
     icon: UserCog,
     defaultGroupId: "team",
-    moduleKey: "branches",
+    moduleKey: null,
     childCount: 3,
     isCore: false,
   },
@@ -219,23 +218,13 @@ export const CANONICAL_SIDEBAR_ITEMS: readonly CanonicalSidebarItemMeta[] = [
     isCore: false,
   },
   {
-    href: "/activity",
-    label: "Activity",
-    description: "Workspace audit log across sales, stock, and team",
-    icon: Activity,
-    defaultGroupId: "system",
-    moduleKey: "activity",
-    childCount: 0,
-    isCore: false,
-  },
-  {
     href: "/settings",
     label: "Settings",
-    description: "Store profile, hours, navigation, localization, and billing",
+    description: "Store profile, hours, navigation, localization, activity log, and billing",
     icon: Settings,
     defaultGroupId: "system",
     moduleKey: null,
-    childCount: 8,
+    childCount: 9,
     isCore: true,
   },
   {
@@ -261,7 +250,7 @@ export const DEFAULT_SIDEBAR_LAYOUT: SidebarLayoutConfig = {
     { id: "catalog", label: "Catalog", items: ["/products", "/inventory"] },
     { id: "growth", label: "Growth", items: ["/customers", "/loyalty", "/marketing", "/franchises"] },
     { id: "team", label: "Team", items: ["/branches", "/hrm/company", "/attendance"] },
-    { id: "system", label: "System", items: ["/printers", "/reports", "/activity", "/settings", "/support"] },
+    { id: "system", label: "System", items: ["/printers", "/reports", "/settings", "/support"] },
   ],
   hidden_items: [],
 };

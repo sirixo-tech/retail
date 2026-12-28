@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { offsetDateIST } from "@selfx/types";
 import { SettingsToggleRow, notify } from "@selfx/ui";
 import type { WooIntegrationData } from "./woocommerce-view";
 
@@ -274,10 +275,8 @@ export function ShopifyIntegrationView({
       activity14d.length > 0
         ? activity14d
         : Array.from({ length: 14 }, (_, idx) => {
-            const d = new Date();
-            d.setDate(d.getDate() - (13 - idx));
             return {
-              date: d.toISOString().slice(0, 10),
+              date: offsetDateIST(-(13 - idx)),
               runs: 0,
               records_synced: 0,
             };

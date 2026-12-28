@@ -556,6 +556,7 @@ class ApiContractFreezeTest extends TestCase
             '/\$\{([^}]+)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)/',
             static function (array $m) use ($sampleUuid): string {
                 $var = strtolower($m[1] !== '' ? $m[1] : ($m[2] ?? ''));
+                $var = str_replace('uri.encodecomponent', '', $var);
                 if (str_contains($var, 'report')) {
                     return 'sales';
                 }

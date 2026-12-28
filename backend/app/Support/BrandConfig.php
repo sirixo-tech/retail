@@ -23,6 +23,12 @@ use Illuminate\Support\Facades\Schema;
  */
 class BrandConfig
 {
+    /** @var list<string> */
+    public const UI_STYLES = ['classic', 'liquid_glass'];
+
+    /** @var list<string> */
+    public const FONT_PRESETS = ['inter', 'plus_jakarta', 'dm_sans', 'sf_pro_system'];
+
     private const RESERVED_SUBDOMAINS = [
         'www', 'admin', 'superadmin', 'console', 'app', 'api', 'shop', 'store', 'org',
         'mail', 'smtp', 'cdn', 'static', 'assets', 'media', 'docs', 'status', 'support',
@@ -57,7 +63,8 @@ class BrandConfig
      *   tenant_id: ?string,
      *   tenant_slug: ?string,
      *   tenant_kind: ?string,
-     *   canonical_path: ?string
+     *   canonical_path: ?string,
+     *   user_app_appearance: array{ui_style: string, font_preset: string, allow_user_override: bool}
      * }
      */
     public function resolve(?Request $request = null, ?string $hostOverride = null): array
@@ -65,6 +72,7 @@ class BrandConfig
         $mode = (string) config('deployment.mode', 'saas');
         $rawHost = $hostOverride ?? ($request?->getHost() ?? '');
         $host = $this->normalizeHost($rawHost);
+        $userAppAppearance = self::userAppAppearance();
 
         // 1. Verified Custom Domain OR Active Platform Subdomain match
         if ($host !== '' && ! $this->isPrimarySaasHost($host) && Schema::hasTable('tenants')) {
@@ -119,6 +127,7 @@ class BrandConfig
                     'tenant_slug' => (string) $tenant->slug,
                     'tenant_kind' => $kind,
                     'canonical_path' => ($kind === 'organization' ? '/org/' : '/store/').$tenant->slug,
+                    'user_app_appearance' => $userAppAppearance,
                 ];
             }
         }
@@ -159,6 +168,7 @@ class BrandConfig
                 'tenant_slug' => null,
                 'tenant_kind' => null,
                 'canonical_path' => null,
+                'user_app_appearance' => $userAppAppearance,
             ];
         }
 
@@ -191,7 +201,62 @@ class BrandConfig
             'tenant_slug' => null,
             'tenant_kind' => null,
             'canonical_path' => null,
+            'user_app_appearance' => $userAppAppearance,
         ];
+    }
+
+    /**
+     * Validate and sanitize `user_app_appearance` settings.
+     * Defaults strictly preserve the classic look (`ui_style: classic`, `font_preset: inter`, `allow_user_override: true`).
+     *
+     * @return array{ui_style: string, font_preset: string, allow_user_override: bool}
+     */
+    public static function sanitizeUserAppAppearance(mixed $raw): array
+    {
+        $cfg = is_array($raw) ? $raw : [];
+
+        $uiStyle = is_string($cfg['ui_style'] ?? null)
+            ? strtolower(trim($cfg['ui_style']))
+            : 'classic';
+        if (! in_array($uiStyle, self::UI_STYLES, true)) {
+            $uiStyle = 'classic';
+        }
+
+        $fontPreset = is_string($cfg['font_preset'] ?? null)
+            ? strtolower(trim($cfg['font_preset']))
+            : 'inter';
+        if (! in_array($fontPreset, self::FONT_PRESETS, true)) {
+            $fontPreset = 'inter';
+        }
+
+        if (array_key_exists('allow_user_override', $cfg)) {
+            $parsedBool = filter_var($cfg['allow_user_override'], FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            $allowUserOverride = $parsedBool !== null ? $parsedBool : (bool) $cfg['allow_user_override'];
+        } else {
+            $allowUserOverride = true;
+        }
+
+        return [
+            'ui_style' => $uiStyle,
+            'font_preset' => $fontPreset,
+            'allow_user_override' => $allowUserOverride,
+        ];
+    }
+
+    /**
+     * Resolve active platform `user_app_appearance` config from `PlatformConfig`.
+     *
+     * @return array{ui_style: string, font_preset: string, allow_user_override: bool}
+     */
+    public static function userAppAppearance(): array
+    {
+        try {
+            $stored = PlatformConfig::all()['user_app_appearance'] ?? null;
+
+            return self::sanitizeUserAppAppearance($stored);
+        } catch (\Throwable) {
+            return self::sanitizeUserAppAppearance(null);
+        }
     }
 
     /**

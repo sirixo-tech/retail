@@ -7,7 +7,9 @@ use App\Modules\Printing\Enums\DocumentKind;
 use App\Modules\Printing\Exceptions\TemplateCompilationException;
 use App\Modules\Printing\Services\TemplateCompiler;
 use App\Modules\Printing\Services\TemplateRepository;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -69,8 +71,28 @@ class TemplateController
             // Validate locked blocks on tax documents
             $this->compiler->validateLockedBlocks($blockTemplate, $kindEnum);
 
+            $previous = $this->repository->getActiveTemplate($tenantId, $kindEnum, $locale);
+            $beforeContent = is_array($previous?->content ?? null)
+                ? $previous->content
+                : (is_object($previous) && method_exists($previous, 'toArray') ? $previous->toArray() : []);
+
             $userId = $request->user()?->id;
             $saved = $this->repository->saveTenantVersion($tenantId, $kindEnum, $locale, $blockTemplate, $userId);
+
+            $diff = SettingsDiffHelper::diff($beforeContent, $data['content']);
+            ActivityLogger::record(
+                tenantId: (string) $tenantId,
+                actorId: $userId ? (string) $userId : null,
+                module: 'devices',
+                action: 'print_template.updated',
+                entityType: 'document_template',
+                entityId: isset($saved->id) ? (string) $saved->id : (string) $tenantId,
+                entityLabel: $kind.' ('.$locale.')',
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: ['kind' => $kind, 'locale' => $locale],
+                request: $request,
+            );
 
             return ApiResponse::ok($saved);
         } catch (TemplateCompilationException $e) {

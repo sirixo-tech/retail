@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, PageHeader } from "@selfx/ui";
-import { formatInr } from "@selfx/types";
+import { formatDateIST, formatDateTimeIST, formatInr } from "@selfx/types";
 import {
   AlertCircle,
   ArrowRight,
@@ -121,6 +121,8 @@ type ReturnsKpis = {
   approved?: number;
   rejected?: number;
   refunded?: number;
+  closed?: number;
+  cancelled?: number;
   pending_review?: number;
   approved_awaiting_inspection?: number;
   refunded_completed?: number;
@@ -162,27 +164,11 @@ function parseEvidenceUrls(raw?: string[] | string | null): string[] {
 }
 
 function formatDateTime(iso?: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return formatDateTimeIST(iso);
 }
 
 function formatShortDate(iso?: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDateIST(iso);
 }
 
 function formatRequestType(type?: string | null): { label: string; cls: string } {
@@ -403,7 +389,7 @@ export default function ReturnsManagerPage() {
   // View mode (Card view default, matching Orders) + Filters
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [statusFilter, setStatusFilter] = useState<
-    "all" | "requested" | "approved" | "inspected" | "refunded" | "rejected"
+    "all" | "requested" | "approved" | "inspected" | "refunded" | "closed" | "rejected" | "cancelled"
   >("all");
   const [requestTypeFilter, setRequestTypeFilter] = useState<"all" | ReturnRequestType>("all");
   const [refundMethodFilter, setRefundMethodFilter] = useState<"all" | RefundMethodValue>("all");
@@ -737,11 +723,20 @@ export default function ReturnsManagerPage() {
   const visibleReturns = useMemo(() => {
     return returnsList.filter((r) => {
       const st = (r.status || "").toLowerCase();
+      const rs = (r.refund_status || "").toLowerCase();
       if (statusFilter === "requested" && st !== "requested" && st !== "pending") return false;
       if (statusFilter === "approved" && st !== "approved") return false;
       if (statusFilter === "inspected" && st !== "inspected") return false;
-      if (statusFilter === "refunded" && !["refunded", "closed", "completed", "replaced"].includes(st)) return false;
-      if (statusFilter === "rejected" && st !== "rejected" && st !== "cancelled") return false;
+      if (
+        statusFilter === "refunded" &&
+        !["refunded", "closed", "completed", "replaced"].includes(st) &&
+        rs !== "refunded"
+      ) {
+        return false;
+      }
+      if (statusFilter === "closed" && st !== "closed") return false;
+      if (statusFilter === "rejected" && st !== "rejected") return false;
+      if (statusFilter === "cancelled" && st !== "cancelled") return false;
 
       const rt = (r.request_type || "return_refund").toLowerCase();
       if (requestTypeFilter !== "all" && rt !== requestTypeFilter) return false;
@@ -786,12 +781,20 @@ export default function ReturnsManagerPage() {
       refunded:
         serverKpis?.refunded ??
         serverKpis?.refunded_completed ??
-        src.filter((r) =>
-          ["refunded", "closed", "completed", "replaced"].includes((r.status || "").toLowerCase()),
+        src.filter(
+          (r) =>
+            ["refunded", "closed", "completed", "replaced"].includes((r.status || "").toLowerCase()) ||
+            (r.refund_status || "").toLowerCase() === "refunded",
         ).length,
+      closed:
+        serverKpis?.closed ??
+        src.filter((r) => (r.status || "").toLowerCase() === "closed").length,
       rejected:
         serverKpis?.rejected ??
-        src.filter((r) => ["rejected", "cancelled"].includes((r.status || "").toLowerCase())).length,
+        src.filter((r) => (r.status || "").toLowerCase() === "rejected").length,
+      cancelled:
+        serverKpis?.cancelled ??
+        src.filter((r) => (r.status || "").toLowerCase() === "cancelled").length,
     };
   }, [allReturnsSnapshot, returnsList, serverKpis]);
 
@@ -1137,7 +1140,9 @@ export default function ReturnsManagerPage() {
                 { id: "approved", label: "Approved", count: statusCounts.approved },
                 { id: "inspected", label: "Inspected", count: statusCounts.inspected },
                 { id: "refunded", label: "Refunded", count: statusCounts.refunded },
+                { id: "closed", label: "Closed", count: statusCounts.closed },
                 { id: "rejected", label: "Rejected", count: statusCounts.rejected },
+                { id: "cancelled", label: "Cancelled", count: statusCounts.cancelled },
               ] as const
             ).map((tab) => {
               const active = statusFilter === tab.id;

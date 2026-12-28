@@ -53,7 +53,7 @@ class TenantNavigationController extends Controller
                 ['id' => 'catalog', 'label' => 'Catalog', 'items' => ['/products', '/inventory']],
                 ['id' => 'growth', 'label' => 'Growth', 'items' => ['/customers', '/loyalty', '/marketing', '/franchises']],
                 ['id' => 'team', 'label' => 'Team', 'items' => ['/branches', '/hrm/company', '/attendance']],
-                ['id' => 'system', 'label' => 'System', 'items' => ['/printers', '/reports', '/activity', '/settings', '/support']],
+                ['id' => 'system', 'label' => 'System', 'items' => ['/printers', '/reports', '/settings', '/support']],
             ],
             'hidden_items' => [],
         ];

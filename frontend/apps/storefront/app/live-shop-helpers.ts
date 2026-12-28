@@ -111,8 +111,8 @@ export function computeVerificationCode(orderNumber?: string, id?: string): stri
   return lastFour.length === 4 ? lastFour : lastFour.padStart(4, "0");
 }
 
-export function openTrackingOrder(orders: { status?: string }[]) {
-  return orders.find((order) => !isOrderFinished(order.status)) ?? null;
+export function openTrackingOrder(orders: { status?: string; delivery_status?: string | null }[]) {
+  return orders.find((order) => !isOrderFinished(order.status, order.delivery_status)) ?? null;
 }
 
 export function productImageFor(item: StorefrontProduct): string | null {

@@ -78,7 +78,7 @@ class V17TenantNavigationLayoutTest extends TestCase
         $this->assertCount(6, $fromNull['groups']);
         $this->assertSame(['main', 'sales', 'catalog', 'growth', 'team', 'system'], array_column($fromNull['groups'], 'id'));
         $this->assertSame([], $fromNull['hidden_items']);
-        $this->assertCount(19, TenantNavigationController::knownItemHrefs());
+        $this->assertCount(18, TenantNavigationController::knownItemHrefs());
     }
 
     public function test_normalize_layout_strips_locked_items_deduplicates_cleans_labels_and_appends_missing_items(): void
@@ -156,7 +156,7 @@ class V17TenantNavigationLayoutTest extends TestCase
             'groups' => [
                 ['id' => 'daily-ops', 'label' => 'Daily Ops', 'items' => ['/', '/orders', '/pos-terminals', '/online-store', '/fleet']],
                 ['id' => 'stock-catalog', 'label' => 'Stock & Catalog', 'items' => ['/products', '/inventory']],
-                ['id' => 'back-office', 'label' => 'Back Office', 'items' => ['/customers', '/loyalty', '/marketing', '/franchises', '/branches', '/hrm/company', '/attendance', '/printers', '/reports', '/activity', '/settings', '/support']],
+                ['id' => 'back-office', 'label' => 'Back Office', 'items' => ['/customers', '/loyalty', '/marketing', '/franchises', '/branches', '/hrm/company', '/attendance', '/printers', '/reports', '/settings', '/support']],
             ],
             'hidden_items' => ['/', '/settings', '/marketing', '/franchises'],
         ];

@@ -3,6 +3,7 @@
 import { BellRing, Loader2, Plus, Printer, RefreshCw, Send, Settings, ShieldCheck, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { formatDateTimeIST } from "@selfx/types";
 import { StickySettingsSaveBar, notify } from "@selfx/ui";
 import {
   DEFAULT_REPORT_PREFERENCES,
@@ -608,7 +609,7 @@ export default function ReportSettingsPage() {
                         </span>
                       </td>
                       <td className="px-4 py-2.5 text-muted">
-                        {s.next_run_at ? new Date(s.next_run_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "Scheduled"}
+                        {s.next_run_at ? formatDateTimeIST(s.next_run_at) : "Scheduled"}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1.5">

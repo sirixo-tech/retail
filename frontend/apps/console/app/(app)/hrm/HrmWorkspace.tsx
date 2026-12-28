@@ -88,6 +88,9 @@ export type HrmShift = {
   start_time: string;
   end_time: string;
   grace_minutes: number;
+  min_shift_minutes?: number | null;
+  early_clockout_grace_minutes?: number;
+  lock_clockout_until_shift_end?: boolean;
   weekly_schedule: string[];
   status: string;
 };
@@ -108,7 +111,8 @@ export type HrmEmployee = {
   designation_id?: string | null;
   office_shift_id?: string | null;
   store_id?: string | null;
-  role_name: string;
+  role_name?: string | null;
+  role_assigned?: boolean;
   employment_type: string;
   base_salary_paise: number;
   address?: string | null;
@@ -185,7 +189,7 @@ const SECTION_META: Record<HrmSectionKey, { label: string; desc: string; icon: R
   },
   employees: {
     label: "Employees",
-    desc: "Onboard store staff with explicit login credentials and auto-sync them to Team & Permissions.",
+    desc: "Onboard staff with HR details and assign Console/POS roles in Team → Staff.",
     icon: <Users size={20} />,
   },
   attendance: {
@@ -228,6 +232,8 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
   const [employees, setEmployees] = useState<HrmEmployee[]>([]);
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [activeStoreId, setActiveStoreId] = useState("");
+  const [canManage, setCanManage] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const notify = useCallback((text: string, kind: "ok" | "err" = "ok") => {
     if (kind === "err") globalNotify.error(text);
@@ -235,43 +241,77 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
   }, []);
 
   const reloadRefs = useCallback(async () => {
-    const [compRes, deptRes, desRes, shRes, empRes, stRes] = await Promise.all([
-      fetch("/api/v1/hrm/companies", { credentials: "include", headers: { Accept: "application/json" } }),
-      fetch("/api/v1/hrm/departments", { credentials: "include", headers: { Accept: "application/json" } }),
-      fetch("/api/v1/hrm/designations", { credentials: "include", headers: { Accept: "application/json" } }),
-      fetch("/api/v1/hrm/shifts", { credentials: "include", headers: { Accept: "application/json" } }),
-      fetch("/api/v1/hrm/employees", { credentials: "include", headers: { Accept: "application/json" } }),
-      fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }),
-    ]);
+    setLoadError(null);
+    try {
+      const [meRes, compRes, deptRes, desRes, shRes, empRes, stRes] = await Promise.all([
+        fetch("/api/v1/auth/staff/me", { credentials: "include", headers: { Accept: "application/json" } }).catch(() => null),
+        fetch("/api/v1/hrm/companies", { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch("/api/v1/hrm/departments", { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch("/api/v1/hrm/designations", { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch("/api/v1/hrm/shifts", { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch("/api/v1/hrm/employees", { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }),
+      ]);
 
-    if (compRes.ok) {
-      const b = await compRes.json();
-      setCompanies(Array.isArray(b?.data) ? b.data : []);
-    }
-    if (deptRes.ok) {
-      const b = await deptRes.json();
-      setDepartments(Array.isArray(b?.data) ? b.data : []);
-    }
-    if (desRes.ok) {
-      const b = await desRes.json();
-      setDesignations(Array.isArray(b?.data) ? b.data : []);
-    }
-    if (shRes.ok) {
-      const b = await shRes.json();
-      setShifts(Array.isArray(b?.data) ? b.data : []);
-    }
-    if (empRes.ok) {
-      const b = await empRes.json();
-      setEmployees(Array.isArray(b?.data) ? b.data : []);
-    }
-    if (stRes.ok) {
-      const b = await stRes.json();
-      const loadedStores: StoreOption[] = b?.data?.stores ?? [];
-      setStores(loadedStores);
-      setActiveStoreId((prev) => {
-        if (prev && loadedStores.some((s) => s.id === prev)) return prev;
-        return (loadedStores.find((s) => s.is_default) ?? loadedStores[0])?.id ?? "";
-      });
+      if (meRes && meRes.ok) {
+        const meBody = await meRes.json().catch(() => null);
+        const me = meBody?.data ?? meBody;
+        const perms: string[] = Array.isArray(me?.permissions) ? me.permissions : [];
+        const isOwner = Boolean(me?.is_owner || me?.role === "owner" || perms.includes("*"));
+        setCanManage(isOwner || perms.includes("hrm.manage") || perms.includes("staff.manage"));
+      }
+
+      const errors: string[] = [];
+      async function readErr(res: Response, fallback: string) {
+        const b = await res.json().catch(() => null);
+        errors.push(b?.error?.message || b?.message || fallback);
+      }
+
+      if (compRes.ok) {
+        const b = await compRes.json();
+        setCompanies(Array.isArray(b?.data) ? b.data : []);
+      } else {
+        await readErr(compRes, "Failed to load companies.");
+      }
+      if (deptRes.ok) {
+        const b = await deptRes.json();
+        setDepartments(Array.isArray(b?.data) ? b.data : []);
+      } else {
+        await readErr(deptRes, "Failed to load departments.");
+      }
+      if (desRes.ok) {
+        const b = await desRes.json();
+        setDesignations(Array.isArray(b?.data) ? b.data : []);
+      } else {
+        await readErr(desRes, "Failed to load designations.");
+      }
+      if (shRes.ok) {
+        const b = await shRes.json();
+        setShifts(Array.isArray(b?.data) ? b.data : []);
+      } else {
+        await readErr(shRes, "Failed to load shifts.");
+      }
+      if (empRes.ok) {
+        const b = await empRes.json();
+        setEmployees(Array.isArray(b?.data) ? b.data : []);
+      } else {
+        await readErr(empRes, "Failed to load employees.");
+      }
+      if (stRes.ok) {
+        const b = await stRes.json();
+        const loadedStores: StoreOption[] = b?.data?.stores ?? [];
+        setStores(loadedStores);
+        setActiveStoreId((prev) => {
+          if (prev && loadedStores.some((s) => s.id === prev)) return prev;
+          return (loadedStores.find((s) => s.is_default) ?? loadedStores[0])?.id ?? "";
+        });
+      }
+
+      if (errors.length > 0) {
+        setLoadError(errors[0]);
+      }
+    } catch {
+      setLoadError("Network error while loading HRM data.");
     }
   }, []);
 
@@ -310,6 +350,12 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
         }
       />
 
+      {loadError ? (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+          {loadError}
+        </div>
+      ) : null}
+
       {/* Active Section Panel */}
       {section === "company" ||
       section === "departments" ||
@@ -321,6 +367,7 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
           departments={departments}
           designations={designations}
           shifts={shifts}
+          canManage={canManage}
           onReload={reloadRefs}
           notify={notify}
         />
@@ -335,6 +382,7 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
           shifts={shifts}
           employees={employees}
           stores={stores}
+          canManage={canManage}
           onReload={reloadRefs}
           notify={notify}
         />
@@ -346,6 +394,7 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
           companies={companies}
           departments={departments}
           employees={employees}
+          canManage={canManage}
           onReload={reloadRefs}
           notify={notify}
         />
@@ -358,6 +407,7 @@ export function HrmWorkspace({ section }: { section: HrmSectionKey }) {
             storeName={activeStore.name}
             storeCode={activeStore.code}
             stores={stores}
+            canManage={canManage}
             onChangeStore={(id) => setActiveStoreId(id)}
             active
           />

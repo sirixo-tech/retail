@@ -7,7 +7,9 @@ use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Support\TerminalHealthService;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Tenancy\Models\Store;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use App\Support\UrlResolver;
 use Illuminate\Http\JsonResponse;
@@ -412,6 +414,27 @@ class TerminalController
             'updated_at' => now(),
         ]);
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'terminal.created',
+            entityType: 'terminal',
+            entityId: $id,
+            entityLabel: $data['name'].' ('.$code.')',
+            after: [
+                'name' => $data['name'],
+                'code' => $code,
+                'kind' => $kind,
+                'has_pin' => ! empty($data['pin']),
+                'auto_lock_enabled' => $autoLockEnabled,
+                'auto_lock_minutes' => $autoLockMinutes,
+                'receipt_printer_id' => $receiptPrinterId,
+            ],
+            request: $request,
+            storeId: (string) $store->id,
+        );
+
         return ApiResponse::ok([
             'id' => $id,
             'store_id' => $tenantId,
@@ -507,6 +530,40 @@ class TerminalController
         }
 
         $fresh = DB::table('counters')->where('id', $counterId)->first();
+        $beforeTerm = [
+            'name' => $counter->name ?? null,
+            'code' => $counter->code ?? null,
+            'status' => $counter->status ?? null,
+            'kind' => $counter->kind ?? 'pos',
+            'has_pin' => ! empty($counter->pin_hash),
+            'receipt_printer_id' => $counter->receipt_printer_id ?? null,
+            'auto_lock_enabled' => (bool) ($counter->auto_lock_enabled ?? false),
+            'auto_lock_minutes' => (int) ($counter->auto_lock_minutes ?? 5),
+        ];
+        $afterTerm = [
+            'name' => $fresh?->name ?? null,
+            'code' => $fresh?->code ?? null,
+            'status' => $fresh?->status ?? null,
+            'kind' => $fresh?->kind ?? 'pos',
+            'has_pin' => ! empty($fresh?->pin_hash),
+            'receipt_printer_id' => $fresh?->receipt_printer_id ?? null,
+            'auto_lock_enabled' => (bool) ($fresh?->auto_lock_enabled ?? false),
+            'auto_lock_minutes' => (int) ($fresh?->auto_lock_minutes ?? 5),
+        ];
+        $termDiff = SettingsDiffHelper::diff($beforeTerm, $afterTerm);
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'terminal.updated',
+            entityType: 'terminal',
+            entityId: $counterId,
+            entityLabel: (string) (($fresh?->name ?? $counter->name).' ('.($fresh?->code ?? $counter->code).')'),
+            before: $termDiff['before'],
+            after: $termDiff['after'],
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok([
             'id' => $counterId,
@@ -550,6 +607,21 @@ class TerminalController
                 'ip_address' => $request->ip(),
             ]);
 
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'pos',
+                action: 'terminal.pin_cleared',
+                entityType: 'terminal',
+                entityId: $counterId,
+                entityLabel: (string) ($counter->name.' ('.$counter->code.')'),
+                before: ['has_pin' => ! empty($counter->pin_hash)],
+                after: ['has_pin' => false],
+                severity: 'warning',
+                request: $request,
+                storeId: $storeId,
+            );
+
             return ApiResponse::ok([
                 'id' => $counterId,
                 'has_pin' => false,
@@ -577,6 +649,21 @@ class TerminalController
             'device_name' => $counter->device_name ?? null,
             'ip_address' => $request->ip(),
         ]);
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'terminal.pin_updated',
+            entityType: 'terminal',
+            entityId: $counterId,
+            entityLabel: (string) ($counter->name.' ('.$counter->code.')'),
+            before: ['has_pin' => ! empty($counter->pin_hash)],
+            after: ['has_pin' => true],
+            severity: 'warning',
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok([
             'id' => $counterId,
@@ -670,6 +757,7 @@ class TerminalController
             $incoming = [];
         }
 
+        $beforeKiosk = self::resolveKioskSettings($store);
         $settings = is_array($store->settings) ? $store->settings : [];
         $mergedKiosk = array_replace_recursive(
             self::defaultKioskSettings($store),
@@ -726,6 +814,23 @@ class TerminalController
         $store->settings = $settings;
         $store->save();
 
+        $kioskDiff = SettingsDiffHelper::diff($beforeKiosk, self::resolveKioskSettings($store));
+        if ($kioskDiff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'kiosk.settings_updated',
+                entityType: 'kiosk_settings',
+                entityId: (string) $store->id,
+                entityLabel: (string) $store->name,
+                before: $kioskDiff['before'],
+                after: $kioskDiff['after'],
+                request: $request,
+                storeId: (string) $store->id,
+            );
+        }
+
         return ApiResponse::ok([
             'saved' => true,
             'store_id' => $tenantId,
@@ -747,6 +852,11 @@ class TerminalController
             return ApiResponse::error('resource.not_found', 'Terminal not found.', 404);
         }
 
+        $deletedMeta = [
+            'name' => $terminalDevice->name ?? null,
+            'code' => $terminalDevice->code ?? null,
+            'kind' => $terminalDevice->kind ?? 'pos',
+        ];
         $terminalDevice->revokeAllTokens();
 
         $deleted = DB::table('counters')
@@ -758,6 +868,20 @@ class TerminalController
         if (! $deleted) {
             return ApiResponse::error('resource.not_found', 'Terminal not found.', 404);
         }
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'terminal.deleted',
+            entityType: 'terminal',
+            entityId: $counterId,
+            entityLabel: (string) (($deletedMeta['name'] ?? 'Terminal').' ('.($deletedMeta['code'] ?? '').')'),
+            before: $deletedMeta,
+            severity: 'warning',
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok(['deleted' => true]);
     }
@@ -819,6 +943,19 @@ class TerminalController
                 'ip_address' => $request->ip(),
                 'reason' => 'Paired via Web Console',
             ]);
+
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'pos',
+                action: $wasPaired ? 'terminal.repaired' : 'terminal.paired',
+                entityType: 'terminal',
+                entityId: $counterId,
+                entityLabel: (string) ($counter->name.' ('.$counter->code.')'),
+                after: ['device_name' => $finalDeviceName, 'kind' => $counter->kind ?? 'pos'],
+                request: $request,
+                storeId: $storeId,
+            );
 
             return ApiResponse::ok([
                 'paired' => true,
@@ -910,6 +1047,21 @@ class TerminalController
                 ->orWhere('name', 'like', 'kiosk:'.$counterId.'%')
                 ->delete();
         }
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'pos',
+            action: 'terminal.unpaired',
+            entityType: 'terminal',
+            entityId: $counterId,
+            entityLabel: (string) ($counter ? ($counter->name.' ('.$counter->code.')') : $counterId),
+            before: ['device_name' => $counter->device_name ?? null],
+            after: ['paired' => false],
+            severity: 'warning',
+            request: $request,
+            storeId: $storeId,
+        );
 
         return ApiResponse::ok(['unpaired' => true]);
     }

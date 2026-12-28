@@ -11,6 +11,7 @@ use App\Modules\Tenancy\Support\FranchiseAccess;
 use App\Support\ActiveItemPrice;
 use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
+use App\Support\SettingsDiffHelper;
 use App\Support\Tenancy\TenantContext;
 use App\Support\TenantSettings;
 use App\Support\UrlResolver;
@@ -679,6 +680,20 @@ class StoreController
             return $result;
         }
 
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'settings',
+            action: 'store.created',
+            entityType: 'store',
+            entityId: (string) $result->id,
+            entityLabel: (string) $result->name,
+            after: $this->auditSnapshot($result, $tenantId),
+            metadata: ['location_role' => $result->location_role, 'code' => $result->code],
+            request: $request,
+            storeId: (string) $result->id,
+        );
+
         return ApiResponse::ok($result, 201);
     }
 
@@ -793,6 +808,8 @@ class StoreController
             ? ($data['location_role'] === 'dark_store' ? 'warehouse' : (string) $data['location_role'])
             : $currentRole;
         $roleChanging = $targetRole !== $currentRole;
+
+        $beforeSnapshot = $this->auditSnapshot($store, $tenantId);
 
         if (! empty($data['is_default'])) {
             Store::query()->where('tenant_id', $tenantId)->where('id', '!=', $store->id)->update(['is_default' => false]);
@@ -1017,7 +1034,84 @@ class StoreController
             $this->syncWarehouseLinks($tenantId, (string) $store->id, $nextLinks);
         }
 
-        return ApiResponse::ok($store->fresh());
+        $freshStore = $store->fresh() ?? $store;
+        $afterSnapshot = $this->auditSnapshot($freshStore, $tenantId);
+        $diff = SettingsDiffHelper::diff($beforeSnapshot, $afterSnapshot);
+        if ($diff['changes'] !== []) {
+            ActivityLogger::record(
+                tenantId: $tenantId,
+                actorId: $request->user()?->id ? (string) $request->user()->id : null,
+                module: 'settings',
+                action: 'store.settings_updated',
+                entityType: 'store',
+                entityId: (string) $freshStore->id,
+                entityLabel: (string) $freshStore->name,
+                before: $diff['before'],
+                after: $diff['after'],
+                metadata: [
+                    'changed_fields' => array_column($diff['changes'], 'field'),
+                    'changed_count' => count($diff['changes']),
+                ],
+                request: $request,
+                storeId: (string) $freshStore->id,
+            );
+        }
+
+        return ApiResponse::ok($freshStore);
+    }
+
+    /**
+     * Build a comprehensive, diffable snapshot of all store attributes and nested settings.
+     *
+     * @return array<string, mixed>
+     */
+    private function auditSnapshot(Store $store, string $tenantId): array
+    {
+        $snapshot = [
+            'name' => $store->name,
+            'code' => $store->code,
+            'public_slug' => $store->public_slug,
+            'gstin' => $store->gstin,
+            'address_line' => $store->address_line,
+            'city' => $store->city,
+            'state_code' => $store->state_code,
+            'pincode' => $store->pincode,
+            'lat' => $store->lat !== null ? (float) $store->lat : null,
+            'lng' => $store->lng !== null ? (float) $store->lng : null,
+            'location_role' => $store->location_role,
+            'warehouse_type' => $store->warehouse_type,
+            'accepts_online_orders' => (bool) ($store->accepts_online_orders ?? false),
+            'auto_approve_transfers' => (bool) ($store->auto_approve_transfers ?? false),
+            'service_radius_km' => $store->service_radius_km !== null ? (float) $store->service_radius_km : null,
+            'serviceable_pincodes' => $store->serviceable_pincodes,
+            'max_concurrent_orders' => $store->max_concurrent_orders !== null ? (int) $store->max_concurrent_orders : null,
+            'online_routing_priority' => $store->online_routing_priority !== null ? (int) $store->online_routing_priority : 100,
+            'service_area_notes' => $store->service_area_notes,
+            'legal_entity_id' => $store->legal_entity_id,
+            'timezone' => $store->timezone,
+            'gst_pricing_mode' => $store->gst_pricing_mode,
+            'round_to_rupee' => (bool) $store->round_to_rupee,
+            'status' => $store->status,
+            'is_default' => (bool) $store->is_default,
+        ];
+
+        $settings = is_array($store->settings) ? $store->settings : [];
+        if ($settings !== []) {
+            $snapshot['settings'] = $settings;
+        }
+
+        if ($store->location_role === 'warehouse' && Schema::hasTable('warehouse_store_links')) {
+            $snapshot['linked_store_ids'] = DB::table('warehouse_store_links')
+                ->where('tenant_id', $tenantId)
+                ->where('warehouse_id', $store->id)
+                ->orderBy('priority')
+                ->pluck('store_id')
+                ->map(fn ($id) => (string) $id)
+                ->values()
+                ->all();
+        }
+
+        return $snapshot;
     }
 
     /**

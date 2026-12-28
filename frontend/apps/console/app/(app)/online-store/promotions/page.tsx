@@ -33,10 +33,11 @@ import {
   formatRupeesNumber,
   mapRawItemToOption,
   PROMO_TYPE_META,
+  resolveEffectivePromoStatus,
   resolveLocationSummary,
-  resolvePromoStatus,
   resolveScopeTargetsSummary,
   summarizePromoRule,
+  type EffectivePromoStatus,
   type PromoChannel,
   type PromoStatus,
   type PromotionRecord,
@@ -54,7 +55,7 @@ export default function OnlineStorePromotionsPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | PromoType>("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | PromoStatus>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | EffectivePromoStatus>("all");
 
   // Catalog & location lookups for human-readable table summaries
   const [categories, setCategories] = useState<TargetOption[]>([]);
@@ -153,7 +154,12 @@ export default function OnlineStorePromotionsPage() {
 
   async function handleToggle(p: PromotionRecord) {
     try {
-      const res = await apiJson<{ id: string; is_active: boolean; status?: PromoStatus }>(
+      const res = await apiJson<{
+        id: string;
+        is_active: boolean;
+        status?: PromoStatus;
+        effective_status?: EffectivePromoStatus;
+      }>(
         `/api/v1/promotions/${encodeURIComponent(p.id)}/toggle`,
         { method: "POST", body: {} },
       );
@@ -162,11 +168,17 @@ export default function OnlineStorePromotionsPage() {
       setPromotions((prev) =>
         prev.map((row) =>
           row.id === p.id
-            ? { ...row, is_active: res.is_active, status: nextStatus }
+            ? {
+                ...row,
+                is_active: res.is_active,
+                status: nextStatus,
+                effective_status: res.effective_status ?? undefined,
+              }
             : row,
         ),
       );
       notify.success(`Promotion ${res.is_active ? "activated" : "paused"}.`);
+      void fetchPromotions();
     } catch (err) {
       notify.error(err instanceof Error ? err.message : "Failed to toggle promotion.");
     }
@@ -192,30 +204,39 @@ export default function OnlineStorePromotionsPage() {
 
   const counts = useMemo(() => {
     let active = 0;
+    let scheduled = 0;
     let draft = 0;
     let paused = 0;
+    let expired = 0;
+    let capReached = 0;
     let autoApplied = 0;
     let redemptions = 0;
     for (const p of promotions) {
-      const st = resolvePromoStatus(p);
+      const st = resolveEffectivePromoStatus(p);
       if (st === "active") {
         active += 1;
         if (!p.code) autoApplied += 1;
+      } else if (st === "scheduled") {
+        scheduled += 1;
       } else if (st === "draft") {
         draft += 1;
+      } else if (st === "expired") {
+        expired += 1;
+      } else if (st === "cap_reached") {
+        capReached += 1;
       } else {
         paused += 1;
       }
       redemptions += p.redemption_count || 0;
     }
-    return { active, draft, paused, autoApplied, redemptions };
+    return { active, scheduled, draft, paused, expired, capReached, autoApplied, redemptions };
   }, [promotions]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return promotions.filter((p) => {
       if (typeFilter !== "all" && p.promo_type !== typeFilter) return false;
-      const st = resolvePromoStatus(p);
+      const st = resolveEffectivePromoStatus(p);
       if (statusFilter !== "all" && st !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -310,13 +331,18 @@ export default function OnlineStorePromotionsPage() {
               ))}
             </select>
 
-            <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface-muted/60 p-1">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface-muted/60 p-1">
               {(
                 [
                   ["all", `All (${promotions.length})`],
                   ["active", `Active (${counts.active})`],
+                  ["scheduled", `Scheduled (${counts.scheduled})`],
                   ["draft", `Draft (${counts.draft})`],
                   ["paused", `Paused (${counts.paused})`],
+                  ["expired", `Expired (${counts.expired})`],
+                  ...(counts.capReached > 0
+                    ? ([["cap_reached", `Cap Reached (${counts.capReached})`]] as const)
+                    : []),
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -376,7 +402,7 @@ export default function OnlineStorePromotionsPage() {
               <tbody className="divide-y divide-line text-xs">
                 {filtered.map((p) => {
                   const typeMeta = PROMO_TYPE_META[p.promo_type];
-                  const promoStatus = resolvePromoStatus(p);
+                  const promoStatus = resolveEffectivePromoStatus(p);
                   const chs =
                     Array.isArray(p.channels) && p.channels.length > 0
                       ? p.channels
@@ -560,20 +586,7 @@ export default function OnlineStorePromotionsPage() {
                       {/* Status */}
                       <td className="px-4 py-3.5">
                         <StatusBadge
-                          status={
-                            promoStatus === "active"
-                              ? "active"
-                              : promoStatus === "draft"
-                                ? "pending"
-                                : "inactive"
-                          }
-                          label={
-                            promoStatus === "active"
-                              ? "Active"
-                              : promoStatus === "draft"
-                                ? "Draft"
-                                : "Paused"
-                          }
+                          status={promoStatus === "expired" && limitReached ? "cap_reached" : promoStatus}
                         />
                       </td>
 
@@ -585,7 +598,7 @@ export default function OnlineStorePromotionsPage() {
                             onClick={() => void handleToggle(p)}
                             className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-surface-muted"
                           >
-                            {promoStatus === "active" ? (
+                            {p.is_active ? (
                               <>
                                 <ToggleRight className="size-4 text-emerald-600" />
                                 Pause

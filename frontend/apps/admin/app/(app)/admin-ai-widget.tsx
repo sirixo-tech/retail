@@ -1,5 +1,6 @@
 "use client";
 
+import { formatTimeIST } from "@selfx/types";
 import {
   Activity,
   AlertCircle,
@@ -218,7 +219,7 @@ export function AdminAiWidget() {
       id: Date.now().toString(),
       sender: "user",
       text,
-      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      time: formatTimeIST(new Date()),
     };
 
     setMessages((prev) => [...prev, userMsg]);
@@ -259,7 +260,7 @@ export function AdminAiWidget() {
           id: (Date.now() + 1).toString(),
           sender: "assistant",
           text: json.data?.reply || "No reply generated.",
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          time: formatTimeIST(new Date()),
           quickLinks: json.data?.quick_links ?? [],
           statsBadges: json.data?.stats_badges ?? [],
         },
@@ -272,7 +273,7 @@ export function AdminAiWidget() {
           id: (Date.now() + 1).toString(),
           sender: "assistant",
           text: msg || "Unable to load live platform telemetry right now. Please check your session and try again.",
-          time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          time: formatTimeIST(new Date()),
         },
       ]);
     } finally {

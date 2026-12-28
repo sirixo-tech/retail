@@ -7,6 +7,7 @@ namespace App\Modules\Marketing\Http\Controllers;
 use App\Jobs\DispatchPushCampaignJob;
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Platform\Http\Controllers\PlatformPushController;
+use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Http\JsonResponse;
@@ -150,6 +151,24 @@ class TenantPushController
         }
 
         $latest = DB::table('push_campaigns')->where('id', $id)->first();
+
+        ActivityLogger::record(
+            tenantId: $tenantId,
+            actorId: $request->user()?->id ? (string) $request->user()->id : null,
+            module: 'marketing',
+            action: 'push.campaign_sent',
+            entityType: 'push_campaign',
+            entityId: $id,
+            entityLabel: trim((string) $data['title']),
+            after: [
+                'title' => trim((string) $data['title']),
+                'audience' => $audience,
+                'target_platform' => $data['target_platform'] ?? null,
+                'target_count' => $targetCount,
+                'status' => (string) ($latest->status ?? 'queued'),
+            ],
+            request: $request,
+        );
 
         return ApiResponse::ok([
             'id' => $id,

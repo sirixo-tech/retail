@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDateIST, parseServerDate, todayDateIST } from "@selfx/types";
 import {
   Button,
   DatePicker,
@@ -78,20 +79,13 @@ function humanGateway(gw?: string | null): string {
 }
 
 function fmtDate(val?: string | null): string {
-  if (!val) return "—";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  return formatDateIST(val);
 }
 
 function toIsoDateOnly(val?: string | null): string {
-  if (!val) return "";
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "";
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  const d = parseServerDate(val);
+  if (!d) return "";
+  return todayDateIST(d);
 }
 
 function InvoiceStatusPill({ status }: { status?: string | null }) {
@@ -310,7 +304,7 @@ export default function InvoicesPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `selfx-invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `selfx-invoices-${todayDateIST()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     notify.success(`Exported ${filtered.length} invoice(s) to CSV.`);

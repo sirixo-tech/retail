@@ -16,7 +16,26 @@ class StaffProfile extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['user_id', 'tenant_id', 'display_name', 'status'];
+    protected $fillable = [
+        'user_id',
+        'tenant_id',
+        'display_name',
+        'status',
+        'pin_hash',
+        'driver_is_online',
+        'driver_source',
+        'driver_approval_status',
+        'driver_vehicle_type',
+        'driver_vehicle_number',
+        'driver_license_number',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'driver_is_online' => 'boolean',
+        ];
+    }
 
     public function newUniqueId(): string
     {

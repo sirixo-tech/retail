@@ -1,6 +1,6 @@
 "use client";
 
-import { formatInr } from "@selfx/types";
+import { formatDateTimeIST, formatInr } from "@selfx/types";
 import {
   CalendarDateRangePicker,
   ErrorStateBanner,
@@ -20,7 +20,6 @@ import {
   Store,
 } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { api, extractApiError } from "../../lib/api";
 import { AdminPageHeader } from "../admin-ui";
@@ -42,18 +41,6 @@ interface OrderRow {
   created_at: string;
 }
 
-interface OrderDetail extends OrderRow {
-  subtotal_paise: number;
-  delivery_fee_paise?: number;
-  discount_paise?: number;
-  tax_paise?: number;
-  address_snapshot?: Record<string, any> | null;
-  pii_masked: boolean;
-  lines: { name: string; qty: number | string; unit_price_paise: number; line_total_paise?: number }[];
-  payments: { method: string; amount_paise: number; reference?: string | null; created_at?: string }[];
-  events: { from_status?: string | null; to_status: string; note?: string | null; created_at: string }[];
-}
-
 interface TenantOpt {
   id: string;
   name: string;
@@ -67,6 +54,27 @@ const PAYMENT_TABS = [
   { id: "partial", label: "Partial" },
   { id: "refunded", label: "Refunded" },
   { id: "failed", label: "Failed" },
+] as const;
+
+const ORDER_STATUS_OPTIONS = [
+  { value: "all", label: "All statuses" },
+  { value: "awaiting_payment", label: "Awaiting Payment" },
+  { value: "placed", label: "Placed" },
+  { value: "accepted", label: "Accepted" },
+  { value: "packing", label: "Packing" },
+  { value: "ready", label: "Ready" },
+  { value: "partner_assigned", label: "Rider Assigned" },
+  { value: "out_for_delivery", label: "Out for Delivery" },
+  { value: "arrived", label: "Rider Arrived" },
+  { value: "ready_for_pickup", label: "Ready for Pickup" },
+  { value: "picked_up", label: "Picked Up" },
+  { value: "delivered", label: "Delivered" },
+  { value: "completed", label: "Completed" },
+  { value: "delivery_failed", label: "Delivery Failed" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "rejected", label: "Rejected" },
+  { value: "voided", label: "Voided" },
+  { value: "expired", label: "Expired" },
 ] as const;
 
 export default function SuperAdminOrdersPage() {
@@ -85,11 +93,6 @@ export default function SuperAdminOrdersPage() {
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
   const [page, setPage] = useState(1);
-
-  const [detail, setDetail] = useState<OrderDetail | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [revealingPii, setRevealingPii] = useState(false);
-  const [piiError, setPiiError] = useState<string | null>(null);
 
   const buildParams = useCallback(() => {
     const sp = new URLSearchParams();
@@ -140,64 +143,6 @@ export default function SuperAdminOrdersPage() {
   useEffect(() => {
     setPage(1);
   }, [q, paymentStatus, tenantId, status, source, fromDate, toDate]);
-
-  async function openDetail(row: OrderRow) {
-    setDetailLoading(true);
-    setPiiError(null);
-    setDetail({
-      ...row,
-      subtotal_paise: row.total_paise,
-      pii_masked: row.record_type === "order",
-      lines: [],
-      payments: [],
-      events: [],
-    });
-    try {
-      const res = await api<{ data?: OrderDetail }>(
-        `/api/v1/platform/orders/${row.record_type}/${row.id}`,
-      );
-      if (res?.data) setDetail(res.data);
-    } catch (e: unknown) {
-      setPiiError(extractApiError(e, "Could not load full order details.").message);
-    } finally {
-      setDetailLoading(false);
-    }
-  }
-
-  async function handleRevealPii() {
-    if (!detail) return;
-    setRevealingPii(true);
-    setPiiError(null);
-    try {
-      const res = await api<{
-        data?: {
-          customer_name: string;
-          customer_phone: string | null;
-          address_snapshot?: Record<string, any> | null;
-          pii_masked: boolean;
-        };
-      }>(`/api/v1/platform/orders/${detail.record_type}/${detail.id}/reveal-pii`, {
-        method: "POST",
-      });
-      if (res?.data) {
-        setDetail((prev) =>
-          prev
-            ? {
-                ...prev,
-                customer_name: res.data!.customer_name,
-                customer_phone: res.data!.customer_phone,
-                address_snapshot: res.data!.address_snapshot,
-                pii_masked: false,
-              }
-            : null,
-        );
-      }
-    } catch (e: unknown) {
-      setPiiError(extractApiError(e, "You do not have permission to reveal customer PII.").message);
-    } finally {
-      setRevealingPii(false);
-    }
-  }
 
   function handleExportCsv() {
     const sp = buildParams();
@@ -255,7 +200,6 @@ export default function SuperAdminOrdersPage() {
         />
       )}
 
-      {/* Main Card matching Image 9 */}
       <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
         {/* Top Filter Row: Search + Payment Status Segmented Tabs */}
         <div className="space-y-3 border-b border-line p-4">
@@ -311,15 +255,11 @@ export default function SuperAdminOrdersPage() {
               aria-label="Filter by order status"
               className="h-9.5 rounded-xl border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent"
             >
-              <option value="all">All statuses</option>
-              <option value="placed">Placed</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="packing">Packing</option>
-              <option value="ready">Ready</option>
-              <option value="delivered">Delivered</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="voided">Voided</option>
+              {ORDER_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
 
             <select
@@ -380,13 +320,7 @@ export default function SuperAdminOrdersPage() {
                     <td className="px-5 py-3.5">
                       <div className="font-mono text-[13px] font-semibold text-ink">{row.number}</div>
                       <div className="text-[11.5px] text-muted">
-                        {new Date(row.created_at).toLocaleString("en-IN", {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                          hour: "numeric",
-                          minute: "2-digit",
-                        })}
+                        {formatDateTimeIST(row.created_at, { showTzSuffix: true })}
                       </div>
                     </td>
 
@@ -442,7 +376,6 @@ export default function SuperAdminOrdersPage() {
           />
         </div>
       </div>
-
-          </div>
+    </div>
   );
 }

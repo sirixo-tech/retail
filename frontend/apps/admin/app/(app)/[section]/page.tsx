@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -41,17 +42,21 @@ import {
   Send,
   Server,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Sliders,
   Smartphone,
   Store,
+  Terminal,
   Trash2,
+  Type,
   Upload,
   UserCheck,
   UserCircle,
   Users,
   X,
+  XCircle,
   RotateCcw,
   Image as ImageIcon,
 } from "lucide-react";
@@ -59,9 +64,19 @@ import Link from "next/link";
 import { notFound, useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  formatDateTimeIST,
+  formatRelativeIST,
+  formatTimeIST,
+  parseServerDate,
+  todayDateIST,
+} from "@selfx/types";
+import {
   DEFAULT_BRAND_CONFIG,
   ErrorStateBanner,
+  Modal,
   SettingsToggleRow,
+  StatusBadge,
+  TimePicker,
   countryCodeToFlagEmoji,
   notify,
   resolveBrandOrigin,
@@ -102,11 +117,21 @@ type FirebasePhoneAuthStatus = {
   has_messaging_sender_id: boolean;
 };
 
+type UserAppUiStyle = "classic" | "liquid_glass";
+type UserAppFontPreset = "inter" | "plus_jakarta" | "dm_sans" | "sf_pro_system";
+
+type UserAppAppearanceSettings = {
+  ui_style: UserAppUiStyle;
+  font_preset: UserAppFontPreset;
+  allow_user_override: boolean;
+};
+
 type PlatformSettingsData = {
   branding: {
     logo_url: string;
     favicon_url: string;
   };
+  user_app_appearance: UserAppAppearanceSettings;
   general: {
     platform_name: string;
     support_email: string;
@@ -691,7 +716,7 @@ function ImpersonationLogsSection() {
   }, []);
 
   function when(value?: string | null) {
-    return value ? new Date(value).toLocaleString("en-IN") : "—";
+    return formatDateTimeIST(value, { showTzSuffix: true });
   }
 
   function resolveSessionState(log: (typeof logs)[number]): "active" | "completed" | "issued" {
@@ -707,9 +732,9 @@ function ImpersonationLogsSection() {
 
   function computeDuration(usedAt?: string | null, stoppedAt?: string | null): string {
     if (!usedAt) return "Not entered";
-    const startMs = new Date(usedAt).getTime();
+    const startMs = parseServerDate(usedAt)?.getTime() ?? Number.NaN;
     if (Number.isNaN(startMs)) return "—";
-    const endMs = stoppedAt ? new Date(stoppedAt).getTime() : Date.now();
+    const endMs = stoppedAt ? (parseServerDate(stoppedAt)?.getTime() ?? Date.now()) : Date.now();
     const diffSec = Math.max(0, Math.floor((endMs - startMs) / 1000));
     const mins = Math.floor(diffSec / 60);
     const hrs = Math.floor(mins / 60);
@@ -752,7 +777,7 @@ function ImpersonationLogsSection() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `impersonation-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `impersonation-logs-${todayDateIST()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     notify.success("Impersonation logs exported as CSV.");
@@ -975,11 +1000,40 @@ function ImpersonationLogsSection() {
 /* ============================================================================
  * 6. SETTINGS & TEMPLATES (General, Email/SMS Templates, Mail, SMS, Gateways, WhatsApp)
  * ========================================================================== */
+const DEFAULT_USER_APP_APPEARANCE: UserAppAppearanceSettings = {
+  ui_style: "classic",
+  font_preset: "inter",
+  allow_user_override: true,
+};
+
+function sanitizeUserAppAppearance(
+  raw?: Partial<UserAppAppearanceSettings> | null,
+): UserAppAppearanceSettings {
+  const uiStyle: UserAppUiStyle =
+    raw?.ui_style === "liquid_glass" ? "liquid_glass" : "classic";
+  const fontPreset: UserAppFontPreset =
+    raw?.font_preset === "plus_jakarta" ||
+    raw?.font_preset === "dm_sans" ||
+    raw?.font_preset === "sf_pro_system"
+      ? raw.font_preset
+      : "inter";
+  const allowUserOverride =
+    typeof raw?.allow_user_override === "boolean"
+      ? raw.allow_user_override
+      : true;
+  return {
+    ui_style: uiStyle,
+    font_preset: fontPreset,
+    allow_user_override: allowUserOverride,
+  };
+}
+
 const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsData = {
   branding: {
     logo_url: "/logo.png",
     favicon_url: "/favicon.png",
   },
+  user_app_appearance: { ...DEFAULT_USER_APP_APPEARANCE },
   general: {
     platform_name: DEFAULT_BRAND_CONFIG.app_name,
     support_email: DEFAULT_BRAND_CONFIG.support_email,
@@ -1171,6 +1225,7 @@ const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsData = {
 function normalizePlatformSettings(raw?: Partial<PlatformSettingsData> | null): PlatformSettingsData {
   return {
     branding: { ...DEFAULT_PLATFORM_SETTINGS.branding, ...(raw?.branding ?? {}) },
+    user_app_appearance: sanitizeUserAppAppearance(raw?.user_app_appearance),
     general: { ...DEFAULT_PLATFORM_SETTINGS.general, ...(raw?.general ?? {}) },
     profile: { ...DEFAULT_PLATFORM_SETTINGS.profile, ...(raw?.profile ?? {}) },
     languages: {
@@ -1906,7 +1961,7 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                       <span className="text-xs font-semibold text-slate-900">Current Server Sample</span>
                     </div>
                     <p className="mt-1 font-mono text-xs text-slate-600">
-                      {new Date().toLocaleString("en-IN", { timeZone: settings.general.default_timezone || "Asia/Kolkata" })} ({settings.general.default_timezone})
+                      {formatDateTimeIST(new Date(), { timeZone: settings.general.default_timezone || "Asia/Kolkata" })} ({settings.general.default_timezone})
                     </p>
                   </div>
                 </div>
@@ -2397,10 +2452,376 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
                         type="button"
                         disabled={saveDisabled}
                         onClick={() => void saveSettings(settings, "Branding settings")}
-                        className="inline-flex h-9.5 items-center gap-2 rounded-xl bg-[#0f172a] px-5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex h-9.5 items-center gap-2 rounded-xl bg-slate-900 px-5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                       >
                         <Save className="h-3.5 w-3.5" />
                         <span>{saving ? "Saving Changes..." : "Save Branding Settings"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* SECTION 1B: CUSTOMER APP (user_app) UI STYLE & TYPOGRAPHY */}
+                  <div className="border-t border-slate-200/80 pt-6 space-y-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <Smartphone className="h-4 w-4 text-accent" />
+                          <h3 className="text-sm font-semibold text-slate-900">
+                            Customer App (user_app) UI Style &amp; Typography
+                          </h3>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Control the default surface language, glassmorphism chrome, and font preset delivered to the Flutter Customer Shopping App.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                          Style:{" "}
+                          <span className="text-accent">
+                            {settings.user_app_appearance.ui_style === "liquid_glass"
+                              ? "iOS Liquid Glass"
+                              : "Classic Crisp White"}
+                          </span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                          Font:{" "}
+                          <span className="text-slate-900">
+                            {settings.user_app_appearance.font_preset === "plus_jakarta"
+                              ? "Plus Jakarta Sans"
+                              : settings.user_app_appearance.font_preset === "dm_sans"
+                                ? "DM Sans"
+                                : settings.user_app_appearance.font_preset === "sf_pro_system"
+                                  ? "Native System"
+                                  : "Inter"}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* UI Style Visual Selector (2 Interactive Preview Cards) */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-semibold text-slate-800">App Surface Style</h4>
+                        <span className="text-[11px] text-slate-500">
+                          Applied across Customer App home, search, cart &amp; bottom navigation
+                        </span>
+                      </div>
+
+                      <div className="grid gap-4 md:grid-cols-2">
+                        {/* Preview Card 1: Classic Crisp White (Default) */}
+                        {(() => {
+                          const selected = settings.user_app_appearance.ui_style === "classic";
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  user_app_appearance: {
+                                    ...prev.user_app_appearance,
+                                    ui_style: "classic",
+                                  },
+                                }))
+                              }
+                              className={`group flex flex-col rounded-2xl border p-4 text-left transition cursor-pointer ${
+                                selected
+                                  ? "border-accent bg-accent-soft/20 ring-2 ring-accent/20 shadow-sm"
+                                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50"
+                              }`}
+                            >
+                              {/* Miniature Classic Mobile UI Preview */}
+                              <div className="relative mb-3.5 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
+                                {/* Status + Header */}
+                                <div className="flex items-center justify-between text-[9.5px] font-semibold text-slate-400">
+                                  <span>9:41</span>
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-600">
+                                    Indiranagar · 12 min
+                                  </span>
+                                </div>
+                                {/* Crisp solid search input */}
+                                <div className="mt-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                                  <Search className="h-3 w-3 text-slate-400" />
+                                  <span className="text-[10px] text-slate-400">Search groceries, milk, bread…</span>
+                                </div>
+                                {/* Sharp Product Cards Grid */}
+                                <div className="mt-2.5 grid grid-cols-3 gap-2">
+                                  {[
+                                    { title: "Fresh Milk", price: "₹34" },
+                                    { title: "Sourdough", price: "₹120" },
+                                    { title: "Avocado", price: "₹89" },
+                                  ].map((item) => (
+                                    <div
+                                      key={item.title}
+                                      className="rounded-lg border border-slate-200 bg-white p-2 shadow-2xs"
+                                    >
+                                      <div className="h-7 rounded-md bg-slate-100" />
+                                      <div className="mt-1.5 truncate text-[9.5px] font-semibold text-slate-800">
+                                        {item.title}
+                                      </div>
+                                      <div className="text-[9px] font-bold text-slate-900">{item.price}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                                {/* Solid Classic Bottom Bar */}
+                                <div className="mt-2.5 flex items-center justify-around border-t border-slate-200 bg-white pt-2 text-[9px] font-semibold text-slate-500">
+                                  <span className="text-accent">Home</span>
+                                  <span>Categories</span>
+                                  <span>Cart</span>
+                                  <span>Profile</span>
+                                </div>
+                              </div>
+
+                              {/* Title + Description */}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-slate-900">
+                                      Classic Crisp White
+                                    </span>
+                                    <span className="rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                      Default
+                                    </span>
+                                  </div>
+                                  <p className="text-[11.5px] leading-relaxed text-slate-500">
+                                    Pure white canvas with sharp cards, solid navigation bars, and maximum daylight contrast.
+                                  </p>
+                                </div>
+                                <span
+                                  className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border transition ${
+                                    selected
+                                      ? "border-accent bg-accent text-accent-ink"
+                                      : "border-slate-300 bg-white text-transparent"
+                                  }`}
+                                >
+                                  <Check className="h-3 w-3" />
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })()}
+
+                        {/* Preview Card 2: iOS Liquid Glass */}
+                        {(() => {
+                          const selected = settings.user_app_appearance.ui_style === "liquid_glass";
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  user_app_appearance: {
+                                    ...prev.user_app_appearance,
+                                    ui_style: "liquid_glass",
+                                  },
+                                }))
+                              }
+                              className={`group flex flex-col rounded-2xl border p-4 text-left transition cursor-pointer ${
+                                selected
+                                  ? "border-accent bg-accent-soft/20 ring-2 ring-accent/20 shadow-sm"
+                                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50"
+                              }`}
+                            >
+                              {/* Miniature iOS Liquid Glass Mobile UI Preview */}
+                              <div className="relative mb-3.5 overflow-hidden rounded-xl border border-sky-200/70 bg-gradient-to-br from-sky-50/70 via-white to-indigo-50/70 p-3 shadow-2xs">
+                                {/* Soft ambient specular glow behind glass layers */}
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full bg-sky-200/50 blur-xl"
+                                />
+                                <div
+                                  aria-hidden="true"
+                                  className="pointer-events-none absolute -left-6 bottom-2 h-16 w-20 rounded-full bg-indigo-200/45 blur-xl"
+                                />
+
+                                <div className="relative space-y-2.5">
+                                  <div className="flex items-center justify-between text-[9.5px] font-semibold text-slate-500">
+                                    <span>9:41</span>
+                                    <span className="rounded-full border border-white/80 bg-white/70 px-2 py-0.5 text-[9px] text-slate-700 shadow-2xs backdrop-blur-md">
+                                      Indiranagar · 12 min
+                                    </span>
+                                  </div>
+                                  {/* Frosted Glass Search Pill with specular highlight */}
+                                  <div className="flex items-center gap-2 rounded-full border border-white/90 bg-white/70 px-3 py-1.5 shadow-sm ring-1 ring-slate-200/50 backdrop-blur-md">
+                                    <Search className="h-3 w-3 text-slate-500" />
+                                    <span className="text-[10px] text-slate-500">Search groceries, milk, bread…</span>
+                                  </div>
+                                  {/* Soft Floating Product Cards */}
+                                  <div className="grid grid-cols-3 gap-2">
+                                    {[
+                                      { title: "Fresh Milk", price: "₹34" },
+                                      { title: "Sourdough", price: "₹120" },
+                                      { title: "Avocado", price: "₹89" },
+                                    ].map((item) => (
+                                      <div
+                                        key={item.title}
+                                        className="rounded-xl border border-white/85 bg-white/75 p-2 shadow-xs ring-1 ring-slate-200/40 backdrop-blur-md"
+                                      >
+                                        <div className="h-7 rounded-lg bg-gradient-to-br from-slate-100 to-sky-50" />
+                                        <div className="mt-1.5 truncate text-[9.5px] font-semibold text-slate-800">
+                                          {item.title}
+                                        </div>
+                                        <div className="text-[9px] font-bold text-slate-900">{item.price}</div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  {/* Floating Translucent Liquid Glass Pill Dock */}
+                                  <div className="mx-auto flex items-center justify-around rounded-full border border-white/90 bg-white/75 px-3 py-1.5 text-[9px] font-semibold text-slate-600 shadow-md ring-1 ring-slate-200/60 backdrop-blur-lg">
+                                    <span className="rounded-full bg-accent/15 px-2 py-0.5 text-accent">Home</span>
+                                    <span>Browse</span>
+                                    <span>Cart</span>
+                                    <span>Profile</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Title + Description */}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-slate-900">
+                                      iOS Liquid Glass
+                                    </span>
+                                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                                      Frosted Glass
+                                    </span>
+                                  </div>
+                                  <p className="text-[11.5px] leading-relaxed text-slate-500">
+                                    Frosted translucent floating navigation bar, glass search pill, specular highlights, and blurred sheets over pure white canvas.
+                                  </p>
+                                </div>
+                                <span
+                                  className={`mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border transition ${
+                                    selected
+                                      ? "border-accent bg-accent text-accent-ink"
+                                      : "border-slate-300 bg-white text-transparent"
+                                  }`}
+                                >
+                                  <Check className="h-3 w-3" />
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    {/* Typography Preset Selector */}
+                    <div className="space-y-2.5">
+                      <div className="flex items-center gap-1.5">
+                        <Type className="h-3.5 w-3.5 text-slate-500" />
+                        <h4 className="text-xs font-semibold text-slate-800">Typography Preset</h4>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        {(
+                          [
+                            {
+                              id: "inter" as const,
+                              label: "Inter",
+                              badge: "Default",
+                              traits: "Geometric · Tabular INR",
+                              note: "Balanced retail clarity & ultra-crisp pricing numerals.",
+                            },
+                            {
+                              id: "plus_jakarta" as const,
+                              label: "Plus Jakarta Sans",
+                              badge: "Friendly",
+                              traits: "Modern Rounded",
+                              note: "Warm consumer headings with clean grocery legibility.",
+                            },
+                            {
+                              id: "dm_sans" as const,
+                              label: "DM Sans",
+                              badge: "Editorial",
+                              traits: "Airy & Minimal",
+                              note: "Contemporary geometric proportions for premium brands.",
+                            },
+                            {
+                              id: "sf_pro_system" as const,
+                              label: "Native System",
+                              badge: "Zero-Load",
+                              traits: "SF Pro / Roboto",
+                              note: "Uses native iOS SF Pro & Android Roboto system fonts.",
+                            },
+                          ] as const
+                        ).map((preset) => {
+                          const active = settings.user_app_appearance.font_preset === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                setSettings((prev) => ({
+                                  ...prev,
+                                  user_app_appearance: {
+                                    ...prev.user_app_appearance,
+                                    font_preset: preset.id,
+                                  },
+                                }))
+                              }
+                              className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition cursor-pointer ${
+                                active
+                                  ? "border-accent bg-accent-soft/20 ring-2 ring-accent/20 shadow-xs"
+                                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50"
+                              }`}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-lg font-bold tracking-tight text-slate-900">Aa</span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                      active
+                                        ? "bg-accent text-accent-ink"
+                                        : "border border-slate-200 bg-slate-50 text-slate-600"
+                                    }`}
+                                  >
+                                    {preset.badge}
+                                  </span>
+                                </div>
+                                <div>
+                                  <div className="text-xs font-bold text-slate-900">{preset.label}</div>
+                                  <div className="text-[10.5px] font-medium text-accent">{preset.traits}</div>
+                                </div>
+                                <p className="text-[11px] leading-relaxed text-slate-500">{preset.note}</p>
+                              </div>
+                              <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] tabular-nums text-slate-600">
+                                <span>₹249.00 · 500 g</span>
+                                {active ? <Check className="h-3.5 w-3.5 text-accent" /> : null}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Shopper Local Override Toggle */}
+                    <SettingsToggleRow
+                      title="Allow shopper appearance override"
+                      description="Allow shoppers to switch Liquid Glass ON/OFF locally in the Customer App Profile → Appearance settings."
+                      checked={settings.user_app_appearance.allow_user_override}
+                      onChange={(checked) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          user_app_appearance: {
+                            ...prev.user_app_appearance,
+                            allow_user_override: checked,
+                          },
+                        }))
+                      }
+                    />
+
+                    {/* Save Customer App Appearance Button */}
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <p className="text-[11.5px] text-slate-500">
+                        Delivered via <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px]">/api/v1/brand</code> &amp; customer bootstrap config.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={saveDisabled}
+                        onClick={() => void saveSettings(settings, "Customer App appearance settings")}
+                        className="inline-flex h-9.5 items-center gap-2 rounded-xl bg-accent px-5 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>{saving ? "Saving..." : "Save Customer App Theme"}</span>
                       </button>
                     </div>
                   </div>
@@ -4745,18 +5166,67 @@ function SettingsAndTemplatesSection({ mode }: { mode: string }) {
  * ========================================================================== */
 type BackupItem = {
   filename: string;
+  engine?: string;
+  compatible?: boolean;
+  is_safety_backup?: boolean;
   size_bytes: number;
-  size_formatted: string;
+  size_human?: string;
+  size_formatted?: string;
   created_at: string;
-  checksum: string;
+  checksum?: string | null;
+  checksum_verified?: boolean;
+};
+
+type BackupScheduleConfig = {
+  time_ist: string;
+  retention_days: number;
+  enabled: boolean;
+  updated_at?: string | null;
 };
 
 type BackupsResponse = {
   backups: BackupItem[];
   total_count: number;
   database_driver: string;
-  auto_retention_days: number;
+  auto_retention_days?: number;
+  retention_days?: number;
+  schedule_time_ist?: string;
+  schedule_enabled?: boolean;
+  backup_disk?: string;
+  rpo_hours?: number;
+  last_backup_at?: string | null;
+  sla_healthy?: boolean;
+  schedule?: BackupScheduleConfig;
 };
+
+type BackupVerifyResult = {
+  filename: string;
+  engine: string;
+  verified: boolean;
+  checksum: string;
+  checksum_match: boolean | null;
+  sidecar_present: boolean;
+  integrity_ok: boolean;
+  table_count: number;
+  details: string;
+  verified_at: string;
+};
+
+function formatBytesHuman(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
+  return `${(bytes / 1073741824).toFixed(2)} GB`;
+}
+
+function formatDbEngineLabel(driver?: string | null): string {
+  const d = (driver || "").trim().toLowerCase();
+  if (d === "pgsql" || d === "postgres" || d === "postgresql") return "PostgreSQL 16";
+  if (d === "sqlite") return "SQLite";
+  if (d === "mysql") return "MySQL";
+  return driver ? driver.toUpperCase() : "Unknown";
+}
 
 function BackupsSection() {
   const [data, setData] = useState<BackupsResponse | null>(null);
@@ -4765,26 +5235,55 @@ function BackupsSection() {
   const [restoring, setRestoring] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<BackupItem | null>(null);
   const [confirmText, setConfirmText] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<BackupItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const [verifyingName, setVerifyingName] = useState<string | null>(null);
+  const [verifyResults, setVerifyResults] = useState<Record<string, BackupVerifyResult>>({});
   const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
   const [backupSearch, setBackupSearch] = useState("");
   const [copiedChecksum, setCopiedChecksum] = useState<string | null>(null);
 
-  async function loadBackups() {
+  // Schedule & retention state
+  const [scheduleTimeIst, setScheduleTimeIst] = useState("02:30");
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [scheduleEnabled, setScheduleEnabled] = useState(true);
+  const [scheduleUpdatedAt, setScheduleUpdatedAt] = useState<string | null>(null);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+
+  const loadBackups = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const res = await api<{ data: BackupsResponse }>("/api/v1/platform/backups");
-      setData(res.data);
+      const [backupsRes, scheduleRes] = await Promise.all([
+        api<{ data: BackupsResponse }>("/api/v1/platform/backups"),
+        api<{ data: BackupScheduleConfig }>("/api/v1/platform/backups/schedule").catch(() => null),
+      ]);
+      const payload = backupsRes.data;
+      setData(payload);
+      const sched = scheduleRes?.data ?? payload?.schedule;
+      if (sched) {
+        if (sched.time_ist) setScheduleTimeIst(sched.time_ist);
+        if (typeof sched.retention_days === "number") setRetentionDays(sched.retention_days);
+        if (typeof sched.enabled === "boolean") setScheduleEnabled(sched.enabled);
+        setScheduleUpdatedAt(sched.updated_at ?? null);
+      } else {
+        if (payload?.schedule_time_ist) setScheduleTimeIst(payload.schedule_time_ist);
+        if (payload?.retention_days ?? payload?.auto_retention_days) {
+          setRetentionDays(payload.retention_days ?? payload.auto_retention_days ?? 30);
+        }
+        if (typeof payload?.schedule_enabled === "boolean") setScheduleEnabled(payload.schedule_enabled);
+      }
     } catch (e: unknown) {
       setLoadError(extractApiError(e, "Failed to load platform backups."));
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     void loadBackups();
-  }, []);
+  }, [loadBackups]);
 
   async function handleCreateBackup() {
     setBackingUp(true);
@@ -4795,10 +5294,133 @@ function BackupsSection() {
       });
       notify.success(res.data?.message || "Database snapshot created successfully.");
       await loadBackups();
-    } catch (e: any) {
-      notify.error(e?.message || "Failed to create database snapshot.");
+    } catch (e: unknown) {
+      notify.error(extractApiError(e, "Failed to create database snapshot.").message);
     } finally {
       setBackingUp(false);
+    }
+  }
+
+  async function handleSaveSchedule(e: FormEvent) {
+    e.preventDefault();
+    const clampedRetention = Math.max(1, Math.min(365, Math.round(Number(retentionDays) || 30)));
+    setSavingSchedule(true);
+    try {
+      await warmCsrf();
+      const res = await api<{ data: BackupScheduleConfig }>("/api/v1/platform/backups/schedule", {
+        method: "PUT",
+        body: JSON.stringify({
+          time_ist: scheduleTimeIst || "02:30",
+          retention_days: clampedRetention,
+          enabled: scheduleEnabled,
+        }),
+      });
+      if (res.data) {
+        setScheduleTimeIst(res.data.time_ist);
+        setRetentionDays(res.data.retention_days);
+        setScheduleEnabled(res.data.enabled);
+        setScheduleUpdatedAt(res.data.updated_at ?? null);
+      }
+      notify.success("Backup schedule and retention policy saved.");
+      await loadBackups();
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, "Failed to update backup schedule.").message);
+    } finally {
+      setSavingSchedule(false);
+    }
+  }
+
+  async function handleVerifyBackup(b: BackupItem) {
+    setVerifyingName(b.filename);
+    try {
+      await warmCsrf();
+      const res = await api<{ data: BackupVerifyResult }>(
+        `/api/v1/platform/backups/${encodeURIComponent(b.filename)}/verify`,
+        { method: "POST" },
+      );
+      if (res.data) {
+        const result = res.data;
+        setVerifyResults((prev) => ({ ...prev, [b.filename]: result }));
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                backups: prev.backups.map((item) =>
+                  item.filename === b.filename
+                    ? { ...item, checksum: result.checksum || item.checksum, checksum_verified: result.verified }
+                    : item,
+                ),
+              }
+            : prev,
+        );
+        if (result.verified) {
+          notify.success(`Verified ${b.filename}: ${result.table_count} table(s) validated.`);
+        } else {
+          notify.error(`Verification failed for ${b.filename}: ${result.details}`);
+        }
+      }
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, `Failed to verify ${b.filename}.`).message);
+    } finally {
+      setVerifyingName(null);
+    }
+  }
+
+  async function handleDownloadBackup(b: BackupItem) {
+    setDownloadingName(b.filename);
+    try {
+      const response = await fetch(
+        `/api/v1/platform/backups/download/${encodeURIComponent(b.filename)}`,
+        {
+          method: "GET",
+          credentials: "include",
+          headers: { Accept: "application/octet-stream, application/json" },
+        },
+      );
+      if (!response.ok) {
+        let msg = `Download failed with status ${response.status}.`;
+        try {
+          const errJson = (await response.json()) as { error?: { message?: string }; message?: string };
+          msg = errJson?.error?.message || errJson?.message || msg;
+        } catch {
+          // ignore non-JSON body
+        }
+        throw new Error(msg);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = b.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify.success(`Downloaded ${b.filename}.`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to download snapshot.";
+      notify.error(msg);
+    } finally {
+      setDownloadingName(null);
+    }
+  }
+
+  async function handleDeleteBackup() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await warmCsrf();
+      const qs = deleteTarget.is_safety_backup ? "?confirm_safety_delete=true" : "";
+      await api(`/api/v1/platform/backups/${encodeURIComponent(deleteTarget.filename)}${qs}`, {
+        method: "DELETE",
+      });
+      notify.success(`Deleted snapshot ${deleteTarget.filename}.`);
+      setDeleteTarget(null);
+      await loadBackups();
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, "Failed to delete snapshot.").message);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -4815,22 +5437,33 @@ function BackupsSection() {
       setRestoreTarget(null);
       setConfirmText("");
       await loadBackups();
-    } catch (e: any) {
-      notify.error(e?.message || "Database restore failed.");
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, "Database restore failed.").message);
     } finally {
       setRestoring(false);
     }
   }
 
   const backups = data?.backups ?? [];
-  const latestFilename = backups[0]?.filename;
+  const latestFilename = backups.find((b) => !b.is_safety_backup)?.filename ?? backups[0]?.filename;
+  const totalBytes = backups.reduce((sum, b) => sum + (Number(b.size_bytes) || 0), 0);
+  const activeEngineLabel = formatDbEngineLabel(data?.database_driver);
+  const rpoHours = data?.rpo_hours ?? 26;
+  const slaHealthy = Boolean(data?.sla_healthy);
+  const hasLastBackup = Boolean(data?.last_backup_at);
+
   const filteredBackups = backups.filter((b) => {
     const q = backupSearch.trim().toLowerCase();
     if (!q) return true;
-    return b.filename.toLowerCase().includes(q) || b.checksum.toLowerCase().includes(q);
+    return (
+      (b.filename || "").toLowerCase().includes(q) ||
+      (b.checksum || "").toLowerCase().includes(q) ||
+      (b.engine || "").toLowerCase().includes(q)
+    );
   });
 
   function copyChecksum(checksum: string) {
+    if (!checksum) return;
     void navigator.clipboard.writeText(checksum);
     setCopiedChecksum(checksum);
     setTimeout(() => setCopiedChecksum(null), 2000);
@@ -4838,19 +5471,43 @@ function BackupsSection() {
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Header */}
+      {/* Honest KPI & SLA Header */}
       <AdminPageHeader
         icon={Database}
         iconClass="bg-indigo-600 text-white"
         title="Database backups & disaster recovery"
-        subtitle="Automated point-in-time SQL database snapshots with SHA-256 integrity checksums, rolling retention, and rollback."
+        subtitle="Point-in-time database snapshots with SHA-256 verification, IST daily scheduling, engine compatibility guards, and safe rollback."
         pills={
           <>
-            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
-              {data?.total_count ?? 0} snapshots
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                slaHealthy
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : hasLastBackup
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              <span
+                className={`size-1.5 rounded-full ${
+                  slaHealthy ? "bg-emerald-500" : hasLastBackup ? "bg-rose-500" : "bg-amber-500"
+                }`}
+              />
+              {slaHealthy
+                ? `SLA Healthy · RPO ≤ ${rpoHours}h`
+                : hasLastBackup
+                  ? `SLA Breach · RPO > ${rpoHours}h`
+                  : `No Backup Recorded · RPO ${rpoHours}h`}
             </span>
-            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700">
-              {data?.auto_retention_days ?? 30}-day retention
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              <HardDrive className="h-3.5 w-3.5 text-slate-500" />
+              {activeEngineLabel}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              <CalendarClock className="h-3.5 w-3.5 text-accent" />
+              {scheduleEnabled
+                ? `${scheduleTimeIst} IST daily · ${retentionDays}d retention`
+                : `Schedule paused · ${retentionDays}d retention`}
             </span>
           </>
         }
@@ -4889,45 +5546,123 @@ function BackupsSection() {
         />
       ) : null}
 
-      {/* 4 KPI Cards */}
+      {/* 4 Honest Telemetry KPI Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <AdminStatTile
-          icon={Database}
-          iconClass="bg-orange-50 text-accent"
-          label="Total snapshots"
-          value={data?.total_count ?? 0}
-          hint="Available recovery points"
-        />
-        <AdminStatTile
-          icon={HardDrive}
-          iconClass="bg-slate-100 text-slate-600"
-          label="Database engine"
-          value={data?.database_driver ?? "SQLite WAL"}
-          hint="Hot snapshot engine"
-        />
-        <AdminStatTile
           icon={Clock}
-          iconClass="bg-emerald-50 text-emerald-600"
-          label="Retention policy"
-          value={`${data?.auto_retention_days ?? 30} days`}
-          hint="Automatic pruning policy"
+          iconClass={slaHealthy ? "bg-emerald-50 text-emerald-600" : "bg-amber-50 text-amber-600"}
+          label="Last backup (IST)"
+          value={data?.last_backup_at ? formatRelativeIST(data.last_backup_at) : "Never"}
+          hint={
+            data?.last_backup_at
+              ? formatDateTimeIST(data.last_backup_at, { showTzSuffix: true })
+              : "No db_backup_* snapshot captured yet"
+          }
         />
         <AdminStatTile
           icon={ShieldCheck}
-          iconClass="bg-sky-50 text-sky-600"
-          label="Disaster recovery (RPO)"
-          value="< 1 hour"
-          hint="SHA-256 verified archives"
+          iconClass={slaHealthy ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}
+          label={`RPO SLA (${rpoHours}h)`}
+          value={slaHealthy ? "Healthy" : hasLastBackup ? "Overdue" : "Pending"}
+          hint={
+            data?.last_backup_at
+              ? `Latest archive: ${formatDateTimeIST(data.last_backup_at, { showTzSuffix: true })}`
+              : `Target recovery point objective: ≤ ${rpoHours} hours`
+          }
+        />
+        <AdminStatTile
+          icon={Server}
+          iconClass="bg-indigo-50 text-indigo-600"
+          label="Active DB engine"
+          value={activeEngineLabel}
+          hint={`Storage disk: ${(data?.backup_disk ?? "local").toUpperCase()}`}
+        />
+        <AdminStatTile
+          icon={HardDrive}
+          iconClass="bg-orange-50 text-accent"
+          label={`Storage (${data?.total_count ?? 0} files)`}
+          value={formatBytesHuman(totalBytes)}
+          hint={`${data?.total_count ?? 0} snapshot archive(s) on ${data?.backup_disk ?? "local"} disk`}
         />
       </div>
 
-      {/* Snapshots Archive Card */}
+      {/* Backup Schedule & Retention Configuration Card */}
+      <form
+        onSubmit={(e) => void handleSaveSchedule(e)}
+        className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
+              <CalendarClock className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Automated Backup Schedule &amp; Retention</h2>
+              <p className="text-xs text-slate-500">
+                Runs daily via Laravel scheduler in Asia/Kolkata (IST) and automatically prunes archives past retention.
+              </p>
+            </div>
+          </div>
+          {scheduleUpdatedAt ? (
+            <span className="text-[11px] text-slate-400">
+              Updated {formatDateTimeIST(scheduleUpdatedAt, { showTzSuffix: true })}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3 items-end">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Daily Backup Time (IST)
+            </label>
+            <TimePicker
+              value={scheduleTimeIst}
+              onChange={(hhmm) => setScheduleTimeIst(hhmm)}
+              placeholder="Select IST time"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-700">
+              Retention Period (Days)
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={retentionDays}
+                onChange={(e) => setRetentionDays(Number(e.target.value))}
+                className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-900 outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingSchedule}
+              className="inline-flex h-10 w-full md:w-auto cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink shadow-xs transition hover:opacity-95 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{savingSchedule ? "Saving Schedule..." : "Save Schedule"}</span>
+            </button>
+          </div>
+        </div>
+
+        <SettingsToggleRow
+          title="Enable Automated Daily Snapshots"
+          description={`Automatically run db:backup at ${scheduleTimeIst} IST every day and prune archives older than ${retentionDays} day(s).`}
+          checked={scheduleEnabled}
+          onChange={setScheduleEnabled}
+        />
+      </form>
+
+      {/* Snapshots Archive Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <h2 className="text-sm font-bold text-slate-900">Database Snapshots Archive</h2>
             <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-              {filteredBackups.length} archives
+              {filteredBackups.length} archive{filteredBackups.length === 1 ? "" : "s"}
             </span>
           </div>
           <div className="relative w-full sm:w-72">
@@ -4936,7 +5671,7 @@ function BackupsSection() {
               type="text"
               value={backupSearch}
               onChange={(e) => setBackupSearch(e.target.value)}
-              placeholder="Search filename or checksum..."
+              placeholder="Search filename, engine, checksum..."
               className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 text-[13px] text-slate-900 outline-none focus:border-accent focus:bg-white"
             />
           </div>
@@ -4946,9 +5681,9 @@ function BackupsSection() {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <th className="px-5 py-3">Snapshot Name</th>
-                <th className="px-4 py-3">File Size</th>
-                <th className="px-4 py-3">Created At</th>
+                <th className="px-5 py-3">Snapshot &amp; Engine</th>
+                <th className="px-4 py-3">Size</th>
+                <th className="px-4 py-3">Created (IST)</th>
                 <th className="px-4 py-3">SHA-256 Checksum</th>
                 <th className="px-4 py-3">Integrity</th>
                 <th className="px-5 py-3 text-right">Actions</th>
@@ -4957,65 +5692,163 @@ function BackupsSection() {
             <tbody className="divide-y divide-slate-100">
               {filteredBackups.map((b) => {
                 const isLatest = b.filename === latestFilename;
+                const safeChecksum = b.checksum || "";
+                const compatible = b.compatible !== false;
+                const verifyInfo = verifyResults[b.filename];
+                const isVerifying = verifyingName === b.filename;
+                const isDownloading = downloadingName === b.filename;
+                const sizeLabel = b.size_human || b.size_formatted || formatBytesHuman(b.size_bytes);
                 return (
                   <tr key={b.filename} className="hover:bg-slate-50/60 transition-colors">
                     <td className="px-5 py-3.5">
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
+                      <div className="flex items-start gap-2.5">
+                        <span
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                            compatible ? "bg-slate-100 text-slate-600" : "bg-amber-50 text-amber-700"
+                          }`}
+                        >
                           <HardDrive className="h-4 w-4" />
                         </span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold text-slate-900">{b.filename}</span>
-                          {isLatest ? (
-                            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                              Latest
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-semibold text-slate-900">{b.filename}</span>
+                            {isLatest ? (
+                              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                Latest
+                              </span>
+                            ) : null}
+                            {b.is_safety_backup ? (
+                              <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                Pre-Restore Safety
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {formatDbEngineLabel(b.engine)}
                             </span>
-                          ) : null}
+                            {!compatible ? (
+                              <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                Engine mismatch ({formatDbEngineLabel(b.engine)} ≠ {activeEngineLabel})
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
                       </div>
                     </td>
-                    <td className="num px-4 py-3.5 font-semibold text-slate-700">{b.size_formatted}</td>
-                    <td className="num px-4 py-3.5 text-slate-600">
-                      {new Date(b.created_at).toLocaleString("en-IN")}
+
+                    <td className="num px-4 py-3.5 font-semibold text-slate-700 whitespace-nowrap">
+                      {sizeLabel}
                     </td>
+
+                    <td className="num px-4 py-3.5 text-slate-600 whitespace-nowrap">
+                      {formatDateTimeIST(b.created_at, { showTzSuffix: true })}
+                    </td>
+
                     <td className="px-4 py-3.5">
-                      <button
-                        type="button"
-                        onClick={() => copyChecksum(b.checksum)}
-                        title={b.checksum}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-600 hover:bg-slate-100"
-                      >
-                        <span>{b.checksum.slice(0, 16)}...</span>
-                        {copiedChecksum === b.checksum ? (
-                          <Check className="h-3 w-3 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3 w-3 text-slate-400" />
-                        )}
-                      </button>
-                    </td>
-                    <td className="px-4 py-3.5">
-                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                        <ShieldCheck className="h-3 w-3" />
-                        Verified
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <div className="inline-flex items-center gap-2">
-                        <a
-                          href={`/api/v1/platform/backups/download/${encodeURIComponent(b.filename)}`}
-                          download
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>Download</span>
-                        </a>
+                      {safeChecksum ? (
                         <button
                           type="button"
+                          onClick={() => copyChecksum(safeChecksum)}
+                          title={safeChecksum}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-600 hover:bg-slate-100"
+                        >
+                          <span>{safeChecksum.slice(0, 16)}…</span>
+                          {copiedChecksum === safeChecksum ? (
+                            <Check className="h-3 w-3 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3 w-3 text-slate-400" />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          title="Archives larger than 50 MB defer SHA-256 hashing until Verify is run."
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 font-mono text-[11px] text-amber-800"
+                        >
+                          Pending (&gt;50 MB)
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-3.5">
+                      {verifyInfo ? (
+                        <div className="space-y-0.5">
+                          <span
+                            title={verifyInfo.details}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                              verifyInfo.verified
+                                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                : "border-rose-200 bg-rose-50 text-rose-700"
+                            }`}
+                          >
+                            {verifyInfo.verified ? (
+                              <ShieldCheck className="h-3 w-3" />
+                            ) : (
+                              <AlertTriangle className="h-3 w-3" />
+                            )}
+                            {verifyInfo.verified
+                              ? `Verified · ${verifyInfo.table_count} tables`
+                              : "Integrity Failed"}
+                          </span>
+                          <p className="max-w-[200px] truncate text-[10.5px] text-slate-500" title={verifyInfo.details}>
+                            {verifyInfo.details}
+                          </p>
+                        </div>
+                      ) : b.checksum_verified ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          <ShieldCheck className="h-3 w-3" />
+                          SHA-256 Ready
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <AlertCircle className="h-3 w-3" />
+                          Unverified
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-5 py-3.5 text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isVerifying}
+                          onClick={() => void handleVerifyBackup(b)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <ShieldCheck className={`h-3.5 w-3.5 text-emerald-600 ${isVerifying ? "animate-pulse" : ""}`} />
+                          <span>{isVerifying ? "Verifying..." : "Verify"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDownloading}
+                          onClick={() => void handleDownloadBackup(b)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Download className={`h-3.5 w-3.5 ${isDownloading ? "animate-bounce" : ""}`} />
+                          <span>{isDownloading ? "Downloading..." : "Download"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!compatible}
+                          title={
+                            compatible
+                              ? "Restore database to this snapshot"
+                              : `Cannot restore ${formatDbEngineLabel(b.engine)} snapshot onto ${activeEngineLabel}`
+                          }
                           onClick={() => setRestoreTarget(b)}
-                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>Restore</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(b)}
+                          className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </td>
@@ -5026,7 +5859,7 @@ function BackupsSection() {
                 <tr>
                   <td colSpan={6} className="px-5 py-12 text-center text-xs text-slate-400">
                     {backups.length === 0
-                      ? 'No database snapshots captured yet. Click "Create Database Snapshot" above to capture the first backup.'
+                      ? 'No database snapshots captured yet. Click "Create snapshot" above to capture the first backup.'
                       : "No database snapshots match your search query."}
                   </td>
                 </tr>
@@ -5036,52 +5869,136 @@ function BackupsSection() {
         </div>
       </div>
 
-      {restoreTarget ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
-            <div className="flex items-center gap-2 text-rose-600">
-              <AlertTriangle className="h-5 w-5" />
-              <h2 className="text-base font-semibold text-slate-900">Confirm Database Rollback</h2>
+      {/* Guarded Restore Confirmation Modal */}
+      <Modal
+        open={Boolean(restoreTarget)}
+        onClose={() => {
+          if (!restoring) {
+            setRestoreTarget(null);
+            setConfirmText("");
+          }
+        }}
+        title="Confirm Database Rollback"
+        description="Destructive point-in-time recovery operation"
+        tone="danger"
+        icon={<AlertTriangle className="h-5 w-5" />}
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => {
+                setRestoreTarget(null);
+                setConfirmText("");
+              }}
+              className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={confirmText !== "RESTORE" || restoring}
+              onClick={() => void handleRestore()}
+              className="h-9 cursor-pointer rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {restoring ? "Restoring Database..." : "Proceed with Restore"}
+            </button>
+          </>
+        }
+      >
+        {restoreTarget ? (
+          <div className="space-y-4 text-xs">
+            <p className="text-muted leading-relaxed">
+              You are about to restore the live{" "}
+              <strong className="text-ink">{activeEngineLabel}</strong> database to snapshot{" "}
+              <strong className="font-mono text-ink">{restoreTarget.filename}</strong>.
+            </p>
+            <div className="rounded-xl border border-rose-200 bg-rose-50/75 p-3 text-rose-800 space-y-1">
+              <p className="font-semibold">All writes after this point will be replaced</p>
+              <p>
+                Every order, invoice, payment, and stock change created after{" "}
+                <strong>{formatDateTimeIST(restoreTarget.created_at, { showTzSuffix: true })}</strong> will be overwritten.
+              </p>
             </div>
-            <p className="mt-2 text-xs text-slate-600">
-              You are about to restore the database to snapshot <strong className="font-mono">{restoreTarget.filename}</strong>.
-            </p>
-            <p className="mt-1 text-xs text-rose-600 font-semibold">
-              Warning: All transactions, stock counts, and changes made after {new Date(restoreTarget.created_at).toLocaleString()} will be permanently replaced.
-            </p>
-
-            <div className="mt-4">
-              <label className="block text-xs font-semibold text-slate-700">
-                Type &quot;RESTORE&quot; to confirm:
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 p-3 text-emerald-800 space-y-1">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                Automatic Pre-Restore Safety Snapshot
+              </p>
+              <p>
+                Before restoring, the server automatically captures a{" "}
+                <code className="rounded bg-emerald-100 px-1 py-0.5 font-mono text-[11px]">
+                  pre_restore_safety_*.dump
+                </code>{" "}
+                safety archive of the current live database so you can roll forward if needed.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                Type <span className="font-mono text-rose-600">RESTORE</span> to confirm:
                 <input
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
                   placeholder="RESTORE"
-                  className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-xs text-slate-900"
+                  className="mt-1.5 h-9.5 w-full rounded-xl border border-line bg-surface px-3 font-mono text-xs text-ink outline-none focus:border-rose-500"
                 />
               </label>
             </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => { setRestoreTarget(null); setConfirmText(""); }}
-                className="h-9 rounded-lg border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={confirmText !== "RESTORE" || restoring}
-                onClick={() => void handleRestore()}
-                className="h-9 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-              >
-                {restoring ? "Restoring Database..." : "Proceed with Restore"}
-              </button>
-            </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </Modal>
+
+      {/* Delete Snapshot Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        title="Delete Backup Snapshot"
+        description={deleteTarget?.filename}
+        tone="danger"
+        icon={<Trash2 className="h-5 w-5" />}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+              className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleDeleteBackup()}
+              className="h-9 cursor-pointer rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {deleting ? "Deleting..." : "Delete Snapshot"}
+            </button>
+          </>
+        }
+      >
+        {deleteTarget ? (
+          <div className="space-y-3 text-xs text-muted">
+            <p>
+              Permanently remove archive{" "}
+              <strong className="font-mono text-ink">{deleteTarget.filename}</strong> (
+              {deleteTarget.size_human || deleteTarget.size_formatted || formatBytesHuman(deleteTarget.size_bytes)}) and its SHA-256 sidecar?
+            </p>
+            {deleteTarget.is_safety_backup ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                <p className="font-semibold">Protected Pre-Restore Safety Backup</p>
+                <p className="mt-0.5">
+                  This archive was automatically created prior to a rollback. Deleting it removes your emergency rollback point.
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }
@@ -5089,20 +6006,86 @@ function BackupsSection() {
 /* ============================================================================
  * 8. BACKGROUND QUEUE ARCHITECTURE & MONITORING (/queue-monitoring)
  * ========================================================================== */
-type QueueStatus = {
-  driver: string;
-  status: string;
+type QueueChannelMetric = {
+  queue: string;
+  pending: number;
+  reserved: number;
+  delayed: number;
+  total: number;
+  failed: number;
+  oldest_pending_age_seconds: number | null;
+};
+
+type FailedJobItem = {
+  id: string | number;
+  uuid: string;
+  queue: string;
+  connection?: string;
+  job_class?: string;
+  summary?: string;
+  short_error: string;
+  exception_full?: string;
+  payload_pretty?: string;
+  failed_at: string;
+};
+
+type JobBatchItem = {
+  id: string;
+  name: string;
+  total_jobs: number;
   pending_jobs: number;
   failed_jobs: number;
-  recent_failed: { id: string | number; queue: string; failed_at: string; short_error: string }[];
+  progress_percent: number;
+  created_at?: string | null;
+  finished_at?: string | null;
+  cancelled_at?: string | null;
+};
+
+type JobBatchesSummary = {
+  total: number;
+  active: number;
+  failed: number;
+  recent: JobBatchItem[];
+};
+
+type ScheduledTaskItem = {
+  command: string;
+  cadence: string;
+  schedule_ist: string;
+  queue: string;
+  description: string;
+};
+
+type QueueStatus = {
+  connection?: string;
+  driver: string;
+  status: string;
+  worker_status?: "healthy" | "degraded" | "idle" | "offline" | string;
+  worker_status_reason?: string;
+  last_heartbeat_at?: string | null;
+  oldest_job_age_seconds?: number | null;
+  pending_jobs: number;
+  ready_jobs?: number;
+  reserved_jobs?: number;
+  delayed_jobs?: number;
+  failed_jobs: number;
+  queues?: QueueChannelMetric[];
+  recent_failed: FailedJobItem[];
+  job_batches?: JobBatchesSummary;
+  scheduled_tasks?: ScheduledTaskItem[];
+  redis_error?: string | null;
   recommended_worker: string;
   supervisor_conf_path: string;
   systemd_service_path: string;
+  checked_at?: string;
 };
+
+const RECOMMENDED_WORKER_CMD =
+  "php /var/www/retail/backend/artisan queue:work --queue=notifications,default --sleep=3 --tries=3 --timeout=90";
 
 const SUPERVISOR_CONF_TEMPLATE = `[program:selfx-queue-worker]
 process_name=%(program_name)s_%(process_num)02d
-command=php /var/www/selfx/backend/artisan queue:work --sleep=3 --tries=3 --timeout=90
+command=php /var/www/retail/backend/artisan queue:work --queue=notifications,default --sleep=3 --tries=3 --timeout=90
 autostart=true
 autorestart=true
 numprocs=4
@@ -5117,33 +6100,66 @@ After=network.target
 Type=simple
 User=www-data
 Restart=always
-ExecStart=/usr/bin/php /var/www/selfx/backend/artisan queue:work --sleep=3 --tries=3
+ExecStart=/usr/bin/php /var/www/retail/backend/artisan queue:work --queue=notifications,default --sleep=3 --tries=3 --timeout=90
 StandardOutput=journal
 
 [Install]
 WantedBy=multi-user.target`;
 
+function formatAgeSeconds(sec?: number | null): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec)) return "—";
+  if (sec < 60) return `${Math.max(0, Math.round(sec))}s`;
+  const mins = Math.floor(sec / 60);
+  const remSec = Math.round(sec % 60);
+  if (mins < 60) return `${mins}m ${remSec}s`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
+function shortJobClassName(jobClass?: string): string {
+  if (!jobClass) return "UnknownJob";
+  const parts = jobClass.split("\\");
+  return parts[parts.length - 1] || jobClass;
+}
+
 function QueueMonitoringSection() {
   const [status, setStatus] = useState<QueueStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; requestId?: string } | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [actionInProgress, setActionInProgress] = useState(false);
+  const [busyJobUuid, setBusyJobUuid] = useState<string | null>(null);
   const [jobSearch, setJobSearch] = useState("");
   const [queueFilter, setQueueFilter] = useState("all");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [inspectJob, setInspectJob] = useState<FailedJobItem | null>(null);
+  const [deleteJobTarget, setDeleteJobTarget] = useState<FailedJobItem | null>(null);
+  const [flushModalOpen, setFlushModalOpen] = useState(false);
 
-  async function loadStatus() {
-    setLoading(true);
+  const loadStatus = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    setLoadError(null);
     try {
       const res = await api<{ data: QueueStatus }>("/api/v1/platform/queue-status");
       setStatus(res.data);
+    } catch (err: unknown) {
+      setLoadError(extractApiError(err, "Failed to load queue monitoring telemetry."));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     void loadStatus();
-  }, []);
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      void loadStatus(true);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, loadStatus]);
 
   async function handleRetryAll() {
     setActionInProgress(true);
@@ -5152,7 +6168,7 @@ function QueueMonitoringSection() {
       const res = await api<{ data: { message: string } }>("/api/v1/platform/queue/retry-all", {
         method: "POST",
       });
-      notify.success(res.data?.message || "All failed jobs re-queued.");
+      notify.success(res.data?.message || "All failed jobs queued for retry.");
       await loadStatus();
     } catch (err: unknown) {
       notify.error(extractApiError(err, "Failed to re-queue failed jobs.").message);
@@ -5161,7 +6177,7 @@ function QueueMonitoringSection() {
     }
   }
 
-  async function handleFlush() {
+  async function handleFlushConfirmed() {
     setActionInProgress(true);
     try {
       await warmCsrf();
@@ -5169,11 +6185,53 @@ function QueueMonitoringSection() {
         method: "POST",
       });
       notify.success(res.data?.message || "Failed jobs queue flushed.");
+      setFlushModalOpen(false);
+      setInspectJob(null);
       await loadStatus();
     } catch (err: unknown) {
       notify.error(extractApiError(err, "Failed to flush failed jobs queue.").message);
     } finally {
       setActionInProgress(false);
+    }
+  }
+
+  async function handleRetryOne(job: FailedJobItem) {
+    const idKey = job.uuid || String(job.id);
+    setBusyJobUuid(idKey);
+    try {
+      await warmCsrf();
+      const res = await api<{ data: { message: string } }>(
+        `/api/v1/platform/queue/failed/${encodeURIComponent(idKey)}/retry`,
+        { method: "POST" },
+      );
+      notify.success(res.data?.message || `Job ${shortJobClassName(job.job_class)} queued for retry.`);
+      if (inspectJob?.uuid === job.uuid) setInspectJob(null);
+      await loadStatus();
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, "Failed to retry job.").message);
+    } finally {
+      setBusyJobUuid(null);
+    }
+  }
+
+  async function handleDeleteOneConfirmed() {
+    if (!deleteJobTarget) return;
+    const idKey = deleteJobTarget.uuid || String(deleteJobTarget.id);
+    setBusyJobUuid(idKey);
+    try {
+      await warmCsrf();
+      const res = await api<{ data: { message: string } }>(
+        `/api/v1/platform/queue/failed/${encodeURIComponent(idKey)}`,
+        { method: "DELETE" },
+      );
+      notify.success(res.data?.message || "Failed job deleted.");
+      if (inspectJob?.uuid === deleteJobTarget.uuid) setInspectJob(null);
+      setDeleteJobTarget(null);
+      await loadStatus();
+    } catch (err: unknown) {
+      notify.error(extractApiError(err, "Failed to delete failed job.").message);
+    } finally {
+      setBusyJobUuid(null);
     }
   }
 
@@ -5183,46 +6241,104 @@ function QueueMonitoringSection() {
     setTimeout(() => setCopiedKey(null), 2000);
   }
 
+  const workerState = (status?.worker_status ?? status?.status ?? "idle").toLowerCase();
+  const workerBadgeStyles: Record<string, { pill: string; dot: string; label: string; banner: string; icon: string }> = {
+    healthy: {
+      pill: "border-emerald-200 bg-emerald-50 text-emerald-700",
+      dot: "bg-emerald-500",
+      label: "Healthy",
+      banner: "border-emerald-200 bg-emerald-50/70 text-emerald-900",
+      icon: "bg-emerald-50 text-emerald-600",
+    },
+    degraded: {
+      pill: "border-amber-200 bg-amber-50 text-amber-800",
+      dot: "bg-amber-500",
+      label: "Degraded",
+      banner: "border-amber-200 bg-amber-50/75 text-amber-900",
+      icon: "bg-amber-50 text-amber-600",
+    },
+    offline: {
+      pill: "border-rose-200 bg-rose-50 text-rose-700",
+      dot: "bg-rose-500",
+      label: "Offline",
+      banner: "border-rose-200 bg-rose-50/75 text-rose-900",
+      icon: "bg-rose-50 text-rose-600",
+    },
+    idle: {
+      pill: "border-slate-200 bg-slate-100 text-slate-700",
+      dot: "bg-slate-400",
+      label: "Idle",
+      banner: "border-slate-200 bg-slate-50 text-slate-800",
+      icon: "bg-slate-100 text-slate-600",
+    },
+  };
+  const ws = workerBadgeStyles[workerState] ?? workerBadgeStyles.idle;
+
+  const realQueues = status?.queues ?? [];
   const failedList = status?.recent_failed ?? [];
+  const queueFilterOptions = Array.from(
+    new Set([...realQueues.map((q) => q.queue), ...failedList.map((j) => j.queue)]),
+  );
+
   const filteredFailed = failedList.filter((j) => {
     if (queueFilter !== "all" && j.queue !== queueFilter) return false;
     const q = jobSearch.trim().toLowerCase();
     if (!q) return true;
     return (
       String(j.id).toLowerCase().includes(q) ||
-      j.queue.toLowerCase().includes(q) ||
-      j.short_error.toLowerCase().includes(q)
+      (j.uuid || "").toLowerCase().includes(q) ||
+      (j.job_class || "").toLowerCase().includes(q) ||
+      (j.queue || "").toLowerCase().includes(q) ||
+      (j.summary || j.short_error || "").toLowerCase().includes(q)
     );
   });
 
-  const pipelineChannels = [
-    { name: "default", label: "General & Webhooks" },
-    { name: "mail", label: "Transactional Mail" },
-    { name: "pos-sync", label: "POS Cloud Sync" },
-    { name: "catalog-ingest", label: "Global Catalog Pull" },
-  ];
+  const batches = status?.job_batches ?? { total: 0, active: 0, failed: 0, recent: [] };
+  const scheduledTasks = status?.scheduled_tasks ?? [];
+  const workerCli = status?.recommended_worker || RECOMMENDED_WORKER_CMD;
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Header */}
+      {/* Honest Worker Health Header */}
       <AdminPageHeader
         icon={Cpu}
         iconClass="bg-indigo-600 text-white"
         title="Queue & background workers"
-        subtitle="Asynchronous job pipeline telemetry for receipt rendering, POS cloud syncing, mail dispatch, and GST audits."
+        subtitle="Real-time worker heartbeat telemetry, live queue depths, dead-letter inspection, batch progress, and IST scheduled jobs."
         pills={
           <>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium capitalize text-emerald-700">
-              <span className="size-1.5 rounded-full bg-emerald-500" />
-              {status?.status ?? "operational"}
+            <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${ws.pill}`}>
+              <span className={`size-1.5 rounded-full ${ws.dot}`} />
+              Worker: {ws.label}
             </span>
             <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
-              {status?.pending_jobs ?? 0} pending
+              Driver: {(status?.driver ?? "database").toUpperCase()}
             </span>
+            <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700">
+              {status?.pending_jobs ?? 0} pending · {status?.failed_jobs ?? 0} failed
+            </span>
+            {status?.checked_at ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-500">
+                <Clock className="h-3 w-3" />
+                Checked {formatTimeIST(status.checked_at, { showTzSuffix: true })}
+              </span>
+            ) : null}
           </>
         }
         actions={
           <>
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              className={`inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-semibold transition ${
+                autoRefresh
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Activity className={`h-4 w-4 ${autoRefresh ? "animate-pulse text-emerald-600" : "text-slate-500"}`} />
+              <span>{autoRefresh ? "Auto-Refresh 15s: ON" : "Auto-Refresh 15s"}</span>
+            </button>
             <button
               type="button"
               onClick={() => void loadStatus()}
@@ -5246,11 +6362,11 @@ function QueueMonitoringSection() {
                 <button
                   type="button"
                   disabled={actionInProgress}
-                  onClick={() => void handleFlush()}
-                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-[13px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  onClick={() => setFlushModalOpen(true)}
+                  className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-[13px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
                 >
                   <Trash2 className="h-4 w-4" />
-                  <span>Flush failed</span>
+                  <span>Flush all failed</span>
                 </button>
               </>
             ) : null}
@@ -5258,28 +6374,72 @@ function QueueMonitoringSection() {
         }
       />
 
-      {/* 4 KPI Cards */}
+      {loadError ? (
+        <ErrorStateBanner
+          title="Could not load queue telemetry"
+          message={loadError.message}
+          code={loadError.code}
+          requestId={loadError.requestId}
+          onRetry={() => void loadStatus()}
+          retrying={loading}
+        />
+      ) : null}
+
+      {/* Honest Worker Health Reason & Redis Error Callout */}
+      {status?.worker_status_reason ? (
+        <div className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs ${ws.banner}`}>
+          <div className="flex items-start gap-2.5">
+            {workerState === "healthy" ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            ) : workerState === "offline" ? (
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            )}
+            <div>
+              <p className="font-semibold">
+                Worker Health: {ws.label}
+              </p>
+              <p className="mt-0.5 opacity-90">{status.worker_status_reason}</p>
+            </div>
+          </div>
+          <div className="text-[11px] font-medium opacity-80">
+            Last Heartbeat:{" "}
+            <strong className="font-mono">
+              {status.last_heartbeat_at
+                ? formatDateTimeIST(status.last_heartbeat_at, { showTzSuffix: true })
+                : "Not observed"}
+            </strong>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 4 Honest Telemetry Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <AdminStatTile
-          icon={Server}
-          iconClass="bg-orange-50 text-accent"
-          label="Queue driver"
-          value={(status?.driver ?? "database").toUpperCase()}
-          hint="Backend transport driver"
+          icon={Activity}
+          iconClass={ws.icon}
+          label="Worker health"
+          value={ws.label}
+          hint={
+            status?.last_heartbeat_at
+              ? `Heartbeat: ${formatDateTimeIST(status.last_heartbeat_at, { showTzSuffix: true })}`
+              : "No recent worker heartbeat"
+          }
         />
         <AdminStatTile
-          icon={Activity}
-          iconClass="bg-emerald-50 text-emerald-600"
-          label="Worker state"
-          value={status?.status ?? "operational"}
-          hint="Daemon dispatch status"
+          icon={Server}
+          iconClass="bg-indigo-50 text-indigo-600"
+          label={`Driver (${status?.connection ?? "default"})`}
+          value={(status?.driver ?? "database").toUpperCase()}
+          hint="Active Laravel queue transport"
         />
         <AdminStatTile
           icon={Clock}
-          iconClass="bg-slate-100 text-slate-600"
-          label="Pending jobs"
+          iconClass={(status?.oldest_job_age_seconds ?? 0) >= 60 ? "bg-amber-50 text-amber-600" : "bg-slate-100 text-slate-600"}
+          label={`Oldest age: ${formatAgeSeconds(status?.oldest_job_age_seconds)}`}
           value={status?.pending_jobs ?? 0}
-          hint="Queued in backlog"
+          hint={`Ready: ${status?.ready_jobs ?? 0} · Reserved: ${status?.reserved_jobs ?? 0} · Delayed: ${status?.delayed_jobs ?? 0}`}
         />
         <AdminStatTile
           icon={AlertCircle}
@@ -5290,63 +6450,132 @@ function QueueMonitoringSection() {
         />
       </div>
 
-      {/* Worker Pipelines Health Strip */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-3">
+      {/* Real Queue Pipelines Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Worker Pipelines Health</h2>
-            <p className="text-xs text-slate-500">Active asynchronous channels monitored across platform workers.</p>
+            <h2 className="text-sm font-bold text-slate-900">Active Queue Pipelines</h2>
+            <p className="text-xs text-slate-500">
+              Live depths directly inspected from the active {(status?.driver ?? "database").toUpperCase()} broker.
+            </p>
           </div>
-          {status?.recommended_worker ? (
-            <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-600">
-              {status.recommended_worker}
-            </span>
-          ) : null}
+          <div className="flex items-center gap-2 max-w-full">
+            <code className="truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[11px] text-slate-700 max-w-md">
+              {workerCli}
+            </code>
+            <button
+              type="button"
+              onClick={() => copySnippet("worker_cli", workerCli)}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {copiedKey === "worker_cli" ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-600" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>Copy CLI</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {pipelineChannels.map((ch) => {
-            const channelFailures = failedList.filter((j) => j.queue === ch.name).length;
-            const healthy = channelFailures === 0;
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {realQueues.map((q) => {
+            const hasFailures = q.failed > 0;
+            const hasLag = (q.oldest_pending_age_seconds ?? 0) >= 60;
             return (
               <div
-                key={ch.name}
-                className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3.5 py-3"
+                key={q.queue}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/55 p-4 space-y-3"
               >
-                <div className="min-w-0 pr-2">
-                  <div className="font-mono text-xs font-bold text-slate-900">{ch.name}</div>
-                  <div className="truncate text-[11px] text-slate-500">{ch.label}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-xs font-bold text-slate-900">{q.queue}</div>
+                    <div className="text-[11px] text-slate-500">
+                      {q.queue === "notifications"
+                        ? "Push, SMS, WhatsApp & Email Dispatch"
+                        : q.queue === "default"
+                          ? "Core Jobs, Webhooks, Stock & Billing"
+                          : "Custom Worker Queue"}
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
+                      hasFailures
+                        ? "border-rose-200 bg-rose-50 text-rose-700"
+                        : hasLag
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        hasFailures ? "bg-rose-500" : hasLag ? "bg-amber-500" : "bg-emerald-500"
+                      }`}
+                    />
+                    {hasFailures ? `${q.failed} failed` : hasLag ? "Lagging" : "Clear"}
+                  </span>
                 </div>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                    healthy
-                      ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                      : "border border-rose-200 bg-rose-50 text-rose-700"
-                  }`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${healthy ? "bg-emerald-500" : "bg-rose-500"}`} />
-                  {healthy ? "Healthy" : `${channelFailures} failed`}
-                </span>
+
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="rounded-lg border border-slate-200/70 bg-white px-2 py-1.5">
+                    <div className="text-[10px] font-medium text-slate-400">Pending</div>
+                    <div className="num text-xs font-bold text-slate-900">{q.pending}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/70 bg-white px-2 py-1.5">
+                    <div className="text-[10px] font-medium text-slate-400">Reserved</div>
+                    <div className="num text-xs font-bold text-sky-700">{q.reserved}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/70 bg-white px-2 py-1.5">
+                    <div className="text-[10px] font-medium text-slate-400">Delayed</div>
+                    <div className="num text-xs font-bold text-amber-700">{q.delayed}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/70 bg-white px-2 py-1.5">
+                    <div className="text-[10px] font-medium text-slate-400">Failed</div>
+                    <div className={`num text-xs font-bold ${q.failed > 0 ? "text-rose-600" : "text-slate-700"}`}>
+                      {q.failed}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                  <span>Oldest pending age</span>
+                  <span className="font-mono font-semibold text-slate-700">
+                    {formatAgeSeconds(q.oldest_pending_age_seconds)}
+                  </span>
+                </div>
               </div>
             );
           })}
+          {realQueues.length === 0 && !loading ? (
+            <div className="col-span-full rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
+              No active queue metrics returned by backend.
+            </div>
+          ) : null}
         </div>
       </div>
 
-      {/* Dead-Letter & Failed Jobs Table */}
+      {/* Failed Jobs Inspector Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">Recent Queue Exceptions &amp; Dead-Letter Log</h2>
-            <p className="text-[11px] text-slate-500">Inspect failed job stack traces and re-queue or flush expired items.</p>
+            <h2 className="text-sm font-bold text-slate-900">Failed Jobs Inspector &amp; Dead-Letter Queue</h2>
+            <p className="text-[11px] text-slate-500">
+              Inspect full stack traces &amp; scrubbed payloads, retry individual jobs, or remove unrecoverable failures.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-56">
+            <div className="relative w-60">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={jobSearch}
                 onChange={(e) => setJobSearch(e.target.value)}
-                placeholder="Search ID, queue, error..."
+                placeholder="Search class, UUID, queue, error..."
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 text-[13px] text-slate-900 outline-none focus:border-accent focus:bg-white"
               />
             </div>
@@ -5356,7 +6585,7 @@ function QueueMonitoringSection() {
               className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-[13px] font-semibold text-slate-700 outline-none focus:border-accent"
             >
               <option value="all">All queues</option>
-              {Array.from(new Set(failedList.map((j) => j.queue))).map((q) => (
+              {queueFilterOptions.map((q) => (
                 <option key={q} value={q}>
                   {q}
                 </option>
@@ -5369,49 +6598,72 @@ function QueueMonitoringSection() {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <th className="px-5 py-3">Job ID</th>
-                <th className="px-4 py-3">Queue Channel</th>
-                <th className="px-4 py-3">Failed At</th>
-                <th className="px-4 py-3">Exception Details</th>
-                <th className="px-5 py-3 text-right">Copy Trace</th>
+                <th className="px-5 py-3">Job Class &amp; UUID</th>
+                <th className="px-4 py-3">Queue</th>
+                <th className="px-4 py-3">Failed At (IST)</th>
+                <th className="px-4 py-3">Error Summary</th>
+                <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredFailed.map((j) => (
-                <tr key={j.id} className="hover:bg-slate-50/60 transition-colors">
-                  <td className="px-5 py-3.5 font-mono font-semibold text-slate-900">#{j.id}</td>
-                  <td className="px-4 py-3.5">
-                    <span className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
-                      {j.queue}
-                    </span>
-                  </td>
-                  <td className="num px-4 py-3.5 text-slate-600">
-                    {new Date(j.failed_at).toLocaleString("en-IN")}
-                  </td>
-                  <td className="px-4 py-3.5 font-mono text-[11px] text-rose-600 max-w-md truncate" title={j.short_error}>
-                    {j.short_error}
-                  </td>
-                  <td className="px-5 py-3.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => copySnippet(`err_${j.id}`, j.short_error)}
-                      className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+              {filteredFailed.map((j) => {
+                const jobKey = j.uuid || String(j.id);
+                const busy = busyJobUuid === jobKey;
+                return (
+                  <tr key={jobKey} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="px-5 py-3.5">
+                      <div className="font-mono font-semibold text-slate-900" title={j.job_class}>
+                        {shortJobClassName(j.job_class)}
+                      </div>
+                      <div className="font-mono text-[10.5px] text-slate-400">{jobKey}</div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <span className="inline-flex rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        {j.queue}
+                      </span>
+                    </td>
+                    <td className="num px-4 py-3.5 text-slate-600 whitespace-nowrap">
+                      {formatDateTimeIST(j.failed_at, { showTzSuffix: true })}
+                    </td>
+                    <td
+                      className="px-4 py-3.5 font-mono text-[11px] text-rose-600 max-w-sm truncate"
+                      title={j.summary || j.short_error}
                     >
-                      {copiedKey === `err_${j.id}` ? (
-                        <>
-                          <Check className="h-3 w-3 text-emerald-600" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                      {j.summary || j.short_error}
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setInspectJob(j)}
+                          className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>Inspect</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRetryOne(j)}
+                          className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className={`h-3 w-3 ${busy ? "animate-spin" : ""}`} />
+                          <span>Retry</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setDeleteJobTarget(j)}
+                          className="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
               {filteredFailed.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-5 py-12 text-center text-xs text-slate-400">
@@ -5425,11 +6677,118 @@ function QueueMonitoringSection() {
         </div>
       </div>
 
+      {/* Job Batches & Scheduled IST Maintenance Tasks */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        {/* Job Batches Panel */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Job Batches</h2>
+              <p className="text-xs text-slate-500">Tracked Laravel batch pipelines and completion progress.</p>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+              <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-slate-700">
+                {batches.total} total
+              </span>
+              <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-sky-700">
+                {batches.active} active
+              </span>
+              <span className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-rose-700">
+                {batches.failed} failed
+              </span>
+            </div>
+          </div>
+
+          {batches.recent.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
+              No job batches recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {batches.recent.map((b) => (
+                <div key={b.id} className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 truncate">{b.name || b.id}</span>
+                    <StatusBadge
+                      status={
+                        b.cancelled_at
+                          ? "cancelled"
+                          : b.failed_jobs > 0
+                            ? "failed"
+                            : b.finished_at
+                              ? "completed"
+                              : "processing"
+                      }
+                    />
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={`h-full rounded-full ${
+                        b.failed_jobs > 0 ? "bg-rose-500" : "bg-accent"
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, b.progress_percent))}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                    <span>
+                      {b.progress_percent}% · {b.total_jobs - b.pending_jobs}/{b.total_jobs} jobs
+                      {b.failed_jobs > 0 ? ` · ${b.failed_jobs} failed` : ""}
+                    </span>
+                    <span>
+                      {b.created_at ? formatDateTimeIST(b.created_at, { showTzSuffix: true }) : "—"}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Scheduled IST Maintenance Tasks Panel */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Scheduled IST Tasks</h2>
+              <p className="text-xs text-slate-500">Recurring platform cron schedules executed in Asia/Kolkata (IST).</p>
+            </div>
+            <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+              {scheduledTasks.length} jobs
+            </span>
+          </div>
+
+          <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+            {scheduledTasks.map((t) => (
+              <div
+                key={t.command}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3 text-xs space-y-1"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-semibold text-slate-900">{t.command}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10.5px] font-semibold text-indigo-700">
+                      {t.cadence}
+                    </span>
+                    <span className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                      {t.queue}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11.5px] text-slate-500">{t.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
       {/* Production Daemon Service Templates */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <h2 className="text-sm font-bold text-slate-900">Production Daemon Service Templates</h2>
+        <div className="flex items-center gap-2">
+          <Terminal className="h-4 w-4 text-accent" />
+          <h2 className="text-sm font-bold text-slate-900">Production Daemon Service Templates</h2>
+        </div>
         <p className="mt-0.5 text-xs text-slate-500">
-          Continuous queue workers process background synchronizations, PDF vouchers, and SMS relays without blocking HTTP web threads.
+          Dedicated queue workers prioritize <code className="font-mono">notifications</code> ahead of{" "}
+          <code className="font-mono">default</code> without blocking HTTP threads.
         </p>
 
         <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -5444,7 +6803,7 @@ function QueueMonitoringSection() {
               <button
                 type="button"
                 onClick={() => copySnippet("supervisor", SUPERVISOR_CONF_TEMPLATE)}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
                 {copiedKey === "supervisor" ? (
                   <>
@@ -5475,7 +6834,7 @@ function QueueMonitoringSection() {
               <button
                 type="button"
                 onClick={() => copySnippet("systemd", SYSTEMD_SERVICE_TEMPLATE)}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
                 {copiedKey === "systemd" ? (
                   <>
@@ -5496,6 +6855,217 @@ function QueueMonitoringSection() {
           </div>
         </div>
       </div>
+
+      {/* Inspect Failed Job Modal */}
+      <Modal
+        open={Boolean(inspectJob)}
+        onClose={() => setInspectJob(null)}
+        title={inspectJob ? shortJobClassName(inspectJob.job_class) : "Inspect Failed Job"}
+        description={
+          inspectJob
+            ? `Queue: ${inspectJob.queue} · UUID: ${inspectJob.uuid || inspectJob.id} · Failed ${formatDateTimeIST(inspectJob.failed_at, { showTzSuffix: true })}`
+            : undefined
+        }
+        tone="danger"
+        icon={<AlertCircle className="h-5 w-5" />}
+        size="xl"
+        footer={
+          inspectJob ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setInspectJob(null)}
+                className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={busyJobUuid === (inspectJob.uuid || String(inspectJob.id))}
+                onClick={() => setDeleteJobTarget(inspectJob)}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete Job</span>
+              </button>
+              <button
+                type="button"
+                disabled={busyJobUuid === (inspectJob.uuid || String(inspectJob.id))}
+                onClick={() => void handleRetryOne(inspectJob)}
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Retry Job Now</span>
+              </button>
+            </>
+          ) : null
+        }
+      >
+        {inspectJob ? (
+          <div className="space-y-4 text-xs">
+            <div className="grid gap-3 sm:grid-cols-3 rounded-xl border border-line bg-surface-muted/40 p-3">
+              <div>
+                <div className="text-[10.5px] font-semibold uppercase text-muted">Full Job Class</div>
+                <div className="mt-0.5 break-all font-mono text-[11px] font-semibold text-ink">
+                  {inspectJob.job_class || "UnknownJob"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10.5px] font-semibold uppercase text-muted">Connection / Queue</div>
+                <div className="mt-0.5 font-mono text-[11px] font-semibold text-ink">
+                  {inspectJob.connection || status?.connection || "default"} / {inspectJob.queue}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10.5px] font-semibold uppercase text-muted">Failed At (IST)</div>
+                <div className="mt-0.5 font-mono text-[11px] font-semibold text-ink">
+                  {formatDateTimeIST(inspectJob.failed_at, { showTzSuffix: true })}
+                </div>
+              </div>
+            </div>
+
+            {/* Exception Stacktrace */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-ink">Full Exception Stacktrace</h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copySnippet("inspect_exc", inspectJob.exception_full || inspectJob.short_error || "")
+                  }
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                >
+                  {copiedKey === "inspect_exc" ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>Copy Trace</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="max-h-72 overflow-auto rounded-xl border border-rose-200/80 bg-rose-50/40 p-3 font-mono text-[11px] leading-relaxed text-rose-900 whitespace-pre-wrap break-words">
+                {inspectJob.exception_full || inspectJob.short_error || "No stacktrace captured."}
+              </pre>
+            </div>
+
+            {/* Scrubbed Payload JSON */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-ink">Scrubbed Job Payload (JSON)</h3>
+                <button
+                  type="button"
+                  onClick={() => copySnippet("inspect_payload", inspectJob.payload_pretty || "{}")}
+                  className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] font-semibold text-ink hover:bg-surface-muted"
+                >
+                  {copiedKey === "inspect_payload" ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>Copy Payload</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="max-h-64 overflow-auto rounded-xl border border-line bg-surface-muted/50 p-3 font-mono text-[11px] leading-relaxed text-ink">
+                {inspectJob.payload_pretty || "{}"}
+              </pre>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Single Failed Job Delete Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteJobTarget)}
+        onClose={() => {
+          if (!busyJobUuid) setDeleteJobTarget(null);
+        }}
+        title="Delete Failed Job"
+        description={deleteJobTarget ? shortJobClassName(deleteJobTarget.job_class) : undefined}
+        tone="danger"
+        icon={<Trash2 className="h-5 w-5" />}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={Boolean(busyJobUuid)}
+              onClick={() => setDeleteJobTarget(null)}
+              className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(busyJobUuid)}
+              onClick={() => void handleDeleteOneConfirmed()}
+              className="h-9 cursor-pointer rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {busyJobUuid ? "Deleting..." : "Delete Failed Job"}
+            </button>
+          </>
+        }
+      >
+        {deleteJobTarget ? (
+          <p className="text-xs text-muted leading-relaxed">
+            Permanently remove failed job{" "}
+            <strong className="font-mono text-ink">{deleteJobTarget.uuid || deleteJobTarget.id}</strong> from the{" "}
+            <strong className="font-mono text-ink">{deleteJobTarget.queue}</strong> dead-letter log? This action cannot be undone.
+          </p>
+        ) : null}
+      </Modal>
+
+      {/* Mandatory Confirmation Modal before Flush All Failed */}
+      <Modal
+        open={flushModalOpen}
+        onClose={() => {
+          if (!actionInProgress) setFlushModalOpen(false);
+        }}
+        title="Flush All Failed Jobs"
+        description="Permanent dead-letter queue purge"
+        tone="danger"
+        icon={<ShieldAlert className="h-5 w-5" />}
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={actionInProgress}
+              onClick={() => setFlushModalOpen(false)}
+              className="h-9 cursor-pointer rounded-xl border border-line bg-surface px-4 text-xs font-semibold text-ink hover:bg-surface-muted disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={actionInProgress}
+              onClick={() => void handleFlushConfirmed()}
+              className="h-9 cursor-pointer rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {actionInProgress ? "Flushing..." : `Flush ${status?.failed_jobs ?? 0} Failed Job(s)`}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-2.5 text-xs text-muted">
+          <p>
+            Are you sure you want to permanently delete all{" "}
+            <strong className="text-ink">{status?.failed_jobs ?? 0} failed job(s)</strong> across all queues?
+          </p>
+          <p className="rounded-xl border border-rose-200 bg-rose-50/75 p-3 font-medium text-rose-800">
+            Flushed dead-letter entries and their exception traces cannot be recovered or retried afterward.
+          </p>
+        </div>
+      </Modal>
     </div>
   );
 }

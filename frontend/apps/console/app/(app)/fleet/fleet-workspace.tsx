@@ -1,5 +1,6 @@
 "use client";
 
+import { todayDateIST } from "@selfx/types";
 import { Chart, ErrorStateBanner, notify } from "@selfx/ui";
 import type { EChartsCoreOption } from "echarts";
 import { AnimatePresence, motion } from "framer-motion";
@@ -72,9 +73,9 @@ import {
 } from "./fleet-telematics-modals";
 
 type FleetTab = "dispatch" | "trips" | "drivers" | "performance";
-type DispatchFilter = "all" | "in_transit" | "delayed" | "idle";
+type DispatchFilter = "all" | "in_transit" | "delayed" | "idle" | "maintenance" | "inactive";
 type DispatchSort = "status" | "eta" | "load" | "code";
-type TripFilter = "all" | "in_transit" | "delayed" | "planned" | "completed";
+type TripFilter = "all" | "in_transit" | "delayed" | "planned" | "on_hold" | "completed" | "cancelled";
 type DriverFilter = "all" | "in_transit" | "delayed" | "idle" | "unassigned";
 type PerfPeriod = "7d" | "14d" | "30d";
 
@@ -567,14 +568,15 @@ export function FleetWorkspace() {
 
   // Derived Vehicles for Dispatch Sidebar
   const vehicles = useMemo(() => dispatchData?.vehicles ?? [], [dispatchData?.vehicles]);
-  const summary = dispatchData?.summary ?? {
-    all: vehicles.length,
-    in_transit: vehicles.filter((v) => v.status === "in_transit").length,
-    delayed: vehicles.filter((v) => v.status === "delayed").length,
-    idle: vehicles.filter((v) => v.status === "idle").length,
-    maintenance: vehicles.filter((v) => v.status === "maintenance").length,
-    unassigned_orders_count: 0,
-    pending_transfers_count: 0,
+  const summary = {
+    all: dispatchData?.summary?.all ?? vehicles.length,
+    in_transit: dispatchData?.summary?.in_transit ?? vehicles.filter((v) => v.status === "in_transit").length,
+    delayed: dispatchData?.summary?.delayed ?? vehicles.filter((v) => v.status === "delayed").length,
+    idle: dispatchData?.summary?.idle ?? vehicles.filter((v) => v.status === "idle").length,
+    maintenance: dispatchData?.summary?.maintenance ?? vehicles.filter((v) => v.status === "maintenance").length,
+    inactive: vehicles.filter((v) => v.status === "inactive").length,
+    unassigned_orders_count: dispatchData?.summary?.unassigned_orders_count ?? 0,
+    pending_transfers_count: dispatchData?.summary?.pending_transfers_count ?? 0,
   };
 
   const filteredVehicles = useMemo(() => {
@@ -621,12 +623,22 @@ export function FleetWorkspace() {
 
   // Derived Trips for Tab 2
   const tripCounts = useMemo(() => {
-    const counts = { all: trips.length, in_transit: 0, delayed: 0, planned: 0, completed: 0 };
+    const counts = {
+      all: trips.length,
+      in_transit: 0,
+      delayed: 0,
+      planned: 0,
+      on_hold: 0,
+      completed: 0,
+      cancelled: 0,
+    };
     for (const t of trips) {
       if (t.status === "in_transit") counts.in_transit++;
       else if (t.status === "delayed") counts.delayed++;
-      else if (t.status === "planned" || t.status === "on_hold") counts.planned++;
+      else if (t.status === "planned") counts.planned++;
+      else if (t.status === "on_hold") counts.on_hold++;
       else if (t.status === "completed") counts.completed++;
+      else if (t.status === "cancelled") counts.cancelled++;
     }
     return counts;
   }, [trips]);
@@ -636,8 +648,10 @@ export function FleetWorkspace() {
     return trips.filter((t) => {
       if (tripFilter === "in_transit" && t.status !== "in_transit") return false;
       if (tripFilter === "delayed" && t.status !== "delayed") return false;
-      if (tripFilter === "planned" && !["planned", "on_hold"].includes(t.status)) return false;
+      if (tripFilter === "planned" && t.status !== "planned") return false;
+      if (tripFilter === "on_hold" && t.status !== "on_hold") return false;
       if (tripFilter === "completed" && t.status !== "completed") return false;
+      if (tripFilter === "cancelled" && t.status !== "cancelled") return false;
       if (!q) return true;
       const stopMatch = (t.stops ?? []).some((s) => s.label.toLowerCase().includes(q));
       return (
@@ -868,7 +882,7 @@ export function FleetWorkspace() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `fleet-performance-${perfPeriod}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `fleet-performance-${perfPeriod}-${todayDateIST()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     notify.success("Exported fleet performance CSV.");
@@ -1129,6 +1143,8 @@ export function FleetWorkspace() {
                       ["in_transit", `In transit (${summary.in_transit})`],
                       ["delayed", `Delayed (${summary.delayed})`],
                       ["idle", `Idle (${summary.idle})`],
+                      ["maintenance", `Maintenance (${summary.maintenance})`],
+                      ["inactive", `Inactive (${summary.inactive})`],
                     ] as const
                   ).map(([key, label]) => {
                     const active = dispatchFilter === key;
@@ -1715,8 +1731,10 @@ export function FleetWorkspace() {
                   ["all", `All (${tripCounts.all})`],
                   ["in_transit", `In transit (${tripCounts.in_transit})`],
                   ["delayed", `Delayed (${tripCounts.delayed})`],
-                  ["planned", `Idle / Planned (${tripCounts.planned})`],
+                  ["planned", `Planned (${tripCounts.planned})`],
+                  ["on_hold", `On hold (${tripCounts.on_hold})`],
                   ["completed", `Completed (${tripCounts.completed})`],
+                  ["cancelled", `Cancelled (${tripCounts.cancelled})`],
                 ] as const
               ).map(([key, label]) => (
                 <button

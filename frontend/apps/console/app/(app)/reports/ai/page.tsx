@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatDateTimeIST } from "@selfx/types";
 import {
   formatMajorCurrency,
   notify,
@@ -525,7 +526,7 @@ export default function AiReportsPage() {
                     Report Generated Successfully
                   </p>
                   <p className="text-xs text-emerald-700 dark:text-emerald-300/80">
-                    Your governed AI insights are ready · {new Date(result.generated_at).toLocaleString("en-IN")}
+                    Your governed AI insights are ready · {formatDateTimeIST(result.generated_at, { showTzSuffix: true })}
                   </p>
                 </div>
               </div>
