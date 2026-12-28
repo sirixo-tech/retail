@@ -8,6 +8,7 @@ import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
 import '../orders/orders_sheet.dart';
 import '../products/products_sheet.dart';
+import '../reports/pos_reports_hub_screen.dart';
 import '../reports/print_report_modal.dart';
 
 /// Dedicated Full-Page Retail Administration Screen modeled on Reference Image 6
@@ -169,7 +170,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
     String? err;
     bool busy = false;
 
-    final elevated = await showDialog<({String token, PosUser user})>(
+    final elevated = await PosModal.show<({String token, PosUser user})>(
       context: context,
       barrierDismissible: true,
       builder: (ctx) => StatefulBuilder(
@@ -822,20 +823,37 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
                   _adminTile(
                     icon: Icons.bar_chart_rounded,
                     iconColor: PosTheme.sky,
-                    title: 'Reports',
-                    subtitle: 'Sales summary, GST slabs, Shift X/Z & thermal reports',
+                    title: 'Reports & Analytics',
+                    subtitle: _activeUser.can('reports.view')
+                        ? 'All 18 sales, P&L, stock, expiry, GST, Tally & AI reports'
+                        : 'Sales summary, GST slabs, Shift X/Z & thermal reports',
                     permitted: _canAccess(const ['reports.view', 'pos.shift', 'pos.sell']),
                     onTap: () => _guardedOpen(
                       requiredPerms: const ['reports.view', 'pos.shift', 'pos.sell'],
                       featureTitle: 'Reports',
-                      action: () => showDialog<void>(
-                        context: context,
-                        builder: (_) => PrintReportModal(
-                          api: _activeApi,
-                          session: _activeSession,
-                          printerConfig: widget.printerConfig,
-                        ),
-                      ),
+                      action: () {
+                        if (_activeUser.can('reports.view')) {
+                          return Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (ctx) => PosReportsHubScreen(
+                                api: _activeApi,
+                                session: _activeSession,
+                                printerConfig: widget.printerConfig,
+                                asFullScreen: true,
+                                onBackToWorkspaces: () => Navigator.of(ctx).pop(),
+                              ),
+                            ),
+                          );
+                        }
+                        return PosModal.show<void>(
+                          context: context,
+                          builder: (_) => PrintReportModal(
+                            api: _activeApi,
+                            session: _activeSession,
+                            printerConfig: widget.printerConfig,
+                          ),
+                        );
+                      },
                     ),
                   ),
                   _adminTile(
@@ -979,7 +997,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   // ==================== LIVE RETAIL ADMIN MODALS ====================
 
   Future<void> _openHoursModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _StoreHoursModal(
         api: _activeApi,
@@ -990,14 +1008,14 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   }
 
   Future<void> _openBillingModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _BillingSubscriptionModal(api: _activeApi),
     );
   }
 
   Future<void> _openCouponsModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _CouponsAdminModal(
         api: _activeApi,
@@ -1007,7 +1025,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   }
 
   Future<void> _openTimeSlotsModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _TimeSlotsAdminModal(
         api: _activeApi,
@@ -1017,7 +1035,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   }
 
   Future<void> _openRecommendationsModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _RecommendationRulesAdminModal(
         api: _activeApi,
@@ -1028,7 +1046,7 @@ class _PosAdministrationScreenState extends State<PosAdministrationScreen> {
   }
 
   Future<void> _openCustomersModal() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => _CustomersAdminModal(api: _activeApi),
     );
@@ -1041,8 +1059,8 @@ Widget _buildAdminErrorNotice(
   bool isFeatureDisabled = false,
 }) {
   final accent = isFeatureDisabled ? PosTheme.amber : PosTheme.rose;
-  final bg = isFeatureDisabled ? PosTheme.amberBg : PosTheme.roseBg;
-  final border = isFeatureDisabled ? PosTheme.amberBorder : PosTheme.roseBorder;
+  final bg = isFeatureDisabled ? PosTheme.amberBgOf(context) : PosTheme.roseBgOf(context);
+  final border = isFeatureDisabled ? PosTheme.amberBorderOf(context) : PosTheme.roseBorderOf(context);
   return Container(
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
     decoration: BoxDecoration(
@@ -1688,7 +1706,7 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
     final descCtrl = TextEditingController();
     var kind = 'percent';
 
-    final ok = await showDialog<bool>(
+    final ok = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => PosGradientModal(
@@ -1714,6 +1732,8 @@ class _CouponsAdminModalState extends State<_CouponsAdminModal> {
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         initialValue: kind,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Type', isDense: true),
                         items: const [
                           DropdownMenuItem(value: 'percent', child: Text('Percent (%)')),

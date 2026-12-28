@@ -9,6 +9,7 @@ import '../../core/pos_modal.dart';
 import '../../core/pos_toast.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
+import '../../widgets/pos_error_state.dart';
 
 class CheckoutResult {
   final int cashTenderPaise;
@@ -298,7 +299,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       setState(() {
         _lookingUpGc = false;
         _verifiedGiftCard = null;
-        _gcError = e.toString();
+        _gcError = humanizePosError(e);
       });
     }
   }
@@ -392,7 +393,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       setState(() {
         row.lookingUpGc = false;
         row.verifiedGiftCard = null;
-        row.gcError = e.toString();
+        row.gcError = humanizePosError(e);
       });
     }
   }
@@ -516,7 +517,7 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       setState(() {
         _loadingQr = false;
         _qrString = null;
-        _qrError = e.toString();
+        _qrError = humanizePosError(e);
       });
     }
   }
@@ -1166,6 +1167,8 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                                 ? _splitRows[i].method
                                 : allowed.first,
                             isDense: true,
+                            dropdownColor: PosTheme.surfaceOf(context),
+                            borderRadius: BorderRadius.circular(12),
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
@@ -1684,9 +1687,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
               key: const ValueKey('checkout-gc-verified-card'),
               padding: const EdgeInsets.all(11),
               decoration: BoxDecoration(
-                color: PosTheme.emeraldBg,
+                color: PosTheme.emeraldBgOf(context),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: PosTheme.emeraldBorder),
+                border: Border.all(color: PosTheme.emeraldBorderOf(context)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1765,9 +1768,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
       key: const ValueKey('checkout-validation-error'),
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
       decoration: BoxDecoration(
-        color: PosTheme.roseBg,
+        color: PosTheme.roseBgOf(context),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: PosTheme.roseBorder),
+        border: Border.all(color: PosTheme.roseBorderOf(context)),
       ),
       child: Row(
         children: [
@@ -1862,9 +1865,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
             width: double.infinity,
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: PosTheme.emeraldBg,
+              color: PosTheme.emeraldBgOf(context),
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: PosTheme.emeraldBorder),
+              border: Border.all(color: PosTheme.emeraldBorderOf(context)),
             ),
             child: const Column(
               children: [
@@ -1890,9 +1893,9 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
             width: double.infinity,
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
-              color: PosTheme.roseBg,
+              color: PosTheme.roseBgOf(context),
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: PosTheme.roseBorder),
+              border: Border.all(color: PosTheme.roseBorderOf(context)),
             ),
             child: Column(
               children: [

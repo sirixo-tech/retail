@@ -8,6 +8,7 @@ import '../../core/pos_toast.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
 import '../../services/printer_service.dart';
+import '../../widgets/pos_error_state.dart';
 import '../auth/pin_lock_dialog.dart';
 
 /// Right Slide-Over Orders Drawer matching Reference Image 6 pixel-for-pixel:
@@ -134,7 +135,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
       if (mounted) {
         setState(() {
           _loading = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -162,7 +163,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
       widget.onOrdersMutated?.call();
       await _load();
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     } finally {
       if (mounted) setState(() => _busyOrderId = null);
     }
@@ -176,7 +177,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
       widget.onOrdersMutated?.call();
       await _load();
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     } finally {
       if (mounted) setState(() => _busyOrderId = null);
     }
@@ -335,7 +336,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
       widget.onOrdersMutated?.call();
       await _load();
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     } finally {
       if (mounted) setState(() => _busyOrderId = null);
     }
@@ -357,7 +358,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
     } catch (e) {
       if (mounted) {
         setState(() => _busyOrderId = null);
-        _toast('Unable to load bill lines for return: $e', error: true);
+        _toast('Unable to load bill lines for return: ${humanizePosError(e)}', error: true);
       }
       return;
     }
@@ -458,6 +459,8 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                   DropdownButtonFormField<String>(
                     initialValue: condition,
                     isDense: true,
+                    dropdownColor: PosTheme.surfaceOf(ctx),
+                    borderRadius: BorderRadius.circular(12),
                     decoration: const InputDecoration(labelText: 'Returned Stock Condition'),
                     items: const [
                       DropdownMenuItem(value: 'saleable', child: Text('Saleable (restock)')),
@@ -602,7 +605,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
     } on PosApiException catch (e) {
       _toast(e.cashierDisplayMessage, error: true);
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     } finally {
       if (mounted) setState(() => _busyOrderId = null);
     }
@@ -788,9 +791,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
             margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: PosTheme.amberBg,
+              color: PosTheme.amberBgOf(context),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.amberBorder),
+              border: Border.all(color: PosTheme.amberBorderOf(context)),
             ),
             child: Row(
               children: [
@@ -816,20 +819,11 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
           ),
 
         if (_error != null)
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: PosTheme.roseBg,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.roseBorder),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.error_outline_rounded, size: 16, color: PosTheme.rose),
-                const SizedBox(width: 8),
-                Expanded(child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12))),
-              ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: PosErrorBanner(
+              message: _error!,
+              onRetry: _load,
             ),
           ),
 
@@ -986,17 +980,17 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
     final dark = PosTheme.isDark(context);
 
     final (statusColor, statusBg) = switch (order.status) {
-      'completed' || 'delivered' || 'picked_up' => (PosTheme.emerald, PosTheme.emeraldBg),
-      'placed' || 'awaiting_payment' => (PosTheme.amber, PosTheme.amberBg),
-      'accepted' || 'packing' || 'ready' || 'ready_for_pickup' => (PosTheme.sky, PosTheme.skyBg),
+      'completed' || 'delivered' || 'picked_up' => (PosTheme.emerald, PosTheme.emeraldBgOf(context)),
+      'placed' || 'awaiting_payment' => (PosTheme.amber, PosTheme.amberBgOf(context)),
+      'accepted' || 'packing' || 'ready' || 'ready_for_pickup' => (PosTheme.sky, PosTheme.skyBgOf(context)),
       'partner_assigned' || 'out_for_delivery' || 'arrived' =>
-        (PosTheme.accentViolet, PosTheme.accentFaint),
-      _ => (PosTheme.rose, PosTheme.roseBg),
+        (PosTheme.accentViolet, PosTheme.accentFaintOf(context)),
+      _ => (PosTheme.rose, PosTheme.roseBgOf(context)),
     };
 
     final (payColor, payBg) = order.paymentStatus == 'paid'
-        ? (PosTheme.emerald, PosTheme.emeraldBg)
-        : (PosTheme.amber, PosTheme.amberBg);
+        ? (PosTheme.emerald, PosTheme.emeraldBgOf(context))
+        : (PosTheme.amber, PosTheme.amberBgOf(context));
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1112,10 +1106,10 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                       runSpacing: 5,
                       children: [
                         if (order.isCounter)
-                          _miniPill(Icons.point_of_sale_rounded, 'Counter', PosTheme.emerald, PosTheme.emeraldBg)
+                          _miniPill(Icons.point_of_sale_rounded, 'Counter', PosTheme.emerald, PosTheme.emeraldBgOf(context))
                         else ...[
-                          _miniPill(Icons.language_rounded, 'Online', PosTheme.sky, PosTheme.skyBg),
-                          _miniPill(Icons.local_shipping_outlined, _cap(order.fulfillment), PosTheme.sky, PosTheme.skyBg),
+                          _miniPill(Icons.language_rounded, 'Online', PosTheme.sky, PosTheme.skyBgOf(context)),
+                          _miniPill(Icons.local_shipping_outlined, _cap(order.fulfillment), PosTheme.sky, PosTheme.skyBgOf(context)),
                         ],
                         _miniPill(null, order.customerName, PosTheme.inkOf(context), PosTheme.mutedSurfaceOf(context)),
                       ],
@@ -1173,9 +1167,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: dark ? PosTheme.amber.withValues(alpha: 0.14) : PosTheme.amberBg,
+                color: PosTheme.amberBgOf(context),
                 borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: PosTheme.amberBorder),
+                border: Border.all(color: PosTheme.amberBorderOf(context)),
               ),
               child: Row(
                 children: [
@@ -1368,9 +1362,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: PosTheme.amberBg,
+                            color: PosTheme.amberBgOf(context),
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: PosTheme.amberBorder),
+                            border: Border.all(color: PosTheme.amberBorderOf(context)),
                           ),
                           child: const Icon(Icons.assignment_return_outlined, size: 16, color: PosTheme.amber),
                         ),
@@ -1388,9 +1382,9 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                           width: 38,
                           height: 38,
                           decoration: BoxDecoration(
-                            color: PosTheme.roseBg,
+                            color: PosTheme.roseBgOf(context),
                             borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: PosTheme.roseBorder),
+                            border: Border.all(color: PosTheme.roseBorderOf(context)),
                           ),
                           child: const Icon(Icons.close_rounded, size: 16, color: PosTheme.rose),
                         ),
@@ -1461,7 +1455,7 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: PosTheme.amberBg,
+                      color: PosTheme.amberBgOf(ctx),
                       borderRadius: BorderRadius.circular(11),
                     ),
                     child: const Icon(Icons.pause_rounded, color: PosTheme.amber),

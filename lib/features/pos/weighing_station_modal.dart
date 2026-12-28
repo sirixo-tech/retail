@@ -549,6 +549,8 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
                   DropdownButtonFormField<String>(
                     initialValue: _selectedPortId,
                     isDense: true,
+                    dropdownColor: PosTheme.surfaceOf(context),
+                    borderRadius: BorderRadius.circular(12),
                     decoration: const InputDecoration(labelText: 'Detected Serial / COM Port'),
                     items: _serialPorts
                         .map((p) => DropdownMenuItem(value: p.id, child: Text('${p.name} (${p.id})')))
@@ -563,6 +565,8 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
                       child: DropdownButtonFormField<int>(
                         initialValue: _baudRate,
                         isDense: true,
+                        dropdownColor: PosTheme.surfaceOf(context),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Baud rate'),
                         items: const [2400, 4800, 9600, 19200, 38400, 57600, 115200]
                             .map((r) => DropdownMenuItem(value: r, child: Text('$r')))
@@ -580,6 +584,8 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
                       child: DropdownButtonFormField<String>(
                         initialValue: _parity,
                         isDense: true,
+                        dropdownColor: PosTheme.surfaceOf(context),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Parity'),
                         items: const ['none', 'even', 'odd']
                             .map((p) => DropdownMenuItem(value: p, child: Text(p)))
@@ -601,6 +607,8 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
                       child: DropdownButtonFormField<int>(
                         initialValue: _dataBits,
                         isDense: true,
+                        dropdownColor: PosTheme.surfaceOf(context),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Data bits'),
                         items: const [8, 7].map((d) => DropdownMenuItem(value: d, child: Text('$d'))).toList(),
                         onChanged: (v) {
@@ -616,6 +624,8 @@ class _WeighingStationModalState extends State<WeighingStationModal> {
                       child: DropdownButtonFormField<String>(
                         initialValue: _scaleUnit,
                         isDense: true,
+                        dropdownColor: PosTheme.surfaceOf(context),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Scale unit'),
                         items: const [
                           DropdownMenuItem(value: 'auto', child: Text('Auto-detect')),

@@ -665,7 +665,8 @@ void main() {
         expect(find.byKey(const Key('mobile-more-shift-card')), findsOneWidget);
         expect(find.text('Store Display & Fulfillment'), findsOneWidget);
         expect(find.text('Products & Catalog'), findsOneWidget);
-        expect(find.text('Z-Report & Print Reports'), findsOneWidget);
+        expect(find.text('Reports & Analytics'), findsOneWidget);
+        expect(find.byKey(const Key('mobile-more-inventory')), findsNothing);
 
         await tester.scrollUntilVisible(
           find.byKey(const Key('mobile-more-signout')),

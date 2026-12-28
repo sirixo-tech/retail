@@ -1235,13 +1235,26 @@ void main() {
   test('allowedWorkspacesFor never falls back to posCounter and filters billing on warehouses', () {
     const unauthorizedRole = PosUser(
       id: 'u-no-pos',
-      name: 'Warehouse Clerk',
-      email: 'wh@store.test',
-      role: 'warehouse_manager',
+      name: 'Marketing Only',
+      email: 'mkt@store.test',
+      role: 'marketer',
+      isOwner: false,
+      permissions: ['crm.campaigns'],
+    );
+    expect(allowedWorkspacesFor(unauthorizedRole), isEmpty);
+
+    const inventoryClerk = PosUser(
+      id: 'u-inv-clerk',
+      name: 'Inventory Clerk',
+      email: 'inv@store.test',
+      role: 'inventory_clerk',
       isOwner: false,
       permissions: ['inventory.view', 'inventory.adjust'],
     );
-    expect(allowedWorkspacesFor(unauthorizedRole), isEmpty);
+    expect(
+      allowedWorkspacesFor(inventoryClerk).map((w) => w.kind).toList(),
+      [PosWorkspaceKind.inventory],
+    );
 
     const whManager = PosUser(
       id: 'u-wh-mgr',
@@ -1707,9 +1720,9 @@ void main() {
 
   test('StoreDisplayLogic handles stages, online-only filtering, 12h window, department IDs & line scoping', () {
     final now = DateTime(2026, 12, 15, 16, 0);
-    final recent20m = now.subtract(const Duration(minutes: 20)).toIso8601String();
-    final recent5m = now.subtract(const Duration(minutes: 5)).toIso8601String();
-    final old15h = now.subtract(const Duration(hours: 15)).toIso8601String();
+    final recent20m = now.subtract(const Duration(minutes: 20)).toUtc().toIso8601String();
+    final recent5m = now.subtract(const Duration(minutes: 5)).toUtc().toIso8601String();
+    final old15h = now.subtract(const Duration(hours: 15)).toUtc().toIso8601String();
 
     PosUnifiedOrder mk({
       required String id,

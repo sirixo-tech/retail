@@ -4,6 +4,7 @@ import '../../../core/models.dart';
 import '../../../core/pos_breakpoints.dart';
 import '../../../core/theme.dart';
 import '../../../services/scale_service.dart';
+import '../../../widgets/pos_error_state.dart';
 import '../state/pos_workspace_controller.dart';
 
 /// Dedicated `< 600 dp` Mobile Sell / Catalog Tab (`F-44`):
@@ -410,6 +411,21 @@ class PosMobileBillingTab extends StatelessWidget {
       );
     }
 
+    if (controller.bootstrapError != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: PosErrorState(
+            key: const ValueKey('mobile-bootstrap-error-state'),
+            error: controller.bootstrapError,
+            compact: true,
+            retryLabel: 'Retry Sync',
+            onRetry: () => controller.syncBootstrapAndCatalog(fullReload: true),
+          ),
+        ),
+      );
+    }
+
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
@@ -429,9 +445,9 @@ class PosMobileBillingTab extends StatelessWidget {
                   width: 52,
                   height: 52,
                   decoration: BoxDecoration(
-                    color: PosTheme.accentFaint,
+                    color: PosTheme.accentFaintOf(context),
                     borderRadius: BorderRadius.circular(15),
-                    border: Border.all(color: PosTheme.accentSoft),
+                    border: Border.all(color: PosTheme.accentSoftOf(context)),
                   ),
                   child: const Icon(
                     Icons.storefront_rounded,

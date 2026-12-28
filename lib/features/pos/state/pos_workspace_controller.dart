@@ -36,6 +36,7 @@ class PosWorkspaceActions {
   final Future<void> Function({int initialTab}) onOpenOrdersDrawer;
   final Future<void> Function() onOpenStoreDisplay;
   final Future<void> Function() onOpenProducts;
+  final Future<void> Function()? onOpenInventory;
   final Future<void> Function() onOpenReports;
   final Future<void> Function() onOpenHardwareHub;
   final Future<void> Function() onOpenConnectedDevices;
@@ -79,6 +80,7 @@ class PosWorkspaceActions {
     required this.onOpenOrdersDrawer,
     required this.onOpenStoreDisplay,
     required this.onOpenProducts,
+    this.onOpenInventory,
     required this.onOpenReports,
     required this.onOpenHardwareHub,
     required this.onOpenConnectedDevices,
@@ -133,6 +135,7 @@ class PosWorkspaceController extends ChangeNotifier {
 
   // Catalog & store metadata (100% API-driven)
   bool _loading = true;
+  Object? _bootstrapError;
   bool _isOnline = true;
   bool _syncing = false;
   bool _shopOpen = true;
@@ -291,6 +294,7 @@ class PosWorkspaceController extends ChangeNotifier {
       (_lastCompletedReceiptBytes != null && _lastCompletedReceiptBytes!.isNotEmpty);
 
   String? get selectedCategoryId => _selectedCategoryId;
+  Object? get bootstrapError => _bootstrapError;
   String? get selectedBrandId => _selectedBrandId;
   bool get popularOnly => _popularOnly;
   int get currentPage => _currentPage;
@@ -751,6 +755,7 @@ class PosWorkspaceController extends ChangeNotifier {
   Future<void> syncBootstrapAndCatalog({bool fullReload = false}) async {
     if (_syncing) return;
     _syncing = true;
+    _bootstrapError = null;
     _notify();
     try {
       final boot = await _api.bootstrap(_session.storeId);
@@ -835,6 +840,7 @@ class PosWorkspaceController extends ChangeNotifier {
       final activeOrders = (pulse['active_orders_count'] as num? ?? 0).round();
       if (!_disposed) {
         _isOnline = true;
+        _bootstrapError = null;
         _loading = false;
         _syncing = false;
         _store = parsedStore;
@@ -858,7 +864,7 @@ class PosWorkspaceController extends ChangeNotifier {
             unawaited(_seedKnownOnlineOrderIdsQuietly());
           }
         }
-        _lastSyncIso = DateTime.now().toIso8601String();
+        _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
         broadcastCfd();
       }
@@ -866,9 +872,10 @@ class PosWorkspaceController extends ChangeNotifier {
       if (_offlineQueue.isNotEmpty) {
         await flushOfflineQueue();
       }
-    } catch (_) {
+    } catch (err) {
       if (!_disposed) {
         _isOnline = false;
+        _bootstrapError = err;
         _loading = false;
         _syncing = false;
         _notify();
@@ -946,7 +953,7 @@ class PosWorkspaceController extends ChangeNotifier {
         _tenderFlags = tenderFlags;
         final nextVer = pulse['settings_ver']?.toString();
         if (nextVer != null) _lastSettingsVer = nextVer;
-        _lastSyncIso = DateTime.now().toIso8601String();
+        _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
         broadcastCfd();
       }
@@ -983,7 +990,7 @@ class PosWorkspaceController extends ChangeNotifier {
       if (!_disposed) {
         _isOnline = true;
         _activeOrdersCount = activeOrders;
-        _lastSyncIso = DateTime.now().toIso8601String();
+        _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
       }
 
@@ -1110,7 +1117,7 @@ class PosWorkspaceController extends ChangeNotifier {
         final merged = await local.loadCatalog(_session.storeId);
         if (!_disposed) {
           _catalog = merged;
-          _lastSyncIso = DateTime.now().toIso8601String();
+          _lastSyncIso = DateTime.now().toUtc().toIso8601String();
           _notify();
         }
         return;
@@ -1141,7 +1148,7 @@ class PosWorkspaceController extends ChangeNotifier {
       }
       if (!_disposed) {
         _catalog = allItems;
-        _lastSyncIso = DateTime.now().toIso8601String();
+        _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
       }
     } catch (_) {}
@@ -1530,7 +1537,7 @@ class PosWorkspaceController extends ChangeNotifier {
       id: _uuid.v4(),
       label: _customer?.name ??
           'Held #${_heldCarts.length + 1} · ${DateFormat.jm().format(DateTime.now())}',
-      createdAt: DateTime.now().toIso8601String(),
+      createdAt: DateTime.now().toUtc().toIso8601String(),
       customerName: _customer?.name,
       lines: List<PosCartLine>.from(_cart),
     );
@@ -1700,7 +1707,7 @@ class PosWorkspaceController extends ChangeNotifier {
               'discount_paise': _appliedCoupon!.discountPaise,
               'description': _appliedCoupon!.description,
             },
-      'saved_at': DateTime.now().toIso8601String(),
+      'saved_at': DateTime.now().toUtc().toIso8601String(),
     };
     unawaited(local.saveDraftCart(_session.storeId, payload));
   }

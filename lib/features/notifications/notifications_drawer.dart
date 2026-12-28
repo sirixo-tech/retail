@@ -271,9 +271,9 @@ class _PosNotificationsDrawerState extends State<PosNotificationsDrawer> {
                   child: Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: PosTheme.roseBg,
+                      color: PosTheme.roseBgOf(context),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: PosTheme.roseBorder),
+                      border: Border.all(color: PosTheme.roseBorderOf(context)),
                     ),
                     child: Text(_error!, style: const TextStyle(fontSize: 12, color: PosTheme.rose)),
                   ),
@@ -327,7 +327,7 @@ class _PosNotificationsDrawerState extends State<PosNotificationsDrawer> {
                                   borderRadius: BorderRadius.circular(13),
                                   border: Border.all(
                                     color: failed
-                                        ? PosTheme.roseBorder
+                                        ? PosTheme.roseBorderOf(context)
                                         : PosTheme.borderOf(context),
                                   ),
                                 ),
@@ -339,8 +339,8 @@ class _PosNotificationsDrawerState extends State<PosNotificationsDrawer> {
                                       height: 34,
                                       decoration: BoxDecoration(
                                         color: failed
-                                            ? PosTheme.roseBg
-                                            : PosTheme.accentFaint,
+                                            ? PosTheme.roseBgOf(context)
+                                            : PosTheme.accentFaintOf(context),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: Icon(

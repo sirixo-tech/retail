@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../services/app_update_service.dart';
 import '../../services/hardware_transport.dart';
 import '../../services/printer_service.dart';
+import '../../widgets/pos_error_state.dart';
 
 /// OTA App Update Checker & Installer Modal wired to Super Admin `Apps & Updates`
 /// (`GET /api/v1/public/apps/check-update`), SHA-256 verification, and `force_update` guard.
@@ -91,7 +92,7 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
       if (mounted) {
         setState(() {
           _downloading = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
           _statusNote = null;
         });
       }
@@ -133,10 +134,10 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: updateAvailable ? PosTheme.accentFaint : PosTheme.emeraldBg,
+                  color: updateAvailable ? PosTheme.accentFaintOf(context) : PosTheme.emeraldBgOf(context),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: updateAvailable ? PosTheme.accentSoft : PosTheme.emeraldBorder,
+                    color: updateAvailable ? PosTheme.accentSoftOf(context) : PosTheme.emeraldBorderOf(context),
                   ),
                 ),
                 child: Row(
@@ -185,9 +186,9 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: PosTheme.roseBg,
+                    color: PosTheme.roseBgOf(context),
                     borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: PosTheme.roseBorder),
+                    border: Border.all(color: PosTheme.roseBorderOf(context)),
                   ),
                   child: const Text(
                     'This update is marked mandatory by your platform administrator. Please install it to continue using POS.',
@@ -266,18 +267,7 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
               ],
               if (_error != null) ...[
                 const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: PosTheme.roseBg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: PosTheme.roseBorder),
-                  ),
-                  child: Text(
-                    _error!,
-                    style: const TextStyle(fontSize: 12, color: PosTheme.rose),
-                  ),
-                ),
+                PosErrorBanner(message: _error!),
               ],
             ],
           ],

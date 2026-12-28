@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/models.dart';
 import '../../../core/theme.dart';
 import '../../../services/cfd_service.dart';
 import '../../../services/hardware_registry.dart';
@@ -29,6 +30,8 @@ class PosMobileMoreTab extends StatelessWidget {
     final canProducts = user.canAny(const ['catalog.manage', 'catalog.view']);
     final canReports =
         user.canAny(const ['reports.view', 'pos.shift', 'pos.sell']);
+    final canFullReports = user.can('reports.view');
+    final canInventory = user.canAny(kInventoryHubPermissions);
     final canHardware = user.canAny(
       const ['settings.printer', 'devices.terminals', 'pos.sell'],
     );
@@ -240,9 +243,23 @@ class PosMobileMoreTab extends StatelessWidget {
                 key: const Key('mobile-more-reports'),
                 icon: Icons.bar_chart_rounded,
                 iconColor: PosTheme.amber,
-                title: 'Z-Report & Print Reports',
-                subtitle: 'Sales summary, GST & shift thermal reports',
+                title: canFullReports
+                    ? 'Reports & Analytics'
+                    : 'Z-Report & Print Reports',
+                subtitle: canFullReports
+                    ? 'Sales, P&L, Stock, Expiry, GST, Tally & AI Reports'
+                    : 'Sales summary, GST & shift thermal reports',
                 onTap: actions.onOpenReports,
+              ),
+            if (canInventory && actions.onOpenInventory != null)
+              _menuTile(
+                context,
+                key: const Key('mobile-more-inventory'),
+                icon: Icons.warehouse_outlined,
+                iconColor: PosTheme.sky,
+                title: 'Inventory Management',
+                subtitle: 'Stock ledger, adjustments, transfers & purchase orders',
+                onTap: actions.onOpenInventory!,
               ),
             _menuTile(
               context,

@@ -185,6 +185,80 @@ class PosTheme {
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
         ),
       ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: borderLight),
+        ),
+        titleTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+          color: inkLight,
+        ),
+        contentTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+          color: inkMutedLight,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: borderLight),
+        ),
+        textStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: inkLight,
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: inkLight,
+        ),
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll<Color>(surfaceLight),
+          surfaceTintColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+          elevation: const WidgetStatePropertyAll<double>(8),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: borderLight),
+            ),
+          ),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        elevation: 12,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: inkLight,
+        contentTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
+        ),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
     );
   }
 
@@ -273,6 +347,83 @@ class PosTheme {
           textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
         ),
       ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        elevation: 12,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: borderDark),
+        ),
+        titleTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+          color: inkDark,
+        ),
+        contentTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+          color: inkMutedDark,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: borderDark),
+        ),
+        textStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: inkDark,
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: inkDark,
+        ),
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll<Color>(surfaceDark),
+          surfaceTintColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+          elevation: const WidgetStatePropertyAll<double>(10),
+          shape: WidgetStatePropertyAll<OutlinedBorder>(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: borderDark),
+            ),
+          ),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        elevation: 14,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: surfaceMutedDark,
+        contentTextStyle: const TextStyle(
+          fontFamily: 'PlusJakartaSans',
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: inkDark,
+        ),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: borderDark),
+        ),
+      ),
     );
   }
 
@@ -296,4 +447,35 @@ class PosTheme {
 
   static Color mutedInkOf(BuildContext context) =>
       isDark(context) ? inkMutedDark : inkMutedLight;
+
+  // Dark-mode-safe semantic banner backgrounds & borders
+  static Color roseBgOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF321220) : roseBg;
+
+  static Color roseBorderOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF7F1D3A) : roseBorder;
+
+  static Color amberBgOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF2E210C) : amberBg;
+
+  static Color amberBorderOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF78350F) : amberBorder;
+
+  static Color emeraldBgOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF0A2A22) : emeraldBg;
+
+  static Color emeraldBorderOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF065F46) : emeraldBorder;
+
+  static Color skyBgOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF0B2538) : skyBg;
+
+  static Color skyBorderOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF075985) : skyBorder;
+
+  static Color accentFaintOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF1F1B3A) : accentFaint;
+
+  static Color accentSoftOf(BuildContext context) =>
+      isDark(context) ? const Color(0xFF3B2F70) : accentSoft;
 }

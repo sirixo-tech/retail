@@ -104,9 +104,9 @@ class _ShopOpenStatusPillState extends State<ShopOpenStatusPill> {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: PosTheme.roseBg,
+                  color: PosTheme.roseBgOf(ctx),
                   borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: PosTheme.roseBorder),
+                  border: Border.all(color: PosTheme.roseBorderOf(ctx)),
                 ),
                 child: const Icon(
                   Icons.pause_circle_outline_rounded,

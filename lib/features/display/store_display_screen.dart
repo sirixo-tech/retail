@@ -78,7 +78,7 @@ class StoreDisplayLogic {
 
   static int elapsedMinutes(String? iso, {DateTime? now}) {
     if (iso == null || iso.trim().isEmpty) return 0;
-    final dt = DateTime.tryParse(iso)?.toLocal();
+    final dt = parseServerDateTime(iso);
     if (dt == null) return 0;
     final ref = now ?? DateTime.now();
     final mins = ref.difference(dt).inMinutes;
@@ -95,7 +95,7 @@ class StoreDisplayLogic {
         ? (order.deliveredAt ?? order.dispatchedAt ?? order.updatedAt ?? order.createdAt)
         : order.createdAt;
     if (rawTs.trim().isEmpty) return true;
-    final parsed = DateTime.tryParse(rawTs)?.toLocal();
+    final parsed = parseServerDateTime(rawTs);
     if (parsed == null) return true;
     final ref = now ?? DateTime.now();
     return ref.difference(parsed) <= window;
@@ -103,7 +103,7 @@ class StoreDisplayLogic {
 
   static String formatSlaTimer(String? iso, {DateTime? now}) {
     if (iso == null || iso.trim().isEmpty) return '00:00';
-    final parsed = DateTime.tryParse(iso)?.toLocal();
+    final parsed = parseServerDateTime(iso);
     if (parsed == null) return '00:00';
     final ref = now ?? DateTime.now();
     final diffSec = ref.difference(parsed).inSeconds;
@@ -126,16 +126,14 @@ class StoreDisplayLogic {
   static String formatShortDate(String? iso) {
     if (iso == null || iso.trim().isEmpty) return '';
     final trimmed = iso.trim();
-    final parsed = RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(trimmed)
-        ? DateTime.tryParse('${trimmed}T00:00:00')
-        : DateTime.tryParse(trimmed)?.toLocal();
+    final parsed = parseServerDateTime(trimmed);
     if (parsed == null) return trimmed;
     return DateFormat('d MMM').format(parsed);
   }
 
   static String formatRelativeTime(String? iso, {DateTime? now}) {
     if (iso == null || iso.trim().isEmpty) return 'Never';
-    final parsed = DateTime.tryParse(iso)?.toLocal();
+    final parsed = parseServerDateTime(iso);
     if (parsed == null) return '—';
     final ref = now ?? DateTime.now();
     final sec = ref.difference(parsed).inSeconds;
@@ -151,7 +149,7 @@ class StoreDisplayLogic {
   static String formatFrozenTimestamp(PosUnifiedOrder order) {
     final s = order.status.toLowerCase().trim();
     final rawTs = order.deliveredAt ?? order.dispatchedAt ?? order.updatedAt ?? order.createdAt;
-    final dt = DateTime.tryParse(rawTs)?.toLocal();
+    final dt = parseServerDateTime(rawTs);
     final timeStr = dt != null ? DateFormat('h:mm a').format(dt) : '';
     if (s == 'delivered') return timeStr.isNotEmpty ? 'Delivered at $timeStr' : 'Delivered';
     if (s == 'picked_up' || s == 'completed') {
@@ -287,16 +285,16 @@ class StoreDisplayLogic {
     List<PosUnifiedOrder> dispatched,
   }) bucketOrders(List<PosUnifiedOrder> visible) {
     int cmpCreatedAsc(PosUnifiedOrder a, PosUnifiedOrder b) {
-      final ta = DateTime.tryParse(a.createdAt)?.millisecondsSinceEpoch ?? 0;
-      final tb = DateTime.tryParse(b.createdAt)?.millisecondsSinceEpoch ?? 0;
+      final ta = parseServerDateTime(a.createdAt)?.millisecondsSinceEpoch ?? 0;
+      final tb = parseServerDateTime(b.createdAt)?.millisecondsSinceEpoch ?? 0;
       return ta.compareTo(tb);
     }
 
     int cmpDispatchedDesc(PosUnifiedOrder a, PosUnifiedOrder b) {
       final rawA = a.deliveredAt ?? a.dispatchedAt ?? a.updatedAt ?? a.createdAt;
       final rawB = b.deliveredAt ?? b.dispatchedAt ?? b.updatedAt ?? b.createdAt;
-      final ta = DateTime.tryParse(rawA)?.millisecondsSinceEpoch ?? 0;
-      final tb = DateTime.tryParse(rawB)?.millisecondsSinceEpoch ?? 0;
+      final ta = parseServerDateTime(rawA)?.millisecondsSinceEpoch ?? 0;
+      final tb = parseServerDateTime(rawB)?.millisecondsSinceEpoch ?? 0;
       return tb.compareTo(ta);
     }
 
@@ -860,7 +858,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
   }) async {
     try {
       await widget.api.transitionOrder(order.id, toStatus, reason: reason);
-      final nowIso = DateTime.now().toIso8601String();
+      final nowIso = DateTime.now().toUtc().toIso8601String();
       if (mounted) {
         setState(() {
           _orders = _orders.map((o) {
@@ -1165,7 +1163,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
   }
 
   Future<void> _openRejectModal(PosUnifiedOrder order) async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _RejectOrderDialog(
@@ -1176,15 +1174,13 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
   }
 
   Future<void> _openEstDeliveryModal(PosUnifiedOrder order) async {
-    var selectedDate = (order.estimatedDeliveryDate != null &&
-            DateTime.tryParse(order.estimatedDeliveryDate!) != null)
-        ? DateTime.parse(order.estimatedDeliveryDate!)
-        : DateTime.now();
+    var selectedDate =
+        parseServerDateTime(order.estimatedDeliveryDate) ?? DateTime.now();
     var noteText = order.estimatedDeliveryNote ?? '';
     var notifyCustomer = true;
     var saving = false;
 
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
@@ -1368,7 +1364,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     PosOrderLine line,
     int originalIndex,
   ) async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _PickExceptionDialog(
@@ -1436,7 +1432,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     String? loadError;
     var initiated = false;
 
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
@@ -1984,6 +1980,11 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
             const SizedBox(width: 4),
             PopupMenuButton<String>(
               tooltip: 'Display options',
+              color: PosTheme.surfaceOf(context),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: PosTheme.borderOf(context)),
+              ),
               onSelected: (v) {
                 switch (v) {
                   case 'refresh':
@@ -2224,6 +2225,7 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
                     color: PosTheme.inkOf(context),
                   ),
                   dropdownColor: PosTheme.surfaceOf(context),
+                  borderRadius: BorderRadius.circular(12),
                   items: _availableStores.map((st) {
                     return DropdownMenuItem<String>(
                       value: st.id,
@@ -4032,6 +4034,11 @@ class _StoreDisplayScreenState extends State<StoreDisplayScreen> {
     return PopupMenuButton<String>(
       tooltip: 'Print Packing Slip, Customer Invoice, or Local Slip',
       padding: EdgeInsets.zero,
+      color: PosTheme.surfaceOf(context),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: PosTheme.borderOf(context)),
+      ),
       onSelected: (choice) {
         if (choice == 'store_copy') {
           unawaited(_handleCloudReprint(order, copyType: 'store_copy'));

@@ -5,6 +5,7 @@ import '../../core/pos_modal.dart';
 import '../../core/pos_toast.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
+import '../../widgets/pos_error_state.dart';
 
 /// Dedicated Full-Page Products & Pricing Management Workspace (100% Backend API-Driven):
 /// Matches Web Console `/products` capabilities:
@@ -177,7 +178,7 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
     bool? saved;
 
     try {
-      saved = await showDialog<bool>(
+      saved = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => PosGradientModal(
@@ -259,6 +260,8 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                       child: DropdownButtonFormField<String?>(
                         initialValue: _categories.any((c) => c.id == catId) ? catId : null,
                         isExpanded: true,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Category'),
                         items: [
                           const DropdownMenuItem(value: null, child: Text('Uncategorized')),
@@ -272,6 +275,8 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                       child: DropdownButtonFormField<String?>(
                         initialValue: _brands.any((b) => b.id == brandId) ? brandId : null,
                         isExpanded: true,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Brand'),
                         items: [
                           const DropdownMenuItem(value: null, child: Text('No Brand')),
@@ -285,6 +290,8 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                       child: DropdownButtonFormField<String?>(
                         initialValue: _units.any((u) => u.id == unitId) ? unitId : null,
                         isExpanded: true,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Unit'),
                         items: [
                           const DropdownMenuItem(value: null, child: Text('Default (pc)')),
@@ -327,6 +334,8 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         initialValue: soldBy,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
                         decoration: const InputDecoration(labelText: 'Sold By'),
                         items: const [
                           DropdownMenuItem(value: 'unit', child: Text('Unit / Piece')),
@@ -482,7 +491,7 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                           if (!ctx.mounted) return;
                           setModal(() {
                             saving = false;
-                            err = e.toString();
+                            err = humanizePosError(e);
                           });
                         }
                       },
@@ -523,12 +532,12 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
       await widget.onCatalogUpdated();
       _toast('Duplicated ${item.name}.');
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     }
   }
 
   Future<void> _delete(PosItem item) async {
-    final ok = await showDialog<bool>(
+    final ok = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => PosGradientModal(
         eyebrow: 'DELETE PRODUCT',
@@ -566,7 +575,7 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
       await widget.onCatalogUpdated();
       _toast('Deleted ${item.name}.');
     } catch (e) {
-      _toast(e.toString(), error: true);
+      _toast(humanizePosError(e), error: true);
     }
   }
 
@@ -614,10 +623,10 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                         Wrap(
                           spacing: 8,
                           children: [
-                            _kpiChip('${_items.length} SKUs', PosTheme.accentViolet, PosTheme.accentFaint),
-                            _kpiChip('$popCount Popular', PosTheme.emerald, PosTheme.emeraldBg),
-                            _kpiChip('$weightCount Weighed', PosTheme.sky, PosTheme.skyBg),
-                            if (oosCount > 0) _kpiChip('$oosCount Out of Stock', PosTheme.rose, PosTheme.roseBg),
+                            _kpiChip('${_items.length} SKUs', PosTheme.accentViolet, PosTheme.accentFaintOf(context)),
+                            _kpiChip('$popCount Popular', PosTheme.emerald, PosTheme.emeraldBgOf(context)),
+                            _kpiChip('$weightCount Weighed', PosTheme.sky, PosTheme.skyBgOf(context)),
+                            if (oosCount > 0) _kpiChip('$oosCount Out of Stock', PosTheme.rose, PosTheme.roseBgOf(context)),
                           ],
                         ),
                       ],
@@ -663,6 +672,8 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                     child: DropdownButtonFormField<String?>(
                       initialValue: _filterCategoryId,
                       isExpanded: true,
+                      dropdownColor: PosTheme.surfaceOf(context),
+                      borderRadius: BorderRadius.circular(12),
                       decoration: const InputDecoration(isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8)),
                       items: [
                         const DropdownMenuItem(value: null, child: Text('All Categories', style: TextStyle(fontSize: 12.5))),
@@ -688,31 +699,11 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
             ),
 
             if (_error != null && _error!.isNotEmpty)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: PosTheme.roseBg,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: PosTheme.roseBorder),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.error_outline_rounded, size: 17, color: PosTheme.rose),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _error!,
-                        style: const TextStyle(color: PosTheme.rose, fontSize: 12, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    TextButton(
-                      onPressed: _loadFromServer,
-                      child: const Text('Retry', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                    ),
-                  ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                child: PosErrorBanner(
+                  message: _error!,
+                  onRetry: _loadFromServer,
                 ),
               ),
 
@@ -770,15 +761,15 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                                             ),
                                             if (item.isPopular) ...[
                                               const SizedBox(width: 6),
-                                              _kpiChip('Popular', PosTheme.emerald, PosTheme.emeraldBg),
+                                              _kpiChip('Popular', PosTheme.emerald, PosTheme.emeraldBgOf(ctx)),
                                             ],
                                             if (item.isWeighable) ...[
                                               const SizedBox(width: 6),
-                                              _kpiChip('PLU ${item.plu ?? '—'}', PosTheme.sky, PosTheme.skyBg),
+                                              _kpiChip('PLU ${item.plu ?? '—'}', PosTheme.sky, PosTheme.skyBgOf(ctx)),
                                             ],
                                             if (item.isOutOfStock) ...[
                                               const SizedBox(width: 6),
-                                              _kpiChip('Out of Stock', PosTheme.rose, PosTheme.roseBg),
+                                              _kpiChip('Out of Stock', PosTheme.rose, PosTheme.roseBgOf(ctx)),
                                             ],
                                           ],
                                         ),

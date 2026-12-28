@@ -261,6 +261,11 @@ class PosMobileShell extends StatelessWidget {
               PopupMenuButton<String>(
                 key: const Key('mobile-top-overflow-btn'),
                 tooltip: 'Quick actions',
+                color: PosTheme.surfaceOf(context),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: BorderSide(color: PosTheme.borderOf(context)),
+                ),
                 onSelected: (value) {
                   switch (value) {
                     case 'shift':

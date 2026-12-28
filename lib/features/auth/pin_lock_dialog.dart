@@ -4,6 +4,7 @@ import '../../core/models.dart';
 import '../../core/pos_modal.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
+import '../../widgets/pos_error_state.dart';
 
 /// Fast Cashier 4-Digit PIN Switch & Non-Dismissible Terminal Hard Lock Screen.
 ///
@@ -45,7 +46,7 @@ class CashierPinLockDialog extends StatefulWidget {
     PosSecurityConfig? securityConfig,
     VoidCallback? onUnlockedSameUser,
   }) {
-    return showDialog<void>(
+    return PosModal.show<void>(
       context: context,
       barrierDismissible: false,
       barrierColor: Colors.black.withValues(alpha: 0.72),
@@ -155,7 +156,7 @@ class _CashierPinLockDialogState extends State<CashierPinLockDialog> {
         setState(() {
           _busy = false;
           _pin = '';
-          _error = staffErr.toString();
+          _error = humanizePosError(staffErr);
         });
       }
     }
@@ -295,7 +296,7 @@ class SupervisorPinDialog extends StatefulWidget {
     String title = 'Supervisor PIN Required',
     String subtitle = 'Enter 4-digit supervisor or POS PIN to authorize this action.',
   }) {
-    return showDialog<String>(
+    return PosModal.show<String>(
       context: context,
       barrierDismissible: false,
       builder: (_) => SupervisorPinDialog(title: title, subtitle: subtitle),

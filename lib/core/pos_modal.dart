@@ -38,6 +38,7 @@ class PosModal {
     required WidgetBuilder builder,
     bool barrierDismissible = true,
     bool useRootNavigator = false,
+    Color? barrierColor,
   }) {
     if (PosBreakpoints.isCompactContext(context)) {
       return showModalBottomSheet<T>(
@@ -47,6 +48,7 @@ class PosModal {
         enableDrag: barrierDismissible,
         useSafeArea: true,
         useRootNavigator: useRootNavigator,
+        barrierColor: barrierColor,
         backgroundColor: Colors.transparent,
         builder: (ctx) => PosModalScope(
           isSheet: true,
@@ -66,6 +68,7 @@ class PosModal {
       context: context,
       barrierDismissible: barrierDismissible,
       useRootNavigator: useRootNavigator,
+      barrierColor: barrierColor,
       builder: builder,
     );
   }

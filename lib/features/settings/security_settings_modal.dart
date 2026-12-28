@@ -239,10 +239,10 @@ class _PosSecuritySettingsModalState extends State<PosSecuritySettingsModal> {
                 margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
-                  color: _bannerError ? PosTheme.roseBg : PosTheme.emeraldBg,
+                  color: _bannerError ? PosTheme.roseBgOf(context) : PosTheme.emeraldBgOf(context),
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(
-                    color: _bannerError ? PosTheme.roseBorder : PosTheme.emeraldBorder,
+                    color: _bannerError ? PosTheme.roseBorderOf(context) : PosTheme.emeraldBorderOf(context),
                   ),
                 ),
                 child: Text(
@@ -424,7 +424,7 @@ class _PosSecuritySettingsModalState extends State<PosSecuritySettingsModal> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                         decoration: BoxDecoration(
-                          color: _cfg.hasPin ? PosTheme.emeraldBg : PosTheme.amberBg,
+                          color: _cfg.hasPin ? PosTheme.emeraldBgOf(context) : PosTheme.amberBgOf(context),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(

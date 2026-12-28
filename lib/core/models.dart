@@ -42,9 +42,25 @@ enum PosWorkspaceKind {
   ordersFulfillment,
   storeDisplay,
   catalogProducts,
+  inventory,
   posReports,
   hardwareDevices,
 }
+
+const List<String> kInventoryHubPermissions = [
+  'inventory.view',
+  'inventory.adjust',
+  'inventory.manual_receive',
+  'inventory.transfer',
+  'inventory.opening_stock',
+  'opening_stock.import',
+  'purchases.view',
+  'purchases.create_grn',
+  'purchases.manage',
+  'warehouse.manage',
+  'warehouse.bins',
+  'warehouse.putaway',
+];
 
 class PosWorkspaceOption {
   final PosWorkspaceKind kind;
@@ -92,9 +108,16 @@ const List<PosWorkspaceOption> kAllPosWorkspaces = [
     requiredAnyPermissions: ['catalog.view', 'catalog.manage'],
   ),
   PosWorkspaceOption(
+    kind: PosWorkspaceKind.inventory,
+    title: 'Inventory & Purchasing',
+    subtitle: 'Stock ledger, adjustments, transfers, purchase orders, suppliers & warehouses',
+    badge: 'Inventory',
+    requiredAnyPermissions: kInventoryHubPermissions,
+  ),
+  PosWorkspaceOption(
     kind: PosWorkspaceKind.posReports,
-    title: 'POS Reports & Thermal Print',
-    subtitle: '8 retail reports: Sales summary, GST slabs, Shift X/Z, Item & Category wise',
+    title: 'Reports & Analytics',
+    subtitle: 'Full 18-report analytics suite, P&L, GST/Tally, AI reports & thermal print slips',
     badge: 'Reports',
     requiredAnyPermissions: ['reports.view', 'pos.shift', 'pos.sell'],
   ),
@@ -795,7 +818,7 @@ class PosItemBatch {
   DateTime? get expiryDateTime {
     final raw = expiryDate?.trim();
     if (raw == null || raw.isEmpty) return null;
-    return DateTime.tryParse(raw);
+    return parseServerDateTime(raw);
   }
 
   bool get isExpired {
@@ -2364,7 +2387,7 @@ class PosGiftCardLookupResult {
   String? get formattedExpiry {
     final raw = expiresAt?.trim();
     if (raw == null || raw.isEmpty) return null;
-    final dt = DateTime.tryParse(raw);
+    final dt = parseServerDateTime(raw);
     if (dt == null) return raw;
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',

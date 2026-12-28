@@ -810,13 +810,13 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                     decoration: BoxDecoration(
                       color: line.selectedBatchId != null
-                          ? PosTheme.accentFaint
-                          : PosTheme.emeraldBg,
+                          ? PosTheme.accentFaintOf(context)
+                          : PosTheme.emeraldBgOf(context),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
                         color: line.selectedBatchId != null
-                            ? PosTheme.accentSoft
-                            : PosTheme.emeraldBorder,
+                            ? PosTheme.accentSoftOf(context)
+                            : PosTheme.emeraldBorderOf(context),
                       ),
                     ),
                     child: Row(
@@ -864,6 +864,11 @@ class _PosMobileCartViewState extends State<PosMobileCartView> {
                 // Price Tier / Override Menu Chip
                 PopupMenuButton<String>(
                   tooltip: 'Price tier / override',
+                  color: PosTheme.surfaceOf(context),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: PosTheme.borderOf(context)),
+                  ),
                   onSelected: (tier) => a.onChangeLinePriceTier(idx, tier),
                   itemBuilder: (_) => const [
                     PopupMenuItem(value: 'retail', child: Text('Retail Price')),

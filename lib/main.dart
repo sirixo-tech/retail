@@ -14,20 +14,28 @@ import 'data/secure_session_store.dart';
 import 'features/auth/auth_screen.dart';
 import 'features/display/customer_display_screen.dart';
 import 'features/display/store_display_screen.dart';
+import 'features/inventory/pos_inventory_hub_screen.dart';
 import 'features/orders/orders_sheet.dart';
 import 'features/pos/pos_workspace_screen.dart';
 import 'features/printing/printers_sheet.dart';
 import 'features/products/products_sheet.dart';
+import 'features/reports/pos_reports_hub_screen.dart';
 import 'features/reports/print_report_modal.dart';
 import 'services/app_update_service.dart';
 import 'services/hardware_transport.dart';
 import 'services/offline_sync_service.dart';
 import 'services/pos_push_service.dart';
 import 'services/printer_service.dart';
+import 'widgets/pos_error_state.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   Observability.configure(appName: 'pos-app');
+
+  // Branded dark-mode-safe crash recovery widget instead of raw red/grey screen
+  ErrorWidget.builder = (FlutterErrorDetails details) => PosCrashRecoveryCard(
+        details: details,
+      );
 
   final previousFlutterOnError = FlutterError.onError;
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -523,10 +531,26 @@ class _SelfxPosAppState extends State<SelfxPosApp> {
           onBackToWorkspaces: goHome,
         );
       case PosWorkspaceKind.posReports:
+        if (session.user.can('reports.view')) {
+          return PosReportsHubScreen(
+            api: api,
+            session: session,
+            printerConfig: _printerCfg,
+            asFullScreen: true,
+            onBackToWorkspaces: goHome,
+          );
+        }
         return PrintReportModal(
           api: api,
           session: session,
           printerConfig: _printerCfg,
+          asFullScreen: true,
+          onBackToWorkspaces: goHome,
+        );
+      case PosWorkspaceKind.inventory:
+        return PosInventoryHubScreen(
+          api: api,
+          session: session,
           asFullScreen: true,
           onBackToWorkspaces: goHome,
         );

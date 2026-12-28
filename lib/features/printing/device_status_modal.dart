@@ -297,7 +297,7 @@ class _DeviceStatusModalState extends State<DeviceStatusModal> {
                           : (telemetry.hidScanners.isNotEmpty
                               ? telemetry.hidScanners.first.name
                               : (telemetry.lastScannedCode != null
-                                  ? 'Last scan: ${telemetry.lastScannedCode} (${PosFormat.timeShort(telemetry.lastScannedAt?.toIso8601String())})'
+                                  ? 'Last scan: ${telemetry.lastScannedCode} (${PosFormat.timeShort(telemetry.lastScannedAt?.toUtc().toIso8601String())})'
                                   : 'USB / Bluetooth HID wedge ready')),
                       statusText: !widget.config.scannerHidEnabled
                           ? 'Off'

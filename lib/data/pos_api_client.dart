@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 import '../core/brand_config.dart';
@@ -21,30 +23,96 @@ class PosApiException implements Exception {
   });
 
   bool get isPinRequired => statusCode == 401 && code == 'auth.pin_required';
+  bool get isUnauthorized => statusCode == 401 && !isPinRequired;
   bool get isFeatureDisabled => statusCode == 403 && code == 'feature.disabled';
+  bool get isModuleDisabled => statusCode == 403 && code == 'module.disabled';
+  bool get isEntitlementRequired =>
+      statusCode == 403 && (code == 'entitlement.required' || code == 'module.disabled');
+  bool get isTokenScopeDenied =>
+      statusCode == 403 && code == 'permission.token_scope_denied';
+  bool get isBranchDenied =>
+      statusCode == 403 && code == 'permission.branch_denied';
+  bool get isPermissionDenied =>
+      statusCode == 403 &&
+      (code == 'permission.denied' ||
+          code == 'permission.token_scope_denied' ||
+          code == 'permission.branch_denied' ||
+          (code == null && !isFeatureDisabled && !isEntitlementRequired));
+  bool get isServerError => statusCode != null && statusCode! >= 500;
   bool get isExpiredBatchOnly => code == 'conflict.expired_batch_only';
   bool get isBatchRecalled => code == 'batch.recalled';
 
-  /// Human-friendly error message surfacing actionable cashier guidance for
-  /// Batch/FEFO blocks (`conflict.expired_batch_only`, `batch.recalled`) and
-  /// platform feature flags (`403 feature.disabled`).
+  static bool _isGenericMessage(String s) {
+    final l = s.trim().toLowerCase();
+    return l.isEmpty ||
+        l == 'forbidden' ||
+        l == 'unauthorized' ||
+        l == 'unauthenticated' ||
+        l == 'request failed' ||
+        l == 'internal server error' ||
+        l == 'server error' ||
+        l == 'bad gateway' ||
+        l == 'service unavailable';
+  }
+
+  /// Human-friendly error message classifying permission denials, token scope
+  /// restrictions, entitlements/modules, feature flags, auth expiry, Batch/FEFO
+  /// blocks, network failures, and server errors for cashier & manager UIs.
   String get cashierDisplayMessage {
+    final trimmed = message.trim();
+    final generic = _isGenericMessage(trimmed);
+    if (isNetworkError) {
+      return 'Unable to reach the server. Check your internet connection and retry.';
+    }
+    if (isTokenScopeDenied) {
+      return !generic
+          ? '$trimmed Unlock with Manager credentials to access this screen.'
+          : 'This paired register does not have manager scope for this screen. Unlock with Manager credentials.';
+    }
+    if (isBranchDenied) {
+      return !generic
+          ? trimmed
+          : 'You do not have access to the selected store or branch.';
+    }
     if (isFeatureDisabled) {
-      return message.isNotEmpty
-          ? message
+      return !generic
+          ? trimmed
           : 'This feature is currently disabled for this workspace by platform administration.';
     }
+    if (isModuleDisabled) {
+      return !generic
+          ? trimmed
+          : 'This module is not enabled for your workspace.';
+    }
+    if (isEntitlementRequired) {
+      return !generic
+          ? trimmed
+          : 'Your current subscription plan does not include this feature.';
+    }
+    if (statusCode == 403 && code == 'permission.denied') {
+      return !generic
+          ? trimmed
+          : 'You do not have permission to perform this action. Ask a Store Manager or Owner to grant access.';
+    }
+    if (isUnauthorized || code == 'auth.unauthorized') {
+      return 'Your session has expired or is unauthorized. Please sign in again.';
+    }
     if (isExpiredBatchOnly) {
-      return message.isNotEmpty
-          ? 'Expired Batch Block: $message'
+      return !generic
+          ? 'Expired Batch Block: $trimmed'
           : 'Only expired stock batches remain for an item in this cart. Remove the item or receive fresh stock.';
     }
     if (isBatchRecalled) {
-      return message.isNotEmpty
-          ? 'Recalled Batch Block: $message'
+      return !generic
+          ? 'Recalled Batch Block: $trimmed'
           : 'The selected batch has been recalled and cannot be sold. Choose another active batch.';
     }
-    return message;
+    if (isServerError) {
+      return !generic && !trimmed.toLowerCase().contains('exception')
+          ? 'Server temporarily unavailable (${statusCode ?? 500}): $trimmed'
+          : 'The server is temporarily unavailable (${statusCode ?? 500}). Please retry in a moment.';
+    }
+    return trimmed.isNotEmpty ? trimmed : 'Something went wrong. Please try again.';
   }
 
   @override
@@ -94,11 +162,15 @@ class PosApiClient {
         if (_token != null && _token!.isNotEmpty) {
           options.headers['Authorization'] = 'Bearer $_token';
         }
-        final existingStoreHeader = options.headers['X-Store-Id']?.toString();
-        if (existingStoreHeader == null || existingStoreHeader.isEmpty) {
-          final resolvedStore = _resolveStoreIdForRequest(options);
-          if (resolvedStore != null && resolvedStore.isNotEmpty) {
-            options.headers['X-Store-Id'] = resolvedStore;
+        final omitStore = options.extra['omitStoreHeader'] == true ||
+            Zone.current[#posApiOmitStoreHeader] == true;
+        if (!omitStore) {
+          final existingStoreHeader = options.headers['X-Store-Id']?.toString();
+          if (existingStoreHeader == null || existingStoreHeader.isEmpty) {
+            final resolvedStore = _resolveStoreIdForRequest(options);
+            if (resolvedStore != null && resolvedStore.isNotEmpty) {
+              options.headers['X-Store-Id'] = resolvedStore;
+            }
           }
         }
         handler.next(options);
@@ -212,13 +284,18 @@ class PosApiClient {
   Future<Map<String, dynamic>> _call(
     Future<Response<dynamic>> Function() fn, {
     bool allowRefresh = true,
+    bool omitStoreHeader = false,
   }) async {
+    Future<Response<dynamic>> runRequest() => omitStoreHeader
+        ? runZoned(fn, zoneValues: const {#posApiOmitStoreHeader: true})
+        : fn();
+
     if (allowRefresh && _shouldProactivelyRefresh) {
       await refreshAccessToken();
     }
     final tokenAtRequest = _token;
     try {
-      final res = await fn();
+      final res = await runRequest();
       final body = res.data;
       if (body is Map<String, dynamic>) return body;
       return {'data': body};
@@ -239,7 +316,7 @@ class PosApiClient {
             : await refreshAccessToken();
         if (refreshed != null && refreshed.isNotEmpty) {
           try {
-            final retryRes = await fn();
+            final retryRes = await runRequest();
             final retryBody = retryRes.data;
             if (retryBody is Map<String, dynamic>) return retryBody;
             return {'data': retryBody};
@@ -261,12 +338,111 @@ class PosApiClient {
     }
   }
 
+  /// Downloads a binary response (JSON/ZIP/XML/CSV/PDF) with full auth, single-flight
+  /// token refresh, optional `omitStoreHeader` for multi-location queries, and
+  /// clean `PosApiException` decoding on HTTP 4xx/5xx errors.
+  Future<({Uint8List bytes, String filename, String contentType})> downloadBinary(
+    String path, {
+    Map<String, dynamic>? query,
+    bool omitStoreHeader = false,
+    String fallbackFilename = 'report-download.bin',
+  }) async {
+    Future<Response<List<int>>> runRequest() {
+      Future<Response<List<int>>> call() => _dio.get<List<int>>(
+            path,
+            queryParameters: query,
+            options: Options(
+              responseType: ResponseType.bytes,
+              headers: const {'Accept': '*/*'},
+              extra: {'omitStoreHeader': omitStoreHeader},
+            ),
+          );
+      return omitStoreHeader
+          ? runZoned(call, zoneValues: const {#posApiOmitStoreHeader: true})
+          : call();
+    }
+
+    if (_shouldProactivelyRefresh) {
+      await refreshAccessToken();
+    }
+    final tokenAtRequest = _token;
+
+    Response<List<int>> res;
+    try {
+      res = await runRequest();
+    } on DioException catch (e) {
+      final parsed = _toApiException(e);
+      final canTryRefresh = parsed.statusCode == 401 &&
+          parsed.code != 'auth.pin_required' &&
+          tokenAtRequest != null &&
+          tokenAtRequest.isNotEmpty;
+      if (canTryRefresh) {
+        final refreshed = (_token != null &&
+                _token!.isNotEmpty &&
+                _token != tokenAtRequest)
+            ? _token
+            : await refreshAccessToken();
+        if (refreshed != null && refreshed.isNotEmpty) {
+          try {
+            res = await runRequest();
+          } on DioException catch (retryErr) {
+            final retryParsed = _toApiException(retryErr);
+            if (retryParsed.statusCode == 401 &&
+                retryParsed.code != 'auth.pin_required' &&
+                _token == refreshed) {
+              onSessionExpired?.call();
+            }
+            throw retryParsed;
+          }
+        } else {
+          if (_token == tokenAtRequest) {
+            onSessionExpired?.call();
+          }
+          throw parsed;
+        }
+      } else {
+        throw parsed;
+      }
+    }
+
+    final rawBytes = res.data ?? const <int>[];
+    final bytes = rawBytes is Uint8List ? rawBytes : Uint8List.fromList(rawBytes);
+    final contentType =
+        res.headers.value('content-type')?.split(';').first.trim() ??
+            'application/octet-stream';
+    final disposition = res.headers.value('content-disposition') ?? '';
+    final fnMatch = RegExp(r'filename\*?=(?:UTF-8\x27\x27)?\"?([^\";]+)\"?',
+            caseSensitive: false)
+        .firstMatch(disposition);
+    final filename = fnMatch?.group(1)?.trim().isNotEmpty == true
+        ? Uri.decodeComponent(fnMatch!.group(1)!.trim())
+        : fallbackFilename;
+
+    return (bytes: bytes, filename: filename, contentType: contentType);
+  }
+
   PosApiException _toApiException(DioException e) {
     final isNet = e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout ||
         e.type == DioExceptionType.connectionError ||
         e.response == null;
-    final data = e.response?.data;
+    dynamic data = e.response?.data;
+    if (data is Uint8List || data is List<int>) {
+      try {
+        final decodedText = utf8.decode(data as List<int>, allowMalformed: true);
+        final parsedJson = jsonDecode(decodedText);
+        if (parsedJson is Map) {
+          data = parsedJson;
+        }
+      } catch (_) {}
+    } else if (data is String && data.trim().startsWith('{')) {
+      try {
+        final parsedJson = jsonDecode(data);
+        if (parsedJson is Map) {
+          data = parsedJson;
+        }
+      } catch (_) {}
+    }
     String msg = 'Request failed.';
     String? code;
     Map<String, dynamic> details = const {};
@@ -2030,4 +2206,2011 @@ class PosApiClient {
         ? Map<String, dynamic>.from(json['data'] as Map)
         : Map<String, dynamic>.from(json);
   }
+
+  // ==================== STORES, WAREHOUSES & FULL REPORTS V2 SUITE ====================
+
+  Map<String, dynamic> _reportQuery({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? locationType,
+    int? page,
+    int? perPage,
+    Map<String, dynamic>? extra,
+  }) {
+    final q = <String, dynamic>{};
+    final hasFrom = from != null && from.trim().isNotEmpty;
+    final hasTo = to != null && to.trim().isNotEmpty;
+    if (hasFrom) q['from'] = from.trim();
+    if (hasTo) q['to'] = to.trim();
+    if (!hasFrom && !hasTo && preset != null && preset.trim().isNotEmpty) {
+      q['preset'] = preset.trim();
+    }
+    if (storeId != null && storeId.trim().isNotEmpty && storeId.trim() != 'ALL') {
+      q['store_id'] = storeId.trim();
+    }
+    if (locationType != null &&
+        locationType.trim().isNotEmpty &&
+        locationType.trim() != 'all') {
+      q['location_type'] = locationType.trim();
+    }
+    if (page != null && page > 0) q['page'] = page;
+    if (perPage != null && perPage > 0) q['per_page'] = perPage;
+    if (extra != null) {
+      extra.forEach((k, v) {
+        if (v != null && v.toString().trim().isNotEmpty) {
+          q[k] = v;
+        }
+      });
+    }
+    return q;
+  }
+
+  bool _shouldOmitStoreHeader(String? storeId) =>
+      storeId == null || storeId.trim().isEmpty || storeId.trim() == 'ALL';
+
+  Future<List<PosStore>> fetchStores() async {
+    final json = await _call(
+      () => _dio.get('/stores', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    final list = raw is List
+        ? raw
+        : (raw is Map && raw['stores'] is List ? raw['stores'] as List : const []);
+    return list
+        .whereType<Map>()
+        .map((e) => PosStore.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  /// Fetches warehouses across the tenant (`GET /api/v1/warehouses`).
+  /// Gracefully returns `[]` on `403` entitlement / module denial.
+  Future<List<PosStore>> fetchWarehouses() async {
+    try {
+      final json = await _call(
+        () => _dio.get('/warehouses', options: Options(extra: const {'omitStoreHeader': true})),
+        omitStoreHeader: true,
+      );
+      final raw = json['data'];
+      final list = raw is List
+          ? raw
+          : (raw is Map && raw['warehouses'] is List ? raw['warehouses'] as List : const []);
+      return list.whereType<Map>().map((e) {
+        final m = Map<String, dynamic>.from(e);
+        m['location_role'] = (m['location_role'] ?? 'warehouse').toString();
+        return PosStore.fromJson(m);
+      }).toList();
+    } on PosApiException catch (e) {
+      if (e.statusCode == 403 || e.statusCode == 404) {
+        return const [];
+      }
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> fetchReportSettings() async {
+    final json = await _call(
+      () => _dio.get('/reports/settings', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> updateReportSettings(Map<String, dynamic> payload) async {
+    final json = await _call(
+      () => _dio.patch(
+        '/reports/settings',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchReportSchedules() async {
+    final json = await _call(
+      () => _dio.get('/reports/schedules', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    final list = raw is List
+        ? raw
+        : (raw is Map && raw['data'] is List ? raw['data'] as List : const []);
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> createReportSchedule(Map<String, dynamic> payload) async {
+    final json = await _call(
+      () => _dio.post(
+        '/reports/schedules',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> testReportSchedule(String id) async {
+    final json = await _call(
+      () => _dio.post(
+        '/reports/schedules/${Uri.encodeComponent(id)}/test',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<void> deleteReportSchedule(String id) async {
+    await _call(
+      () => _dio.delete(
+        '/reports/schedules/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+  }
+
+  Future<Map<String, dynamic>> fetchV2Sales({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? locationType,
+    String? channel,
+    String? groupBy,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      locationType: locationType,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (channel != null && channel != 'all') 'channel': channel,
+        if (groupBy != null && groupBy.isNotEmpty) 'group_by': groupBy,
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/sales',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2PosSales({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? cashierId,
+    String? paymentMode,
+    bool offlineOnly = false,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (cashierId != null && cashierId.isNotEmpty) 'cashier_id': cashierId,
+        if (paymentMode != null && paymentMode.isNotEmpty) 'payment_mode': paymentMode,
+        if (offlineOnly) 'offline_only': 'true',
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/pos-sales',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2Payments(
+    String type, {
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? paymentMode,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (paymentMode != null && paymentMode.isNotEmpty) 'payment_mode': paymentMode,
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/payments/${Uri.encodeComponent(type)}',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2CashFlow({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/cash-flow',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2ProfitLoss({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/profit-loss',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2ProfitByDimension(
+    String dimension, {
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/profit/${Uri.encodeComponent(dimension)}',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2Stock({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? locationType,
+    String? stockStatus,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      locationType: locationType,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (stockStatus != null && stockStatus != 'all') 'stock_status': stockStatus,
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/stock',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2Products({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/products',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2Expiry({
+    String? storeId,
+    String? bucket,
+    bool includeRecalled = false,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (bucket != null && bucket != 'all') 'bucket': bucket,
+        if (includeRecalled) 'include_recalled': '1',
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/expiry',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2Attendance({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? departmentId,
+    int? page,
+    int? perPage,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      page: page,
+      perPage: perPage,
+      extra: {
+        if (departmentId != null && departmentId.isNotEmpty)
+          'department_id': departmentId,
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/attendance',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchV2InventoryAnalytics({
+    String? from,
+    String? to,
+    String? preset,
+    String? storeId,
+    String? classification,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = _reportQuery(
+      from: from,
+      to: to,
+      preset: preset,
+      storeId: storeId,
+      extra: {
+        if (classification != null && classification.isNotEmpty)
+          'inventory_classification': classification,
+      },
+    );
+    final json = await _call(
+      () => _dio.get(
+        '/reports/v2/inventory-analytics',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchExpenseCategories() async {
+    final json = await _call(
+      () => _dio.get('/expense-categories', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    final list = raw is List
+        ? raw
+        : (raw is Map && raw['categories'] is List ? raw['categories'] as List : const []);
+    return list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+  }
+
+  Future<Map<String, dynamic>> createExpense(Map<String, dynamic> payload) async {
+    final omit = _shouldOmitStoreHeader(payload['store_id']?.toString());
+    final json = await _call(
+      () => _dio.post(
+        '/expenses',
+        data: payload,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> fetchGstr1Preview(String month) async {
+    final json = await _call(
+      () => _dio.get(
+        '/reports/gstr1/${Uri.encodeComponent(month)}/preview',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})> downloadGstr1Json(
+    String month,
+  ) =>
+      downloadBinary(
+        '/reports/gstr1/${Uri.encodeComponent(month)}',
+        omitStoreHeader: true,
+        fallbackFilename: 'gstr1_$month.json',
+      );
+
+  Future<Map<String, dynamic>> fetchGstr3b(String month) async {
+    final json = await _call(
+      () => _dio.get(
+        '/reports/gstr3b/${Uri.encodeComponent(month)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})> downloadGstAuditPack({
+    required String from,
+    required String to,
+  }) =>
+      downloadBinary(
+        '/reports/gst-audit-pack',
+        query: {'from': from, 'to': to},
+        omitStoreHeader: true,
+        fallbackFilename: 'gst_audit_pack_${from}_to_$to.zip',
+      );
+
+  Future<({Uint8List bytes, String filename, String contentType})> downloadTallyXml({
+    required String from,
+    required String to,
+    String? storeId,
+    List<String>? include,
+  }) {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = <String, dynamic>{
+      'from': from,
+      'to': to,
+      if (!omit) 'store_id': storeId!.trim(),
+      if (include != null && include.isNotEmpty) 'include': include.join(','),
+    };
+    return downloadBinary(
+      '/reports/tally-xml',
+      query: q,
+      omitStoreHeader: omit,
+      fallbackFilename: 'tally-prime-$from-to-$to.xml',
+    );
+  }
+
+  Future<Map<String, dynamic>> fetchAiStatus() async {
+    final json = await _call(
+      () => _dio.get('/ai/status', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<Map<String, dynamic>> runAiReport({
+    required String question,
+    String? storeId,
+    List<Map<String, String>> history = const [],
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final json = await _call(
+      () => _dio.post(
+        '/reports/ai/run',
+        data: {
+          'question': question,
+          'store_id': omit ? null : storeId!.trim(),
+          if (history.isNotEmpty) 'history': history,
+        },
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<List<String>> fetchAiSuggestions() async {
+    final json = await _call(
+      () => _dio.get('/reports/ai/suggestions', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    if (raw is List) {
+      return raw.map((e) => e.toString()).where((s) => s.trim().isNotEmpty).toList();
+    }
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> fetchSavedAiReports() async {
+    final json = await _call(
+      () => _dio.get('/reports/ai/saved', options: Options(extra: const {'omitStoreHeader': true})),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return const [];
+  }
+
+  Future<Map<String, dynamic>> saveAiReport(Map<String, dynamic> payload) async {
+    final omit = _shouldOmitStoreHeader(payload['store_id']?.toString());
+    final json = await _call(
+      () => _dio.post(
+        '/reports/ai/saved',
+        data: payload,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : Map<String, dynamic>.from(json);
+  }
+
+  Future<void> deleteSavedAiReport(String id) async {
+    await _call(
+      () => _dio.delete(
+        '/reports/ai/saved/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+  }
+
+  // ==================== WAVE 7: INVENTORY & PROCUREMENT SUITE ====================
+
+  List<Map<String, dynamic>> _extractMapList(
+    Map<String, dynamic> json, [
+    List<String> keys = const ['items', 'rows', 'data'],
+  ]) {
+    final raw = json['data'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    if (raw is Map) {
+      for (final k in keys) {
+        if (raw[k] is List) {
+          return (raw[k] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    }
+    for (final k in keys) {
+      if (json[k] is List) {
+        return (json[k] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    return const [];
+  }
+
+  Map<String, dynamic> _extractDataMap(Map<String, dynamic> json) =>
+      json['data'] is Map
+          ? Map<String, dynamic>.from(json['data'] as Map)
+          : Map<String, dynamic>.from(json);
+
+  // 1. Dashboard & Reorder Suggestions
+
+  Future<Map<String, dynamic>> fetchReorderSuggestions({
+    String? storeId,
+    String? classification,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final q = <String, dynamic>{
+      if (!omit) 'store_id': storeId!.trim(),
+      if (classification != null && classification.trim().isNotEmpty)
+        'inventory_classification': classification.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/reorder-suggestions',
+        queryParameters: q,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 2. Stock & Adjustments
+
+  Future<
+      ({
+        List<Map<String, dynamic>> items,
+        int total,
+        int page,
+        int lastPage,
+        bool hasMore,
+        Map<String, dynamic> meta,
+      })> fetchStoreItemsPaginated(
+    String storeId, {
+    int page = 1,
+    int perPage = 50,
+    String? q,
+    String? stockStatus,
+    String? sort,
+    String? categoryId,
+    String? classification,
+  }) async {
+    final query = <String, dynamic>{
+      'page': page,
+      'per_page': perPage,
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (stockStatus != null && stockStatus.trim().isNotEmpty && stockStatus != 'all')
+        'stock_status': stockStatus.trim(),
+      if (sort != null && sort.trim().isNotEmpty) 'sort': sort.trim(),
+      if (categoryId != null && categoryId.trim().isNotEmpty) 'category_id': categoryId.trim(),
+      if (classification != null && classification.trim().isNotEmpty)
+        'inventory_classification': classification.trim(),
+    };
+    final json = await _call(() => _dio.get(
+          '/stores/$storeId/items',
+          queryParameters: query,
+        ));
+    final items = _extractMapList(json, const ['items', 'data']);
+    final meta = json['meta'] is Map
+        ? Map<String, dynamic>.from(json['meta'] as Map)
+        : (json['data'] is Map && (json['data'] as Map)['meta'] is Map
+            ? Map<String, dynamic>.from((json['data'] as Map)['meta'] as Map)
+            : const <String, dynamic>{});
+    final total = (meta['total'] as num?)?.toInt() ?? items.length;
+    final currentPage = (meta['current_page'] as num?)?.toInt() ??
+        (meta['page'] as num?)?.toInt() ??
+        page;
+    final lastPage = (meta['last_page'] as num?)?.toInt() ??
+        ((total / perPage).ceil().clamp(1, 9999));
+    final hasMore = meta['has_more'] == true || currentPage < lastPage;
+    return (
+      items: items,
+      total: total,
+      page: currentPage,
+      lastPage: lastPage,
+      hasMore: hasMore,
+      meta: meta,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> fetchItemBatches(String itemId) async {
+    final json = await _call(
+      () => _dio.get(
+        '/inventory/items/${Uri.encodeComponent(itemId)}/batches',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['batches', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createStockAdjustment(
+    String storeId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'adj-$storeId-${_uuid.v4()}';
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/adjustments',
+          data: payload,
+          options: Options(headers: {
+            'Idempotency-Key': key,
+            'X-Store-Id': storeId,
+          }),
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateItemReorder(
+    String storeId,
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.patch(
+          '/stores/$storeId/items/${Uri.encodeComponent(itemId)}/reorder',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchStoreStock(
+    String storeId, {
+    int page = 1,
+    int perPage = 100,
+    String? q,
+  }) async {
+    final json = await _call(() => _dio.get(
+          '/stores/$storeId/stock',
+          queryParameters: {
+            'page': page,
+            'per_page': perPage,
+            if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+          },
+        ));
+    return _extractMapList(json, const ['items', 'rows', 'data']);
+  }
+
+  // 3. Stock Transfers
+
+  Future<Map<String, dynamic>> fetchTransfers({
+    String? storeId,
+    String? status,
+    String? q,
+    int page = 1,
+    int perPage = 50,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      'page': page,
+      'per_page': perPage,
+      if (!omit) 'store_id': storeId!.trim(),
+      if (status != null && status.trim().isNotEmpty && status != 'all')
+        'status': status.trim(),
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/transfers',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    final list = _extractMapList(json, const ['transfers', 'items', 'data']);
+    final meta = json['meta'] is Map
+        ? Map<String, dynamic>.from(json['meta'] as Map)
+        : const <String, dynamic>{};
+    return {'items': list, 'meta': meta};
+  }
+
+  Future<List<Map<String, dynamic>>> fetchTransferDestinations() async {
+    final json = await _call(
+      () => _dio.get(
+        '/transfer-destinations',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['destinations', 'stores', 'locations', 'data']);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchFleetVehicles() async {
+    try {
+      final json = await _call(
+        () => _dio.get(
+          '/fleet/vehicles',
+          options: Options(extra: const {'omitStoreHeader': true}),
+        ),
+        omitStoreHeader: true,
+      );
+      return _extractMapList(json, const ['vehicles', 'items', 'data']);
+    } on PosApiException catch (e) {
+      if (e.statusCode == 403 || e.statusCode == 404) return const [];
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> createTransferRequest(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/transfer-requests',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> advanceTransferStage(
+    String storeId,
+    String transferId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/transfers/${Uri.encodeComponent(transferId)}/stage',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> receiveTransfer(
+    String storeId,
+    String transferId,
+    Map<String, dynamic> payload,
+  ) async {
+    final body = Map<String, dynamic>.from(payload);
+    if ((body['client_uuid']?.toString().trim() ?? '').isEmpty) {
+      body['client_uuid'] = _uuid.v4();
+    }
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/transfers/${Uri.encodeComponent(transferId)}/receive',
+          data: body,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> cancelTransfer(
+    String storeId,
+    String transferId, {
+    String? reason,
+  }) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/transfers/${Uri.encodeComponent(transferId)}/cancel',
+          data: {
+            'reason': (reason != null && reason.trim().isNotEmpty)
+                ? reason.trim()
+                : 'Cancelled from POS',
+          },
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> resolveTransferDiscrepancy(
+    String storeId,
+    String transferId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/transfers/${Uri.encodeComponent(transferId)}/resolve-discrepancy',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> fetchTransferDocument(String transferId) async {
+    final json = await _call(
+      () => _dio.get(
+        '/transfers/${Uri.encodeComponent(transferId)}/document',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadTransferChallanPdf(String transferId) => downloadBinary(
+            '/transfers/${Uri.encodeComponent(transferId)}/challan.pdf',
+            omitStoreHeader: true,
+            fallbackFilename: 'transfer-challan-$transferId.pdf',
+          );
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadTransferEwayBillJson(String transferId) => downloadBinary(
+            '/transfers/${Uri.encodeComponent(transferId)}/eway-bill.json',
+            omitStoreHeader: true,
+            fallbackFilename: 'eway-bill-$transferId.json',
+          );
+
+  Future<Map<String, dynamic>> updateTransferEwayBill(
+    String transferId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.patch(
+        '/transfers/${Uri.encodeComponent(transferId)}/eway-bill',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 4. Stock Movements & Deep Detail
+
+  Future<Map<String, dynamic>> fetchStockMovements({
+    String? storeId,
+    String? type,
+    String? q,
+    String? from,
+    String? to,
+    int page = 1,
+    int perPage = 40,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      'page': page,
+      'per_page': perPage,
+      if (!omit) 'store_id': storeId!.trim(),
+      if (type != null && type.trim().isNotEmpty && type != 'all')
+        'type': type.trim(),
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (from != null && from.trim().isNotEmpty) 'from': from.trim(),
+      if (to != null && to.trim().isNotEmpty) 'to': to.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/inventory/movements',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> fetchStockMovementDetail(String movementId) async {
+    final json = await _call(
+      () => _dio.get(
+        '/inventory/movements/${Uri.encodeComponent(movementId)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchStoreStockMovements(
+    String storeId, {
+    String? type,
+    String? q,
+    int limit = 25,
+    int? page,
+    int? perPage,
+  }) async {
+    final query = <String, dynamic>{
+      'limit': limit,
+      if (type != null && type.trim().isNotEmpty && type != 'all')
+        'type': type.trim(),
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (page != null && page > 0) 'page': page,
+      if (perPage != null && perPage > 0) 'per_page': perPage,
+    };
+    final json = await _call(() => _dio.get(
+          '/stores/$storeId/stock/movements',
+          queryParameters: query,
+        ));
+    return _extractMapList(json, const ['items', 'movements', 'data']);
+  }
+
+  // 5. Cycle Counts
+
+  Future<List<Map<String, dynamic>>> fetchCycleCounts(
+    String storeId, {
+    int? page,
+    int? perPage,
+  }) async {
+    final json = await _call(() => _dio.get(
+          '/stores/$storeId/counts',
+          queryParameters: {
+            if (page != null && page > 0) 'page': page,
+            if (perPage != null && perPage > 0) 'per_page': perPage,
+          },
+        ));
+    return _extractMapList(json, const ['counts', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> submitCycleCount(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/counts',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  // 6. Expiry / FEFO Batches
+
+  Future<Map<String, dynamic>> createItemBatch(
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/items/${Uri.encodeComponent(itemId)}/batches',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> recallBatch(
+    String batchId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/batches/${Uri.encodeComponent(batchId)}/recall',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> markdownBatch(
+    String batchId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/batches/${Uri.encodeComponent(batchId)}/markdown',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> markExpiredBatches({required String batchId}) async {
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/batches/${Uri.encodeComponent(batchId.trim())}/mark-expired',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 7. Warehouses & Hubs
+
+  Future<List<Map<String, dynamic>>> fetchStoresRaw() async {
+    final json = await _call(
+      () => _dio.get(
+        '/stores',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['stores', 'items', 'data']);
+  }
+
+  /// Fetches `/warehouses` WITHOUT swallowing 403 so callers can render an
+  /// entitlement / module-upgrade notice cleanly when `module.warehouse` is off.
+  Future<List<Map<String, dynamic>>> fetchWarehousesStrict() async {
+    final json = await _call(
+      () => _dio.get(
+        '/warehouses',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['warehouses', 'items', 'data']);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchLegalEntities() async {
+    try {
+      final json = await _call(
+        () => _dio.get(
+          '/legal-entities',
+          options: Options(extra: const {'omitStoreHeader': true}),
+        ),
+        omitStoreHeader: true,
+      );
+      return _extractMapList(json, const ['legal_entities', 'entities', 'data']);
+    } on PosApiException catch (e) {
+      if (e.statusCode == 403 || e.statusCode == 404) return const [];
+      rethrow;
+    }
+  }
+
+  Future<Map<String, dynamic>> createStoreOrWarehouse(
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/stores',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateStoreOrWarehouse(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.put(
+        '/stores/${Uri.encodeComponent(id)}',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> deleteStoreOrWarehouse(String id) async {
+    final json = await _call(
+      () => _dio.delete(
+        '/stores/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> warehouseQuickRestock(
+    String warehouseId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/warehouses/${Uri.encodeComponent(warehouseId)}/quick-restock',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> createWarehouseDepartment(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/warehouse/departments',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<void> deleteWarehouseDepartment(String storeId, String deptId) async {
+    await _call(() => _dio.delete(
+          '/stores/$storeId/warehouse/departments/${Uri.encodeComponent(deptId)}',
+        ));
+  }
+
+  Future<Map<String, dynamic>> fetchWarehouseRouting(String storeId) async {
+    final json = await _call(() => _dio.get('/stores/$storeId/warehouse/routing'));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateWarehouseRouting(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.put(
+          '/stores/$storeId/warehouse/routing/bulk',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchConditionBuckets(String storeId) async {
+    final json = await _call(() => _dio.get('/stores/$storeId/condition-buckets'));
+    return _extractMapList(json, const ['buckets', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createConditionBucket(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/condition-buckets',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchWarehouseChecklists(
+    String storeId,
+  ) async {
+    final json = await _call(
+      () => _dio.get('/stores/$storeId/warehouse/checklists'),
+    );
+    return _extractMapList(json, const ['checklists', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createWarehouseChecklist(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/warehouse/checklists',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  // 8. Inventory Items Meta & Activity
+
+  Future<Map<String, dynamic>> fetchItemActivity(
+    String storeId,
+    String itemId,
+  ) async {
+    final json = await _call(() => _dio.get(
+          '/stores/$storeId/items/${Uri.encodeComponent(itemId)}/activity',
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> assignWarehouseItems(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/items/warehouse-assign',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateItemInventoryMeta(
+    String storeId,
+    String itemId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.patch(
+          '/stores/$storeId/items/${Uri.encodeComponent(itemId)}/inventory-meta',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  // 9. Bins / Racks & Put-Away
+
+  Future<List<Map<String, dynamic>>> fetchStoreBins(String storeId) async {
+    final json = await _call(() => _dio.get('/stores/$storeId/bins'));
+    return _extractMapList(json, const ['bins', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createStoreBin(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/bins',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchStorePutaways(String storeId) async {
+    final json = await _call(() => _dio.get('/stores/$storeId/putaways'));
+    return _extractMapList(json, const ['putaways', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createStorePutaway(
+    String storeId,
+    Map<String, dynamic> payload,
+  ) async {
+    final body = Map<String, dynamic>.from(payload);
+    if ((body['client_uuid']?.toString().trim() ?? '').isEmpty) {
+      body['client_uuid'] = _uuid.v4();
+    }
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/putaways',
+          data: body,
+        ));
+    return _extractDataMap(json);
+  }
+
+  // 10. Purchase Orders & GRN
+
+  Future<Map<String, dynamic>> fetchPurchases({
+    String? storeId,
+    String? status,
+    String? supplierId,
+    String? q,
+    int page = 1,
+    int perPage = 40,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      'page': page,
+      'per_page': perPage,
+      if (!omit) 'store_id': storeId!.trim(),
+      if (status != null && status.trim().isNotEmpty && status != 'all')
+        'status': status.trim(),
+      if (supplierId != null && supplierId.trim().isNotEmpty)
+        'supplier_id': supplierId.trim(),
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/purchases',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    final items = _extractMapList(json, const ['purchases', 'items', 'data']);
+    final dataMap = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : const <String, dynamic>{};
+    return {
+      'items': items,
+      'summary': dataMap['summary'] is Map
+          ? Map<String, dynamic>.from(dataMap['summary'] as Map)
+          : const <String, dynamic>{},
+      'meta': json['meta'] is Map
+          ? Map<String, dynamic>.from(json['meta'] as Map)
+          : const <String, dynamic>{},
+    };
+  }
+
+  Future<Map<String, dynamic>> fetchPurchaseDetail(String id) async {
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPurchaseCatalog({
+    String? storeId,
+    String? q,
+    String? supplierId,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      if (!omit) 'store_id': storeId!.trim(),
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (supplierId != null && supplierId.trim().isNotEmpty)
+        'supplier_id': supplierId.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/catalog',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return _extractMapList(json, const ['items', 'products', 'data']);
+  }
+
+  Future<Map<String, dynamic>> fetchProcurementDeliveryLocations() async {
+    final json = await _call(
+      () => _dio.get(
+        '/procurement/delivery-locations',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> createPurchaseOrder(
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/purchases',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updatePurchaseOrder(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.put(
+        '/purchases/${Uri.encodeComponent(id)}',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<void> deletePurchaseOrder(String id) async {
+    await _call(
+      () => _dio.delete(
+        '/purchases/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+  }
+
+  Future<Map<String, dynamic>> transitionPurchaseStatus(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/${Uri.encodeComponent(id)}/status',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> notifyPurchaseSupplier(String id) async {
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/${Uri.encodeComponent(id)}/notify',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> recordPurchasePayment(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/${Uri.encodeComponent(id)}/payment',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> postGoodsReceipt(
+    String purchaseId,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final body = Map<String, dynamic>.from(payload);
+    final clientUuid = (body['client_uuid']?.toString().trim() ?? '').isNotEmpty
+        ? body['client_uuid'].toString().trim()
+        : _uuid.v4();
+    body['client_uuid'] = clientUuid;
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'grn-$purchaseId-$clientUuid';
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/${Uri.encodeComponent(purchaseId)}/goods-receipts',
+        data: body,
+        options: Options(
+          headers: {'Idempotency-Key': key},
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadPurchasePdf(String id) => downloadBinary(
+            '/purchases/${Uri.encodeComponent(id)}/pdf',
+            omitStoreHeader: true,
+            fallbackFilename: 'purchase-order-$id.pdf',
+          );
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadPurchaseGrnPdf(String id) => downloadBinary(
+            '/purchases/${Uri.encodeComponent(id)}/grn/pdf',
+            omitStoreHeader: true,
+            fallbackFilename: 'grn-$id.pdf',
+          );
+
+  Future<Map<String, dynamic>> lookupGrnByQr(String token) async {
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/grn-by-qr/${Uri.encodeComponent(token.trim())}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> postGrnByQr(
+    String token,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/grn-by-qr/${Uri.encodeComponent(token.trim())}/confirm',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPurchaseInvoices(String id) async {
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/${Uri.encodeComponent(id)}/invoices',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['invoices', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createPurchaseInvoice(
+    String id,
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'po-inv-$id-${_uuid.v4()}';
+    final json = await _call(
+      () => _dio.post(
+        '/purchases/${Uri.encodeComponent(id)}/invoices',
+        data: payload,
+        options: Options(
+          headers: {'Idempotency-Key': key},
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 11. Damages / Wastage & Supplier Returns
+
+  Future<List<Map<String, dynamic>>> fetchReturnReplacements({
+    String? storeId,
+    String? status,
+    String? requestType,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      if (!omit) 'store_id': storeId!.trim(),
+      if (status != null && status.trim().isNotEmpty && status != 'all')
+        'status': status.trim(),
+      if (requestType != null &&
+          requestType.trim().isNotEmpty &&
+          requestType != 'all')
+        'request_type': requestType.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/procurement/return-replacements',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return _extractMapList(json, const ['items', 'returns', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createReturnReplacement(
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/procurement/return-replacements',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> transitionReturnReplacement(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/procurement/return-replacements/${Uri.encodeComponent(id)}/status',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 12. Suppliers Directory
+
+  Future<List<Map<String, dynamic>>> fetchSuppliers({
+    String? q,
+    String? status,
+  }) async {
+    final query = <String, dynamic>{
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+      if (status != null && status.trim().isNotEmpty && status != 'all')
+        'status': status.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/suppliers',
+        queryParameters: query,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['suppliers', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> createSupplier(
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/suppliers',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateSupplier(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.put(
+        '/suppliers/${Uri.encodeComponent(id)}',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<void> deleteSupplier(String id) async {
+    await _call(
+      () => _dio.delete(
+        '/suppliers/${Uri.encodeComponent(id)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> fetchSupplierProducts(String id) async {
+    final json = await _call(
+      () => _dio.get(
+        '/suppliers/${Uri.encodeComponent(id)}/products',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['products', 'items', 'data']);
+  }
+
+  Future<Map<String, dynamic>> addSupplierProduct(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/suppliers/${Uri.encodeComponent(id)}/products',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<void> removeSupplierProduct(String id, String productId) async {
+    await _call(
+      () => _dio.delete(
+        '/suppliers/${Uri.encodeComponent(id)}/products/${Uri.encodeComponent(productId)}',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+  }
+
+  Future<Map<String, dynamic>> recordSupplierPayment(
+    String id,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/suppliers/${Uri.encodeComponent(id)}/payments',
+        data: payload,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  // 13. Opening Stock & Bulk Import
+
+  Future<Map<String, dynamic>> fetchOpeningStock({
+    String? storeId,
+    String? sku,
+  }) async {
+    final omit = _shouldOmitStoreHeader(storeId);
+    final query = <String, dynamic>{
+      if (!omit) 'store_id': storeId!.trim(),
+      if (sku != null && sku.trim().isNotEmpty) 'sku': sku.trim(),
+    };
+    final json = await _call(
+      () => _dio.get(
+        '/inventory/opening-stock',
+        queryParameters: query,
+        options: Options(extra: {'omitStoreHeader': omit}),
+      ),
+      omitStoreHeader: omit,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> saveOpeningStock(
+    Map<String, dynamic> payload, {
+    String? idempotencyKey,
+  }) async {
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'open-stk-${_uuid.v4()}';
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/opening-stock',
+        data: payload,
+        options: Options(
+          headers: {'Idempotency-Key': key},
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> fetchOpeningStockImports() async {
+    final json = await _call(
+      () => _dio.get(
+        '/opening-stock/imports',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadOpeningStockExample({
+    String type = 'single',
+    String format = 'xlsx',
+  }) =>
+          downloadBinary(
+            '/opening-stock/imports/example',
+            query: {'type': type, 'format': format},
+            omitStoreHeader: true,
+            fallbackFilename: 'opening-stock-$type-example.$format',
+          );
+
+  Future<Map<String, dynamic>> previewOpeningStockImport(
+    Uint8List bytes,
+    String filename, {
+    required String storeId,
+    String importType = 'single',
+    String policy = 'all_or_nothing',
+    bool allowOverrideExisting = false,
+  }) async {
+    final form = FormData.fromMap({
+      'store_id': storeId,
+      'import_type': importType,
+      'policy': policy,
+      'allow_override_existing': allowOverrideExisting ? '1' : '0',
+      'file': MultipartFile.fromBytes(bytes, filename: filename),
+    });
+    final json = await _call(
+      () => _dio.post(
+        '/opening-stock/imports/preview',
+        data: form,
+        options: Options(
+          contentType: 'multipart/form-data',
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> commitOpeningStockImport(
+    String importId, {
+    String? policy,
+    String? idempotencyKey,
+  }) async {
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'open-commit-$importId';
+    final json = await _call(
+      () => _dio.post(
+        '/opening-stock/imports/${Uri.encodeComponent(importId)}/commit',
+        data: {if (policy != null && policy.isNotEmpty) 'policy': policy},
+        options: Options(
+          headers: {'Idempotency-Key': key},
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> reverseOpeningStockImport(
+    String importId, {
+    String? reason,
+    String? idempotencyKey,
+  }) async {
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'open-rev-$importId';
+    final json = await _call(
+      () => _dio.post(
+        '/opening-stock/imports/${Uri.encodeComponent(importId)}/reverse',
+        data: {
+          'reason': (reason != null && reason.trim().isNotEmpty)
+              ? reason.trim()
+              : 'Reversed from POS Inventory Hub',
+        },
+        options: Options(
+          headers: {'Idempotency-Key': key},
+          extra: const {'omitStoreHeader': true},
+        ),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<({Uint8List bytes, String filename, String contentType})>
+      downloadOpeningStockErrors(String importId) => downloadBinary(
+            '/opening-stock/imports/${Uri.encodeComponent(importId)}/errors.xlsx',
+            omitStoreHeader: true,
+            fallbackFilename: 'opening-stock-errors-$importId.xlsx',
+          );
 }

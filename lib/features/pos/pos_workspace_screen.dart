@@ -18,16 +18,19 @@ import '../../services/hardware_transport.dart';
 import '../../services/printer_service.dart';
 import '../../services/scale_service.dart';
 import '../../services/sound_service.dart';
+import '../../widgets/pos_error_state.dart';
 import '../../widgets/shop_open_status_pill.dart';
 import '../admin/pos_administration_screen.dart';
 import '../auth/pin_lock_dialog.dart';
 import '../display/customer_display_screen.dart';
 import '../display/store_display_screen.dart';
+import '../inventory/pos_inventory_hub_screen.dart';
 import '../notifications/notifications_drawer.dart';
 import '../orders/orders_sheet.dart';
 import '../printing/device_status_modal.dart';
 import '../printing/printers_sheet.dart';
 import '../products/products_sheet.dart';
+import '../reports/pos_reports_hub_screen.dart';
 import '../reports/print_report_modal.dart';
 import '../settings/appearance_modal.dart';
 import '../settings/pos_settings_screen.dart';
@@ -180,6 +183,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       onOpenStoreDisplay: _openStoreDisplayModal,
       onOpenProducts: _openProductsSheet,
       onOpenReports: _openReportsModal,
+      onOpenInventory: _openInventoryHub,
       onOpenHardwareHub: _openHardwareHub,
       onOpenConnectedDevices: _openConnectedDevices,
       onOpenSyncCenter: _openSyncCenter,
@@ -291,7 +295,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       final msg = await _controller.seedDemoCatalog();
       if (mounted && msg.isNotEmpty) _toast(msg);
     } catch (e) {
-      if (mounted) _toast(e.toString(), error: true);
+      if (mounted) _toast(humanizePosError(e), error: true);
     }
   }
 
@@ -628,7 +632,7 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                         width: 30,
                         height: 30,
                         decoration: BoxDecoration(
-                          color: oos ? PosTheme.roseBg : PosTheme.accentSoft,
+                          color: oos ? PosTheme.roseBgOf(ctx) : PosTheme.accentSoftOf(ctx),
                           borderRadius: BorderRadius.circular(9),
                         ),
                         child: Icon(
@@ -982,9 +986,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: PosTheme.emeraldBg,
+                    color: PosTheme.emeraldBgOf(ctx),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: PosTheme.emeraldBorder),
+                    border: Border.all(color: PosTheme.emeraldBorderOf(ctx)),
                   ),
                   child: Row(
                     children: [
@@ -1079,9 +1083,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                     decoration: BoxDecoration(
-                      color: printFailed ? PosTheme.amberBg : PosTheme.skyBg,
+                      color: printFailed ? PosTheme.amberBgOf(ctx) : PosTheme.skyBgOf(ctx),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: printFailed ? PosTheme.amberBorder : PosTheme.borderOf(ctx)),
+                      border: Border.all(color: printFailed ? PosTheme.amberBorderOf(ctx) : PosTheme.borderOf(ctx)),
                     ),
                     child: Text(
                       printStatus,
@@ -1184,9 +1188,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: PosTheme.amberBg,
+                        color: PosTheme.amberBgOf(ctx),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: PosTheme.amberBorder),
+                        border: Border.all(color: PosTheme.amberBorderOf(ctx)),
                       ),
                       child: Text(
                         whoWhenParts.join(' · '),
@@ -1672,12 +1676,39 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
   }
 
   Future<void> _openReportsModal() async {
+    if (_session.user.can('reports.view')) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (ctx) => PosReportsHubScreen(
+            api: _api,
+            session: _session,
+            printerConfig: widget.printerConfig,
+            asFullScreen: true,
+            onBackToWorkspaces: () => Navigator.of(ctx).pop(),
+          ),
+        ),
+      );
+      return;
+    }
     await PosModal.show<void>(
       context: context,
       builder: (ctx) => PrintReportModal(
         api: _api,
         session: _session,
         printerConfig: widget.printerConfig,
+      ),
+    );
+  }
+
+  Future<void> _openInventoryHub() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (ctx) => PosInventoryHubScreen(
+          api: _api,
+          session: _session,
+          asFullScreen: true,
+          onBackToWorkspaces: () => Navigator.of(ctx).pop(),
+        ),
       ),
     );
   }
@@ -2057,6 +2088,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
     final canOrders = user.canAny(const ['orders.view', 'orders.manage', 'pos.sell']);
     final canReturns = user.canAny(const ['pos.refund', 'pos.void', 'orders.manage', 'pos.sell']);
     final canReports = user.canAny(const ['reports.view', 'pos.shift', 'pos.sell']);
+    final canFullReports = user.can('reports.view');
+    final canInventory = user.canAny(kInventoryHubPermissions);
     final canProducts = user.canAny(const ['catalog.manage', 'catalog.view']);
     final canHardware = user.canAny(const ['settings.printer', 'devices.terminals', 'pos.sell']);
 
@@ -2116,8 +2149,17 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
         _capsuleLabeledAction(
           icon: Icons.bar_chart_rounded,
           label: 'Reports',
-          tooltip: 'POS Sales & Shift Reports',
+          tooltip: canFullReports
+              ? 'Reports & Analytics Hub'
+              : 'POS Sales & Shift Thermal Reports',
           onTap: _openReportsModal,
+        ),
+      if (canInventory)
+        _capsuleLabeledAction(
+          icon: Icons.warehouse_outlined,
+          label: 'Inventory',
+          tooltip: 'Inventory & Purchasing Hub',
+          onTap: _openInventoryHub,
         ),
       _capsuleIconAction(
         icon: _customer != null ? Icons.person_rounded : Icons.person_add_alt_1_outlined,
@@ -3158,10 +3200,10 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                   child: OutlinedButton(
                     onPressed: _openWeighDialog,
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: scale.connected ? PosTheme.emeraldBg : PosTheme.surfaceOf(context),
+                      backgroundColor: scale.connected ? PosTheme.emeraldBgOf(context) : PosTheme.surfaceOf(context),
                       foregroundColor: scale.connected ? PosTheme.emerald : PosTheme.inkOf(context),
                       side: BorderSide(
-                        color: scale.connected ? PosTheme.emeraldBorder : PosTheme.borderOf(context),
+                        color: scale.connected ? PosTheme.emeraldBorderOf(context) : PosTheme.borderOf(context),
                       ),
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
@@ -3554,6 +3596,20 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
       );
     }
 
+    if (_controller.bootstrapError != null) {
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: PosErrorState(
+            key: const ValueKey('desktop-bootstrap-error-state'),
+            error: _controller.bootstrapError,
+            retryLabel: 'Retry Connection',
+            onRetry: () => unawaited(_controller.syncBootstrapAndCatalog(fullReload: true)),
+          ),
+        ),
+      );
+    }
+
     final dark = PosTheme.isDark(context);
     return Center(
       child: SingleChildScrollView(
@@ -3582,9 +3638,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                   width: 56,
                   height: 56,
                   decoration: BoxDecoration(
-                    color: dark ? PosTheme.accentViolet.withValues(alpha: 0.18) : PosTheme.accentFaint,
+                    color: PosTheme.accentFaintOf(context),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: PosTheme.accentSoft),
+                    border: Border.all(color: PosTheme.accentSoftOf(context)),
                   ),
                   child: const Icon(Icons.storefront_rounded, size: 28, color: PosTheme.accentViolet),
                 ),
@@ -3842,9 +3898,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
                           decoration: BoxDecoration(
-                            color: PosTheme.emeraldBg.withValues(alpha: 0.96),
+                            color: PosTheme.emeraldBgOf(context).withValues(alpha: 0.96),
                             borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: PosTheme.emeraldBorder),
+                            border: Border.all(color: PosTheme.emeraldBorderOf(context)),
                           ),
                           child: const Row(
                             mainAxisSize: MainAxisSize.min,
@@ -4433,9 +4489,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
               margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
               decoration: BoxDecoration(
-                color: PosTheme.emeraldBg,
+                color: PosTheme.emeraldBgOf(context),
                 borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: PosTheme.emeraldBorder),
+                border: Border.all(color: PosTheme.emeraldBorderOf(context)),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4734,9 +4790,9 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                     decoration: BoxDecoration(
-                      color: PosTheme.emeraldBg,
+                      color: PosTheme.emeraldBgOf(context),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: PosTheme.emeraldBorder),
+                      border: Border.all(color: PosTheme.emeraldBorderOf(context)),
                     ),
                     child: Row(
                       children: [
@@ -4873,13 +4929,13 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(
                       color: line.selectedBatchId != null
-                          ? PosTheme.accentFaint
-                          : PosTheme.emeraldBg,
+                          ? PosTheme.accentFaintOf(context)
+                          : PosTheme.emeraldBgOf(context),
                       borderRadius: BorderRadius.circular(7),
                       border: Border.all(
                         color: line.selectedBatchId != null
-                            ? PosTheme.accentSoft
-                            : PosTheme.emeraldBorder,
+                            ? PosTheme.accentSoftOf(context)
+                            : PosTheme.emeraldBorderOf(context),
                       ),
                     ),
                     child: Row(
@@ -4935,6 +4991,8 @@ class _PosWorkspaceScreenState extends State<PosWorkspaceScreen> {
                     value: line.priceTier,
                     isDense: true,
                     isExpanded: true,
+                    dropdownColor: PosTheme.surfaceOf(context),
+                    borderRadius: BorderRadius.circular(12),
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: PosTheme.inkOf(context)),
                     items: const [
                       DropdownMenuItem(value: 'retail', child: Text('Retail Price', overflow: TextOverflow.ellipsis)),

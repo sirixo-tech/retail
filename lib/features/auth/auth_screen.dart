@@ -7,6 +7,7 @@ import '../../core/models.dart';
 import '../../core/pos_modal.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
+import '../../widgets/pos_error_state.dart';
 
 enum _AuthStep { signIn, register, pairTerminal, selectBranch, selectTerminal, selectWorkspace }
 
@@ -475,7 +476,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -511,7 +512,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -546,7 +547,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -582,7 +583,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _regOtpSending = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -617,7 +618,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _regOtpVerifying = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -683,7 +684,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -780,13 +781,13 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         if (!ctx.mounted) return;
         setModal(() {
           checking = false;
-          pinErr = e.toString();
+          pinErr = humanizePosError(e);
         });
       }
     }
 
     try {
-      return await showDialog<bool>(
+      return await PosModal.show<bool>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => StatefulBuilder(
@@ -915,7 +916,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = humanizePosError(e);
         });
       }
     }
@@ -982,7 +983,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
 
   Future<void> _openServerSetupDialog() async {
     if (!BrandConfig.allowServerSwitch) return;
-    final updated = await showDialog<String>(
+    final updated = await PosModal.show<String>(
       context: context,
       builder: (ctx) => _ServerSetupDialog(initialUrl: _serverCtrl.text),
     );
@@ -1502,9 +1503,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: PosTheme.amberBg,
+            color: PosTheme.amberBgOf(context),
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: PosTheme.amberBorder),
+            border: Border.all(color: PosTheme.amberBorderOf(context)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1535,9 +1536,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: PosTheme.emeraldBg,
+              color: PosTheme.emeraldBgOf(context),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.emeraldBorder),
+              border: Border.all(color: PosTheme.emeraldBorderOf(context)),
             ),
             child: Row(
               children: [
@@ -1555,15 +1556,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
         ],
         if (_error != null) ...[
           const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-              color: PosTheme.roseBg,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.roseBorder),
-            ),
-            child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
-          ),
+          PosErrorBanner(message: _error!),
         ],
       ],
     );
@@ -2345,6 +2338,8 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
           key: const ValueKey('reg-sector'),
           initialValue: _regStoreType,
           isExpanded: true,
+          dropdownColor: PosTheme.surfaceOf(context),
+          borderRadius: BorderRadius.circular(14),
           decoration: _pillInputDecoration(
             hintText: 'Select store category',
             fillColor: pillFill,
@@ -2409,9 +2404,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
             key: const ValueKey('reg-approval-policy-banner'),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              color: PosTheme.amberBg,
+              color: PosTheme.amberBgOf(context),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.amberBorder),
+              border: Border.all(color: PosTheme.amberBorderOf(context)),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2630,7 +2625,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
                           width: 42,
                           height: 42,
                           decoration: BoxDecoration(
-                            color: PosTheme.skyBg,
+                            color: PosTheme.skyBgOf(ctx),
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: const Icon(Icons.storefront_rounded, color: PosTheme.sky, size: 20),
@@ -2674,9 +2669,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                       decoration: BoxDecoration(
-                                        color: PosTheme.amberBg,
+                                        color: PosTheme.amberBgOf(ctx),
                                         borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: PosTheme.amberBorder),
+                                        border: Border.all(color: PosTheme.amberBorderOf(ctx)),
                                       ),
                                       child: const Text(
                                         'WAREHOUSE',
@@ -2799,7 +2794,7 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
                                     margin: const EdgeInsets.only(right: 6),
                                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: PosTheme.emeraldBg,
+                                      color: PosTheme.emeraldBgOf(ctx),
                                       borderRadius: BorderRadius.circular(999),
                                     ),
                                     child: const Text(
@@ -2913,9 +2908,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color: PosTheme.amberBg,
+              color: PosTheme.amberBgOf(context),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: PosTheme.amberBorder),
+              border: Border.all(color: PosTheme.amberBorderOf(context)),
             ),
             child: const Row(
               children: [
@@ -2952,9 +2947,9 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
                   width: 48,
                   height: 48,
                   decoration: BoxDecoration(
-                    color: PosTheme.amberBg,
+                    color: PosTheme.amberBgOf(context),
                     borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: PosTheme.amberBorder),
+                    border: Border.all(color: PosTheme.amberBorderOf(context)),
                   ),
                   child: const Icon(
                     Icons.lock_person_outlined,
@@ -3109,19 +3104,26 @@ class _PosAuthScreenState extends State<PosAuthScreen> {
   }
 
   (IconData, Color, Color) _workspaceStyle(PosWorkspaceKind kind) {
+    final dark = PosTheme.isDark(context);
     switch (kind) {
       case PosWorkspaceKind.posCounter:
-        return (Icons.point_of_sale_rounded, PosTheme.accentViolet, PosTheme.accentSoft);
+        return (Icons.point_of_sale_rounded, PosTheme.accentViolet, PosTheme.accentSoftOf(context));
       case PosWorkspaceKind.ordersFulfillment:
-        return (Icons.receipt_long_rounded, PosTheme.sky, PosTheme.skyBg);
+        return (Icons.receipt_long_rounded, PosTheme.sky, PosTheme.skyBgOf(context));
       case PosWorkspaceKind.storeDisplay:
-        return (Icons.tv_rounded, PosTheme.emerald, PosTheme.emeraldBg);
+        return (Icons.tv_rounded, PosTheme.emerald, PosTheme.emeraldBgOf(context));
       case PosWorkspaceKind.catalogProducts:
-        return (Icons.inventory_2_rounded, PosTheme.amber, PosTheme.amberBg);
+        return (Icons.inventory_2_rounded, PosTheme.amber, PosTheme.amberBgOf(context));
+      case PosWorkspaceKind.inventory:
+        return (Icons.warehouse_rounded, PosTheme.accent, PosTheme.accentFaintOf(context));
       case PosWorkspaceKind.posReports:
-        return (Icons.bar_chart_rounded, PosTheme.rose, PosTheme.roseBg);
+        return (Icons.bar_chart_rounded, PosTheme.rose, PosTheme.roseBgOf(context));
       case PosWorkspaceKind.hardwareDevices:
-        return (Icons.print_rounded, const Color(0xFF0D9488), const Color(0xFFCCFBF1));
+        return (
+          Icons.print_rounded,
+          const Color(0xFF0D9488),
+          dark ? const Color(0xFF0A2E2B) : const Color(0xFFCCFBF1),
+        );
     }
   }
 }

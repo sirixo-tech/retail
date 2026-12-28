@@ -7,6 +7,8 @@ import '../../core/pos_toast.dart';
 import '../../core/theme.dart';
 import '../../data/pos_api_client.dart';
 import '../../services/printer_service.dart';
+import '../../widgets/pos_error_state.dart';
+import '../pos/customer_picker_dialog.dart';
 
 class _PosReportSpec {
   final String id;
@@ -87,6 +89,7 @@ class PrintReportModal extends StatefulWidget {
   final PosSession session;
   final PosPrinterConfig printerConfig;
   final bool asFullScreen;
+  final bool embedded;
   final VoidCallback? onBackToWorkspaces;
 
   const PrintReportModal({
@@ -95,6 +98,7 @@ class PrintReportModal extends StatefulWidget {
     required this.session,
     required this.printerConfig,
     this.asFullScreen = false,
+    this.embedded = false,
     this.onBackToWorkspaces,
   });
 
@@ -115,7 +119,7 @@ class _PrintReportModalState extends State<PrintReportModal> {
   String _printMode = 'thermal'; // thermal | preview
   late int _paperMm;
   String _customerId = '';
-  List<PosCustomer> _customers = [];
+  PosCustomer? _selectedCustomer;
   String? _printingId;
   String? _error;
 
@@ -126,14 +130,26 @@ class _PrintReportModalState extends State<PrintReportModal> {
     final now = DateTime.now();
     _calMonth = DateTime(now.year, now.month, 1);
     _applyPreset('today');
-    _loadMeta();
   }
 
-  Future<void> _loadMeta() async {
-    try {
-      final list = await widget.api.searchCustomers('');
-      if (mounted) setState(() => _customers = list);
-    } catch (_) {}
+  Future<void> _pickCustomerFilter() async {
+    final res = await PosModal.show<CustomerSelectionResult>(
+      context: context,
+      builder: (_) => CustomerPickerDialog(
+        api: widget.api,
+        currentCustomer: _selectedCustomer,
+      ),
+    );
+    if (res == null || !mounted) return;
+    setState(() {
+      if (res.cleared || res.customer == null) {
+        _selectedCustomer = null;
+        _customerId = '';
+      } else {
+        _selectedCustomer = res.customer;
+        _customerId = res.customer!.id;
+      }
+    });
   }
 
   void _applyPreset(String preset) {
@@ -284,7 +300,7 @@ class _PrintReportModalState extends State<PrintReportModal> {
         }
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = humanizePosError(e));
     } finally {
       if (mounted) setState(() => _printingId = null);
     }
@@ -297,7 +313,7 @@ class _PrintReportModalState extends State<PrintReportModal> {
     String? fallbackNote,
   }) {
     final rows = _extractPreviewRows(spec.id, data);
-    return showDialog<void>(
+    return PosModal.show<void>(
       context: context,
       builder: (ctx) => PosGradientModal(
         eyebrow: 'THERMAL PREVIEW',
@@ -316,9 +332,9 @@ class _PrintReportModalState extends State<PrintReportModal> {
                   margin: const EdgeInsets.only(bottom: 10),
                   padding: const EdgeInsets.all(9),
                   decoration: BoxDecoration(
-                    color: PosTheme.amberBg,
+                    color: PosTheme.amberBgOf(ctx),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: PosTheme.amberBorder),
+                    border: Border.all(color: PosTheme.amberBorderOf(ctx)),
                   ),
                   child: Text(fallbackNote, style: const TextStyle(fontSize: 11.5, color: PosTheme.amber)),
                 ),
@@ -411,7 +427,7 @@ class _PrintReportModalState extends State<PrintReportModal> {
                   }
                 } catch (e) {
                   if (mounted) {
-                    PosToast.error(e.toString());
+                    PosToast.error(humanizePosError(e));
                   }
                 }
               },
@@ -666,6 +682,8 @@ class _PrintReportModalState extends State<PrintReportModal> {
                         child: DropdownButton<int>(
                           value: const [56, 58, 80, 112].contains(_paperMm) ? _paperMm : 80,
                           isDense: true,
+                          dropdownColor: PosTheme.surfaceOf(context),
+                          borderRadius: BorderRadius.circular(12),
                           style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: PosTheme.inkOf(context)),
                           items: const [
                             DropdownMenuItem(value: 56, child: Text('56mm')),
@@ -685,35 +703,79 @@ class _PrintReportModalState extends State<PrintReportModal> {
 
           const SizedBox(height: 12),
 
-          // Customer Selector (Exact Image 7)
+          // Searchable Customer Filter Picker
           Row(
             children: [
               Icon(Icons.person_outline_rounded, size: 17, color: PosTheme.mutedInkOf(context)),
               const SizedBox(width: 8),
               Expanded(
-                child: Container(
-                  height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: PosTheme.mutedSurfaceOf(context),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: PosTheme.borderOf(context)),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _customerId,
-                      isExpanded: true,
-                      style: TextStyle(fontSize: 12.5, color: PosTheme.inkOf(context)),
-                      items: [
-                        const DropdownMenuItem(value: '', child: Text('All customers')),
-                        ..._customers.map(
-                          (c) => DropdownMenuItem(
-                            value: c.id,
-                            child: Text('${c.name}${c.phone.isNotEmpty ? ' (${c.phone})' : ''}'),
+                child: InkWell(
+                  key: const ValueKey('report-customer-picker-btn'),
+                  onTap: _pickCustomerFilter,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: PosTheme.mutedSurfaceOf(context),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _selectedCustomer != null
+                            ? PosTheme.accentViolet.withValues(alpha: 0.65)
+                            : PosTheme.borderOf(context),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.search_rounded,
+                          size: 16,
+                          color: _selectedCustomer != null
+                              ? PosTheme.accentViolet
+                              : PosTheme.mutedInkOf(context),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _selectedCustomer == null
+                                ? 'All customers (tap to search by name or phone)'
+                                : '${_selectedCustomer!.name}${_selectedCustomer!.phone.isNotEmpty ? ' (${_selectedCustomer!.phone})' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: _selectedCustomer != null
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: _selectedCustomer != null
+                                  ? PosTheme.inkOf(context)
+                                  : PosTheme.mutedInkOf(context),
+                            ),
                           ),
                         ),
+                        if (_selectedCustomer != null)
+                          InkWell(
+                            onTap: () => setState(() {
+                              _selectedCustomer = null;
+                              _customerId = '';
+                            }),
+                            borderRadius: BorderRadius.circular(999),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 15,
+                                color: PosTheme.mutedInkOf(context),
+                              ),
+                            ),
+                          )
+                        else
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                            color: PosTheme.mutedInkOf(context),
+                          ),
                       ],
-                      onChanged: (v) => setState(() => _customerId = v ?? ''),
                     ),
                   ),
                 ),
@@ -723,14 +785,9 @@ class _PrintReportModalState extends State<PrintReportModal> {
 
           if (_error != null) ...[
             const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: PosTheme.roseBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: PosTheme.roseBorder),
-              ),
-              child: Text(_error!, style: const TextStyle(color: PosTheme.rose, fontSize: 12)),
+            PosErrorBanner(
+              message: _error!,
+              onDismiss: () => setState(() => _error = null),
             ),
           ],
 
@@ -877,6 +934,23 @@ class _PrintReportModalState extends State<PrintReportModal> {
         ),
       ],
     );
+
+    if (widget.embedded) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: bodyScroll),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: PosTheme.surfaceOf(context),
+              border: Border(top: BorderSide(color: PosTheme.borderOf(context))),
+            ),
+            child: footerRow,
+          ),
+        ],
+      );
+    }
 
     if (!widget.asFullScreen) {
       return PosGradientModal(

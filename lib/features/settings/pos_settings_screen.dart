@@ -176,7 +176,7 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
   }
 
   Future<void> _openCheckUpdates() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       barrierDismissible: true,
       builder: (_) => PosCheckUpdateModal(apiBaseUrl: widget.session.baseUrl),
@@ -184,7 +184,7 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
   }
 
   Future<void> _openAbout() async {
-    await showDialog<void>(
+    await PosModal.show<void>(
       context: context,
       builder: (_) => PosAboutModal(
         session: widget.session,
@@ -197,7 +197,7 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
     if (_unpairing || widget.onUnpairTerminal == null) return;
     final termLabel =
         widget.session.terminalName ?? widget.session.terminalCode ?? 'this terminal';
-    final confirmed = await showDialog<bool>(
+    final confirmed = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => PosGradientModal(
         eyebrow: 'TERMINAL PAIRING',
@@ -575,7 +575,7 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
                               ),
                               style: OutlinedButton.styleFrom(
                                 side: const BorderSide(color: PosTheme.roseBorder),
-                                backgroundColor: PosTheme.roseBg.withValues(alpha: 0.45),
+                                backgroundColor: PosTheme.roseBgOf(context),
                               ),
                             ),
                           ],
