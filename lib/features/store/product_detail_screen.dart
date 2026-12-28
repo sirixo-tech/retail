@@ -497,11 +497,10 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                             categoryLabel,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: AppTheme.fontFamily,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
+                            style: TazaType.meta(
+                              size: 10.5,
                               color: taza.inkMuted,
+                              weight: FontWeight.w600,
                             ),
                           ),
                         ),
@@ -515,13 +514,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                       _activeItem.brand!.trim().isNotEmpty) ...[
                     Text(
                       _activeItem.brand!.trim().toUpperCase(),
-                      style: TextStyle(
-                        fontFamily: AppTheme.fontFamily,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
+                      style: TazaType.badge(
+                        size: 11.5,
                         color: taza.isDark ? taza.brand : taza.cocoa,
-                      ),
+                        weight: FontWeight.w800,
+                      ).copyWith(letterSpacing: 0.6),
                     ),
                     const SizedBox(height: 4),
                   ],

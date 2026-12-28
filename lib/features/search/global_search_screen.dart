@@ -577,18 +577,17 @@ class _GlobalSearchScreenState extends State<GlobalSearchScreen> {
                                     }
                                   },
                                   textInputAction: TextInputAction.search,
-                                  style: TextStyle(
-                                    fontFamily: AppTheme.fontFamily,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w500,
+                                  style: TazaType.body(
+                                    size: 14.5,
                                     color: taza.ink,
+                                    weight: FontWeight.w500,
                                   ),
                                   decoration: InputDecoration(
                                     hintText: _dynamicSearchHint(state),
-                                    hintStyle: TextStyle(
-                                      fontFamily: AppTheme.fontFamily,
-                                      fontSize: 14.5,
+                                    hintStyle: TazaType.body(
+                                      size: 14,
                                       color: taza.inkMuted,
+                                      weight: FontWeight.w400,
                                     ),
                                     filled: false,
                                     border: InputBorder.none,

@@ -297,9 +297,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-      await tester.pumpAndSettle();
-
       // Attempt 1 fails with transient network error
       await tester.tap(find.byKey(const Key('cart_place_order_btn')));
       await tester.pumpAndSettle();
@@ -1138,7 +1135,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
+      await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('payment_option_upi')));

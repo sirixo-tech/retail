@@ -635,16 +635,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   title: Text(
                     'Share the app',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: taza.ink,
-                    ),
+                    style: TazaType.cardHeader(size: 14.5, color: taza.ink),
                   ),
                   subtitle: Text(
                     'Invite friends & family to ${state.activeStore?.name ?? 'SelfX Shop'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                    style: TazaType.meta(size: 12, color: taza.inkMuted),
                   ),
                   trailing:
                       Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
@@ -662,14 +659,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   title: Text(
                     'About us',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: taza.ink,
-                    ),
+                    style: TazaType.cardHeader(size: 14.5, color: taza.ink),
                   ),
                   subtitle: Text(
                     'Store info, Privacy Policy & Terms',
-                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                    style: TazaType.meta(size: 12, color: taza.inkMuted),
                   ),
                   trailing:
                       Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
@@ -691,14 +685,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   title: Text(
                     'Account privacy',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: taza.ink,
-                    ),
+                    style: TazaType.cardHeader(size: 14.5, color: taza.ink),
                   ),
                   subtitle: Text(
                     'Data protection & account deletion',
-                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                    style: TazaType.meta(size: 12, color: taza.inkMuted),
                   ),
                   trailing:
                       Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
@@ -732,14 +723,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                   title: Text(
                     'Help & Support',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      color: taza.ink,
-                    ),
+                    style: TazaType.cardHeader(size: 14.5, color: taza.ink),
                   ),
                   subtitle: Text(
                     'Chat or raise a ticket with store support',
-                    style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                    style: TazaType.meta(size: 12, color: taza.inkMuted),
                   ),
                   trailing:
                       Icon(Icons.chevron_right_rounded, color: taza.inkMuted),
@@ -755,16 +743,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     title: Text(
                       'Server Settings',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: taza.ink,
-                      ),
+                      style: TazaType.cardHeader(size: 14.5, color: taza.ink),
                     ),
                     subtitle: Text(
                       state.api.baseUrl,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: taza.inkMuted),
+                      style: TazaType.meta(size: 12, color: taza.inkMuted),
                     ),
                     trailing:
                         Icon(Icons.chevron_right_rounded, color: taza.inkMuted),

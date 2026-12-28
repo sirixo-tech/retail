@@ -61,6 +61,7 @@ class _GatingFakeApiClient extends FakeUserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   }) async {
     lastQuoteGiftCardCode = giftCardCode;
     final subtotal = items.fold<int>(0, (s, c) => s + c.lineTotalPaise);
@@ -118,6 +119,7 @@ class _GatingFakeApiClient extends FakeUserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     String? note,
+    String? gstin,
     String? idempotencyKey,
   }) async {
     lastCheckoutGiftCardCode = giftCardCode;
@@ -138,6 +140,7 @@ class _GatingFakeApiClient extends FakeUserApiClient {
       redeemPoints: redeemPoints,
       tipPaise: tipPaise,
       note: note,
+      gstin: gstin,
       idempotencyKey: idempotencyKey,
     );
   }
@@ -475,19 +478,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Cart Step: strictly hidden
+        // Unified Checkout: strictly hidden
         expect(find.byKey(const Key('cart_gift_card_section')), findsNothing);
         expect(find.text('Have a Gift Card?'), findsNothing);
-
-        // Advance to Checkout Step
-        final proceedBtn = find.byKey(const Key('cart_proceed_checkout_btn'));
-        expect(proceedBtn, findsOneWidget);
-        await tester.tap(proceedBtn);
-        await tester.pumpAndSettle();
-
-        // Checkout Step: strictly hidden
-        expect(find.byKey(const Key('cart_gift_card_section')), findsNothing);
-        expect(find.text('Have a Gift Card?'), findsNothing);
+        expect(find.byKey(const Key('cart_place_order_btn')), findsOneWidget);
       },
     );
 
@@ -569,11 +563,7 @@ void main() {
         expect(find.byKey(const Key('cart_gift_card_section')), findsNothing);
         expect(find.text('Have a Gift Card?'), findsNothing);
 
-        // Advance to Checkout and place order -> applied gift card must have been cleared
-        await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('cart_gift_card_section')), findsNothing);
-
+        // Place order -> applied gift card must have been cleared
         final placeBtn = find.byKey(const Key('cart_place_order_btn'));
         expect(placeBtn, findsOneWidget);
         await tester.tap(placeBtn);

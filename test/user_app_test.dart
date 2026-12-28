@@ -39,6 +39,7 @@ import 'package:user_app/widgets/taza_animations.dart';
 import 'package:user_app/widgets/taza_category_icon.dart';
 import 'package:user_app/widgets/taza_error_view.dart';
 import 'package:user_app/widgets/taza_filter_sort_sheet.dart';
+import 'package:user_app/widgets/taza_floating_cart_bar.dart';
 import 'package:user_app/widgets/taza_product_card.dart';
 import 'package:user_app/widgets/taza_voice_assistant_sheet.dart';
 
@@ -80,12 +81,18 @@ class FakeUserApiClient implements UserApiClient {
   String? lastCheckoutFulfillmentType;
   int? lastCheckoutTipPaise;
   String? lastCheckoutNote;
+  String? lastCheckoutGstin;
   String? lastCheckoutIdempotencyKey;
+  int checkoutCallCount = 0;
   final List<String?> checkoutIdempotencyKeys = [];
   String? lastQuoteFulfillmentType;
   int? lastQuoteTipPaise;
   String? lastQuoteAddressState;
   String? lastQuotePaymentMethod;
+  String? lastQuoteGstin;
+  int? lastRecommendationsSubtotalPaise;
+  List<ProductItem>? recommendationsOverride;
+  String? recommendationsHeadlineOverride;
   final List<String?> quotePaymentMethods = [];
   final List<String?> requestedSlotDates = [];
   int? lastFeedbackRating;
@@ -721,9 +728,31 @@ class FakeUserApiClient implements UserApiClient {
   Future<List<ProductItem>> fetchRecommendations(
     String slug, {
     required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
     String? storeName,
-  }) async =>
-      [storeItems[1]];
+  }) async {
+    lastRecommendationsSubtotalPaise = cartSubtotalPaise;
+    return recommendationsOverride ?? [storeItems[1]];
+  }
+
+  @override
+  Future<RecommendationsResult> fetchRecommendationsWithMeta(
+    String slug, {
+    required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
+    String? storeName,
+  }) async {
+    final items = await fetchRecommendations(
+      slug,
+      cartItemIds: cartItemIds,
+      cartSubtotalPaise: cartSubtotalPaise,
+      storeName: storeName,
+    );
+    return RecommendationsResult(
+      items: items,
+      matchedHeadline: recommendationsHeadlineOverride,
+    );
+  }
 
   @override
   Future<CartQuote> quoteCart(
@@ -740,11 +769,13 @@ class FakeUserApiClient implements UserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   }) async {
     quoteCallCount++;
     lastQuoteFulfillmentType = fulfillmentType;
     lastQuoteAddressState = address?.state;
     lastQuotePaymentMethod = paymentMethod;
+    lastQuoteGstin = gstin;
     quotePaymentMethods.add(paymentMethod);
     final effectiveTip = tipPaise;
     lastQuoteTipPaise = effectiveTip;
@@ -846,12 +877,15 @@ class FakeUserApiClient implements UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     String? note,
+    String? gstin,
     String? idempotencyKey,
   }) async {
+    checkoutCallCount++;
     lastCheckoutPaymentMethod = paymentMethod;
     lastCheckoutFulfillmentType = fulfillmentType;
     lastCheckoutTipPaise = tipPaise;
     lastCheckoutNote = note;
+    lastCheckoutGstin = gstin;
     lastCheckoutIdempotencyKey = idempotencyKey;
     checkoutIdempotencyKeys.add(idempotencyKey);
     if (failCheckout) {
@@ -1733,20 +1767,21 @@ void main() {
 
     // Server quote: ₹58 + ₹12 tax + ₹0 delivery = ₹70
     expect(api.quoteCallCount, greaterThanOrEqualTo(1));
-    expect(find.textContaining('You saved ₹10 on this order'), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.byKey(const Key('cart_grand_total_text')),
-      200,
+      find.byKey(const Key('bill_total_savings_ribbon')),
+      220,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.byKey(const Key('cart_grand_total_text')), findsOneWidget);
+    expect(find.byKey(const Key('bill_total_savings_ribbon')), findsOneWidget);
+    expect(find.text('Your total savings'), findsOneWidget);
     expect(find.text('₹70'), findsWidgets);
     expect(find.text('FREE'), findsOneWidget);
     expect(find.text('LIVE QUOTE'), findsOneWidget);
   });
 
-  testWidgets('18. CartCheckoutScreen Step 2 hides Store Wallet and shows Covered 100% by Gift Card without invoking online gateway',
+  testWidgets('18. CartCheckoutScreen hides Store Wallet and shows Covered 100% by Gift Card without invoking online gateway',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(430, 932));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1797,20 +1832,22 @@ void main() {
     // Apply ₹100 Gift Card on ₹70 order -> payableTotalPaise == 0
     await tester.scrollUntilVisible(
       find.byKey(const Key('cart_gc_toggle_btn')),
-      200,
+      220,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.tap(find.byKey(const Key('cart_gc_toggle_btn')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('cart_gc_apply_btn')),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('cart_gc_code_input')),
       'SXGC-FULL-100',
     );
     await tester.tap(find.byKey(const Key('cart_gc_apply_btn')));
-    await tester.pumpAndSettle();
-
-    // Proceed to Checkout Step 2
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
     await tester.pumpAndSettle();
 
     expect(find.text('Checkout'), findsOneWidget);
@@ -1829,7 +1866,7 @@ void main() {
     expect(state.cartItems, isEmpty);
   });
 
-  testWidgets('19. CartCheckoutScreen Step 2 passes remaining payableTotalPaise (NOT full total) to online gateway on partial Gift Card',
+  testWidgets('19. CartCheckoutScreen passes remaining payableTotalPaise (NOT full total) to online gateway on partial Gift Card',
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(430, 932));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1890,10 +1927,16 @@ void main() {
 
     await tester.scrollUntilVisible(
       find.byKey(const Key('cart_gc_toggle_btn')),
-      200,
+      220,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.tap(find.byKey(const Key('cart_gc_toggle_btn')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('cart_gc_apply_btn')),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('cart_gc_code_input')),
@@ -1902,18 +1945,18 @@ void main() {
     await tester.tap(find.byKey(const Key('cart_gc_apply_btn')));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-    await tester.pumpAndSettle();
-
     expect(
       find.byKey(const Key('checkout_gift_card_partial_banner')),
       findsOneWidget,
     );
     expect(find.textContaining('Pay remaining ₹45'), findsOneWidget);
-    // Select PhonePe online payment method -> CTA updates to 'Pay ₹45'
+
+    // Open Image 11 Select Payment Method sheet and pick PhonePe
+    await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('payment_option_phonepe')));
     await tester.pumpAndSettle();
-    expect(find.text('Pay ₹45'), findsOneWidget);
+    expect(find.text('₹45'), findsWidgets);
 
     // Place order -> InAppUpiPaymentSheet MUST show Pay ₹45 (NOT ₹70!)
     await tester.tap(find.byKey(const Key('cart_place_order_btn')));
@@ -3036,9 +3079,9 @@ void main() {
     final state = AppState(api: api, skipInitialLoad: true);
     final store = api.stores.first;
 
-    // Compact extent verification
-    expect(TazaProductCard.gridExtent(104, showEta: false), inInclusiveRange(182, 196));
-    expect(TazaProductCard.gridExtent(104, showEta: true), inInclusiveRange(196, 212));
+    // Editorial Image 10 extent verification (square box + fused strip + metadata + category pill)
+    expect(TazaProductCard.gridExtent(104, showEta: false), inInclusiveRange(250, 270));
+    expect(TazaProductCard.gridExtent(104, showEta: true), inInclusiveRange(260, 280));
 
     const photoItem = ProductItem(
       id: 'p-photo',
@@ -3245,12 +3288,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Proceed to Checkout Step 2
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-    await tester.pumpAndSettle();
-
-    // Tap Edit on Delivery Summary Card -> opens Image 10 Delivery Options & Tip sheet!
-    await tester.tap(find.byKey(const Key('checkout_delivery_edit_btn')));
+    // Tap Schedule/Options button -> opens Delivery Options & Tip sheet!
+    await tester.tap(find.byKey(const Key('cart_delivery_options_btn')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('delivery_options_sheet')), findsOneWidget);
@@ -3279,16 +3318,22 @@ void main() {
 
     expect(api.lastQuoteFulfillmentType, 'delivery');
     expect(api.lastQuoteTipPaise, 2000);
-    expect(find.text('Leave at door · Rider tip ₹20'), findsOneWidget);
 
-    // Scroll to Order Summary -> Rider tip row ₹20 & Total Payable ₹90 match backend 100%!
+    // Scroll to Bill details & Delivery instructions -> Rider tip row ₹20 & summary match backend 100%!
     await tester.scrollUntilVisible(
       find.byKey(const Key('bill_rider_tip_row')),
-      200,
+      220,
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.byKey(const Key('bill_rider_tip_row')), findsOneWidget);
     expect(find.text('₹90'), findsWidgets);
+
+    await tester.scrollUntilVisible(
+      find.text('Leave at door · Rider tip ₹20'),
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Leave at door · Rider tip ₹20'), findsOneWidget);
 
     // Place order -> sends tip_paise: 2000, fulfillment_type: 'delivery', note: 'Leave at door'
     await tester.tap(find.byKey(const Key('cart_place_order_btn')));
@@ -3584,8 +3629,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('cart_address_skeleton_loader')), findsNothing);
-    expect(find.text('Your Cart'), findsOneWidget);
-    expect(find.byKey(const Key('cart_proceed_checkout_btn')), findsOneWidget);
+    expect(find.text('Checkout'), findsOneWidget);
+    expect(find.byKey(const Key('cart_payment_selector_btn')), findsOneWidget);
+    expect(find.byKey(const Key('cart_place_order_btn')), findsOneWidget);
   });
 
   testWidgets(
@@ -5229,14 +5275,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('cart_store_closed_banner')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.byKey(const Key('checkout_store_closed_banner')),
-      findsOneWidget,
-    );
     expect(find.text('Closed · Opens at 7:00 AM'), findsOneWidget);
 
     final ctaBtn = tester.widget<FilledButton>(
@@ -5300,13 +5338,15 @@ void main() {
       _wrapApp(codState, const CartCheckoutScreen(isStandalone: true)),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
+    await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('payment_option_cod')), findsOneWidget);
     expect(find.byKey(const Key('payment_option_upi')), findsNothing);
     expect(find.byKey(const Key('payment_option_razorpay')), findsNothing);
     expect(find.byKey(const Key('payment_option_phonepe')), findsNothing);
+    await tester.tap(find.byKey(const Key('payment_sheet_dismiss_btn')));
+    await tester.pumpAndSettle();
 
     // 3. Prepaid UPI Checkout -> Cancel payment -> Cart MUST stay intact & cancelOrderPayment called!
     final api = FakeUserApiClient()
@@ -5365,7 +5405,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
+    await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('payment_option_phonepe')), findsOneWidget);
@@ -5605,5 +5645,322 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.byType(LiveTrackingScreen), findsOneWidget);
+  });
+
+  testWidgets(
+      '66. Track D #2: Compact TazaFloatingCartBar renders snug pill & triggers glowing border pulse on add-to-cart without hanging pumpAndSettle',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final api = FakeUserApiClient();
+    final state = AppState(api: api, skipInitialLoad: true);
+    state.addToCart(api.storeItems.first, api.stores.first, qty: 1);
+
+    await tester.pumpWidget(
+      _wrapApp(
+        state,
+        const Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: EdgeInsets.only(bottom: 16),
+              child: TazaFloatingCartBar(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final pillFinder = find.byKey(const Key('floating_cart_pill'));
+    expect(pillFinder, findsOneWidget);
+    expect(find.byKey(const Key('floating_cart_glow_painter')), findsOneWidget);
+    expect(find.text('View cart'), findsOneWidget);
+    expect(find.text('1 item'), findsOneWidget);
+
+    // Compact Blinkit proportions (<= 236 wide, 46 tall)
+    final pillSize = tester.getSize(pillFinder);
+    expect(pillSize.height, 46);
+    expect(pillSize.width, inInclusiveRange(164, 236));
+
+    // Trigger add-to-cart pulse -> glowing border animation runs cleanly and finishes within pumpAndSettle!
+    state.addToCart(api.storeItems[1], api.stores.first, qty: 1);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('floating_cart_glow_painter')), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('2 items'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '67. Track D #5: Image 10 TazaProductCard renders weight, ADD, price, MRP, % OFF on MRP, stars, low-stock & category pill with zero overflow at 360px & 430px',
+      (tester) async {
+    const samplePng =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    final api = FakeUserApiClient();
+    final state = AppState(api: api, skipInitialLoad: true);
+    final store = api.stores.first;
+
+    const richItem = ProductItem(
+      id: 'img10-besan',
+      name: 'Tata Sampann 100% Chana Dal Fine Besan',
+      sellingPricePaise: 8200,
+      mrpPaise: 9400,
+      category: 'Besan',
+      unitShort: '500 g',
+      imageUrl: samplePng,
+      gallery: [samplePng, '${samplePng}a', '${samplePng}b'],
+      onHand: 3,
+      trackStock: true,
+      inStock: true,
+      rating: 4.7,
+      reviewCount: 46828,
+      dietaryType: 'veg',
+    );
+
+    for (final width in [360.0, 430.0]) {
+      tester.view.physicalSize = Size(width, 844);
+      tester.view.devicePixelRatio = 1.0;
+
+      final cellW = ((width - 32 - 16) / 3).clamp(90.0, 220.0);
+      final extent = TazaProductCard.gridExtent(cellW, showEta: false);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          state,
+          Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: GridView.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3,
+                  crossAxisSpacing: 8,
+                  mainAxisSpacing: 8,
+                  mainAxisExtent: extent,
+                ),
+                itemCount: 3,
+                itemBuilder: (_, _) => TazaProductCard(
+                  item: richItem,
+                  store: store,
+                  showEta: false,
+                  onTap: () {},
+                  onAdd: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('500 g'), findsWidgets);
+      expect(find.text('ADD'), findsWidgets);
+      expect(find.text('₹82'), findsWidgets);
+      expect(find.byKey(const Key('product_card_mrp_img10-besan')), findsWidgets);
+      expect(find.text('13% OFF on MRP'), findsWidgets);
+      expect(find.text('46,828'), findsWidgets);
+      expect(find.text('3 left'), findsWidgets);
+      expect(find.text('All Besan'), findsWidgets);
+      expect(
+        find.byKey(const Key('product_card_gallery_dots_img10-besan')),
+        findsWidgets,
+      );
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  testWidgets(
+      '68. Track D #4 & #6: Blinkit Checkout wires backend headline + hides OOS recs, PAY USING sheet shows only enabled gateways, and Add GSTIN forwards to quote & checkout',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 932));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    const oosBread = ProductItem(
+      id: 'oos-bread',
+      name: 'Out of Stock Bread',
+      sellingPricePaise: 10000,
+      inStock: false,
+      onHand: 0,
+      trackStock: true,
+    );
+    const inStockCoffee = ProductItem(
+      id: 'rec-coffee',
+      name: 'Artisan Cold Brew',
+      sellingPricePaise: 12000,
+      mrpPaise: 15000,
+      category: 'Beverages',
+      unitShort: '250 ml',
+      inStock: true,
+      onHand: 8,
+    );
+
+    final api = FakeUserApiClient()
+      ..gatewaysOverride = [
+        PaymentGatewayOption.fromProvider('cod'),
+        PaymentGatewayOption.fromProvider('razorpay'),
+      ]
+      ..recommendationsHeadlineOverride = 'Frequently bought with Milk'
+      ..recommendationsOverride = [oosBread, inStockCoffee];
+
+    final state = AppState(api: api, skipInitialLoad: true);
+    state.seedForTest(
+      onboardingDone: true,
+      shopper: const Shopper(id: 'sh-1', name: 'Aarav', phone: '9876543210'),
+      token: 'gss_trackd_1',
+      addresses: const [
+        ShopperAddress(
+          id: 'addr-1',
+          label: 'Home',
+          line1: '12th Main Indiranagar',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560038',
+        ),
+      ],
+    );
+    state.addToCart(api.storeItems.first, api.stores.first, qty: 2); // ₹58 (5800p)
+
+    await tester.pumpWidget(
+      _wrapApp(state, const CartCheckoutScreen(isStandalone: true)),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Backend recommendations received cart_subtotal_paise, rendered headline, & STRICTLY hid OOS bread!
+    expect(api.lastRecommendationsSubtotalPaise, 5800);
+    expect(find.text('Frequently bought with Milk'), findsOneWidget);
+    expect(find.text('Artisan Cold Brew'), findsOneWidget);
+    expect(find.text('Out of Stock Bread'), findsNothing);
+
+    // 2. PAY USING ▲ opens Image 11 Select Payment Method showing ONLY enabled gateways (cod + razorpay)
+    await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('select_payment_method_sheet')), findsOneWidget);
+    expect(find.text('Select Payment Method'), findsOneWidget);
+    expect(find.byKey(const Key('payment_option_cod')), findsOneWidget);
+    expect(find.byKey(const Key('payment_option_razorpay')), findsOneWidget);
+    expect(find.byKey(const Key('payment_option_phonepe')), findsNothing);
+    expect(find.byKey(const Key('payment_option_stripe')), findsNothing);
+    expect(find.byKey(const Key('payment_option_wallet')), findsNothing);
+    await tester.tap(find.byKey(const Key('payment_sheet_dismiss_btn')));
+    await tester.pumpAndSettle();
+
+    // 3. Add GSTIN validates 15-char Indian GSTIN and forwards to quoteCart & checkout
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('checkout_gstin_card')),
+      260,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(find.byKey(const Key('checkout_gstin_card')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('checkout_gstin_sheet')), findsOneWidget);
+
+    // Invalid GSTIN rejected inline
+    await tester.enterText(find.byKey(const Key('checkout_gstin_input')), 'BADGST');
+    await tester.tap(find.byKey(const Key('checkout_gstin_save_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('valid 15-character GSTIN'), findsOneWidget);
+
+    // Valid GSTIN saved & forwarded to quoteCart
+    await tester.enterText(
+      find.byKey(const Key('checkout_gstin_input')),
+      '29ABCDE1234F1Z5',
+    );
+    await tester.tap(find.byKey(const Key('checkout_gstin_save_btn')));
+    await tester.pumpAndSettle();
+    expect(api.lastQuoteGstin, '29ABCDE1234F1Z5');
+    expect(find.byKey(const Key('checkout_gstin_active_badge')), findsOneWidget);
+
+    // 4. Tap Delivery instruction card & Place Order -> both gstin & note forwarded to checkout!
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('checkout_instruction_card_Leave at door')),
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(
+      find.byKey(const Key('checkout_instruction_card_Leave at door')),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('cart_place_order_btn')));
+    await tester.pumpAndSettle();
+
+    expect(api.lastCheckoutGstin, '29ABCDE1234F1Z5');
+    expect(api.lastCheckoutNote, 'Leave at door');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '69. Track D #6: 5-second COD countdown aborts cleanly on Cancel without calling checkout API, and submits when countdown completes',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 932));
+    CartCheckoutScreen.bypassCodCountdownInTests = false;
+    addTearDown(() {
+      CartCheckoutScreen.bypassCodCountdownInTests = true;
+      tester.binding.setSurfaceSize(null);
+    });
+
+    final api = FakeUserApiClient()
+      ..gatewaysOverride = [PaymentGatewayOption.fromProvider('cod')];
+    final state = AppState(api: api, skipInitialLoad: true);
+    state.seedForTest(
+      onboardingDone: true,
+      shopper: const Shopper(id: 'sh-1', name: 'Aarav', phone: '9876543210'),
+      token: 'gss_cod_countdown_1',
+      addresses: const [
+        ShopperAddress(
+          id: 'addr-1',
+          label: 'Home',
+          line1: '12th Main Indiranagar',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560038',
+        ),
+      ],
+    );
+    state.addToCart(api.storeItems.first, api.stores.first, qty: 2);
+
+    await tester.pumpWidget(
+      _wrapApp(state, const CartCheckoutScreen(isStandalone: true)),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Tap Place Order -> opens 5-second COD countdown sheet BEFORE calling checkout!
+    await tester.tap(find.byKey(const Key('cart_place_order_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.byKey(const Key('cod_countdown_sheet')), findsOneWidget);
+    expect(find.text('Placing COD Order...'), findsOneWidget);
+    expect(api.checkoutCallCount, 0);
+
+    // Advance 2 seconds -> still counting down (3s), checkout STILL not called!
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('3s'), findsOneWidget);
+    expect(api.checkoutCallCount, 0);
+
+    // Tap Cancel -> aborts cleanly, checkout NEVER called, cart stays intact on Checkout!
+    await tester.tap(find.byKey(const Key('cod_countdown_cancel_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('cod_countdown_sheet')), findsNothing);
+    expect(api.checkoutCallCount, 0);
+    expect(state.cartItemCount, 2);
+    expect(find.byType(OrderCelebrationScreen), findsNothing);
+
+    // 2. Tap Place Order again and let full 5s countdown complete -> submits checkout cleanly!
+    await tester.tap(find.byKey(const Key('cart_place_order_btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const Key('cod_countdown_sheet')), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    expect(api.checkoutCallCount, 1);
+    expect(state.cartItems, isEmpty);
+    expect(find.byType(OrderCelebrationScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

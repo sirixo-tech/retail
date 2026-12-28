@@ -103,8 +103,8 @@ class BuyAgainTabScreen extends StatelessWidget {
                               entries.isNotEmpty
                                   ? '${entries.length} frequently ordered items'
                                   : 'Reorder your past items in 1 tap',
-                              style: TextStyle(
-                                fontSize: 12.5,
+                              style: TazaType.meta(
+                                size: 12.5,
                                 color: taza.inkMuted,
                               ),
                             ),
@@ -121,11 +121,11 @@ class BuyAgainTabScreen extends StatelessWidget {
                           ),
                         ),
                         icon: const Icon(Icons.receipt_long_rounded, size: 17),
-                        label: const Text(
+                        label: Text(
                           'All Orders',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
+                          style: TazaType.button(
+                            size: 13,
+                            color: taza.brand,
                           ),
                         ),
                       ),

@@ -596,9 +596,12 @@ class _ActiveOrderCard extends StatelessWidget {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 icon: const Icon(Icons.support_agent_rounded, size: 15),
-                label: const Text(
+                label: Text(
                   'Need to cancel? Contact Store Support',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  style: TazaType.button(
+                    size: 12,
+                    color: taza.inkMuted,
+                  ),
                 ),
               ),
             ),
@@ -660,12 +663,10 @@ class _PastOrderCard extends StatelessWidget {
                   statusLine,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppTheme.fontFamily,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                  style: TazaType.eta(
+                    size: 13.5,
                     color: taza.ink,
-                    fontFeatures: TazaType.tabular,
+                    weight: FontWeight.w700,
                   ),
                 ),
               ),

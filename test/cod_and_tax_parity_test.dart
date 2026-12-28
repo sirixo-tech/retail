@@ -85,6 +85,7 @@ class _CodTaxApiClient extends FakeUserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   }) async {
     quoteCallCount++;
     lastQuotePaymentMethod = paymentMethod;
@@ -352,7 +353,7 @@ void main() {
 
         // Initial quote passed paymentMethod: 'cod'
         expect(api.lastQuotePaymentMethod, 'cod');
-        // Scroll to Bill Details on Step 0 (ListView lazily builds below-the-fold cards)
+        // Scroll to Bill details on Checkout
         await tester.scrollUntilVisible(
           find.byKey(const Key('cart_bill_summary_card')),
           300,
@@ -361,12 +362,12 @@ void main() {
         await tester.pumpAndSettle();
         // Tax disabled & taxPaise == 0 -> Taxes & GST row cleanly hidden
         expect(find.text('Taxes & GST'), findsNothing);
-        // COD fee row visible in Bill Details
+        // COD fee row visible in Bill details
         expect(find.byKey(const Key('bill_cod_fee_row')), findsOneWidget);
         expect(find.text('Cash on Delivery Fee'), findsOneWidget);
 
-        // Proceed to Checkout step
-        await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
+        // Open Image 11 Select Payment Method sheet via PAY USING ▲
+        await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
         await tester.pumpAndSettle();
 
         // COD tile shows fee badge & instructions when COD selected
@@ -375,42 +376,23 @@ void main() {
         expect(find.byKey(const Key('payment_cod_instructions')), findsOneWidget);
         expect(find.text('Please keep exact change ready.'), findsOneWidget);
 
-        // Scroll down to Order Summary on Checkout step
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('bill_cod_fee_row')),
-          250,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('bill_cod_fee_row')), findsOneWidget);
-        expect(find.text('Taxes & GST'), findsNothing);
-
         final quotesBeforeSwitch = api.quoteCallCount;
 
-        // Scroll back up to Payment Method card and tap UPI -> re-quotes immediately
-        await tester.scrollUntilVisible(
-          find.byKey(const Key('payment_option_upi')),
-          -250,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.pumpAndSettle();
+        // Tap UPI inside Select Payment Method sheet -> closes sheet & re-quotes immediately
         await tester.tap(find.byKey(const Key('payment_option_upi')));
         await tester.pumpAndSettle();
 
         expect(api.quoteCallCount, greaterThan(quotesBeforeSwitch));
         expect(api.lastQuotePaymentMethod, 'upi');
-        // COD fee badge still informs shopper of COD fee config, instructions hidden
+        expect(find.byKey(const Key('bill_cod_fee_row')), findsNothing);
+
+        // Re-open payment sheet: COD fee badge still informs shopper, instructions hidden while UPI selected
+        await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
+        await tester.pumpAndSettle();
         expect(find.byKey(const Key('payment_cod_fee_badge')), findsOneWidget);
         expect(find.byKey(const Key('payment_cod_instructions')), findsNothing);
-
-        // Scroll down to Order Summary to verify COD fee row is gone after switching to UPI
-        await tester.scrollUntilVisible(
-          find.text('Order Summary'),
-          250,
-          scrollable: find.byType(Scrollable).first,
-        );
+        await tester.tap(find.byKey(const Key('payment_sheet_dismiss_btn')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('bill_cod_fee_row')), findsNothing);
       },
     );
 
@@ -452,19 +434,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
+        // Scroll to COD blocked banner on Checkout
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('checkout_cod_blocked_banner')),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
         await tester.pumpAndSettle();
-
-        // COD tile clearly marked unavailable with backend reason
-        expect(
-          find.byKey(const Key('payment_cod_unavailable_badge')),
-          findsOneWidget,
-        );
-        expect(find.byKey(const Key('payment_cod_reason')), findsOneWidget);
-        expect(
-          find.text('Cash on Delivery requires a minimum order of ₹200.'),
-          findsOneWidget,
-        );
         expect(
           find.byKey(const Key('checkout_cod_blocked_banner')),
           findsOneWidget,
@@ -476,6 +452,19 @@ void main() {
         );
         expect(placeBtn.onPressed, isNull);
         expect(find.text('COD Unavailable'), findsOneWidget);
+
+        // Open Select Payment Method sheet -> COD tile clearly marked unavailable with backend reason
+        await tester.tap(find.byKey(const Key('cart_payment_selector_btn')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('payment_cod_unavailable_badge')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('payment_cod_reason')), findsOneWidget);
+        expect(
+          find.text('Cash on Delivery requires a minimum order of ₹200.'),
+          findsWidgets,
+        );
 
         // Switching to UPI re-enables checkout immediately
         await tester.tap(find.byKey(const Key('payment_option_upi')));

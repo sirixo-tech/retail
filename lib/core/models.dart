@@ -4023,3 +4023,17 @@ class ProductReviewsPage {
     );
   }
 }
+
+/// Backend-resolved cart recommendations payload including the matched rule's
+/// dynamic display headline (`POST /api/v1/public/stores/{slug}/recommendations`).
+class RecommendationsResult {
+  const RecommendationsResult({
+    this.items = const [],
+    this.matchedHeadline,
+    this.matchedRuleIds = const [],
+  });
+
+  final List<ProductItem> items;
+  final String? matchedHeadline;
+  final List<String> matchedRuleIds;
+}

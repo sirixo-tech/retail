@@ -458,16 +458,14 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontFamily: AppTheme.fontFamily,
-                                fontSize: 11,
-                                height: 1.15,
-                                fontWeight:
-                                    selected ? FontWeight.w800 : FontWeight.w500,
+                              style: TazaType.meta(
+                                size: 11,
                                 color: selected
                                     ? (taza.isDark ? taza.brand : taza.cocoa)
                                     : taza.inkMuted,
-                              ),
+                                weight:
+                                    selected ? FontWeight.w800 : FontWeight.w500,
+                              ).copyWith(height: 1.15),
                             ),
                           ],
                         ),
@@ -548,7 +546,10 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                       (gridCols - 1) * gridSpacing) /
                                   gridCols)
                               .clamp(100.0, 320.0);
-                          final cardExtent = (cellW + 84.0).clamp(192.0, 420.0);
+                          final cardExtent = TazaProductCard.gridExtent(
+                            cellW,
+                            showEta: false,
+                          );
 
                           if (_loading) {
                             return Padding(
@@ -614,6 +615,20 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                           store: activeStore,
                                           showEta: false,
                                           onTap: () => _openProductDetail(item),
+                                          onCategoryTap: () {
+                                            final target =
+                                                item.subCategory?.trim().isNotEmpty == true
+                                                    ? item.subCategory!.trim()
+                                                    : item.category?.trim();
+                                            if (target != null &&
+                                                target.isNotEmpty &&
+                                                target.toLowerCase() !=
+                                                    _selectedRailKey.toLowerCase()) {
+                                              setState(() => _selectedRailKey = target);
+                                            } else {
+                                              _openProductDetail(item);
+                                            }
+                                          },
                                           onAdd: (k) =>
                                               _handleAddProduct(item, k),
                                         );
@@ -831,13 +846,12 @@ class _FilterPill extends StatelessWidget {
             ],
             Text(
               label,
-              style: TextStyle(
-                fontFamily: AppTheme.fontFamily,
-                fontSize: 12,
-                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+              style: TazaType.button(
+                size: 12,
                 color: active
                     ? (taza.isDark ? taza.brand : taza.cocoa)
                     : taza.ink,
+                weight: active ? FontWeight.w800 : FontWeight.w600,
               ),
             ),
           ],

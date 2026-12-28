@@ -340,12 +340,10 @@ class _WishlistItemCardState extends State<_WishlistItemCard> {
                             item.name,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: AppTheme.fontFamily,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
+                            style: TazaType.cardTitle(
+                              size: 14,
                               color: taza.ink,
-                              height: 1.25,
+                              weight: FontWeight.w700,
                             ),
                           ),
                         ),

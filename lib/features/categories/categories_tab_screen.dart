@@ -229,10 +229,10 @@ class CategoriesTabScreen extends StatelessWidget {
                                             : 'Search products...',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 14,
+                                        style: TazaType.body(
+                                          size: 14,
                                           color: taza.inkMuted,
-                                          fontWeight: FontWeight.w500,
+                                          weight: FontWeight.w500,
                                         ),
                                       ),
                                     ),

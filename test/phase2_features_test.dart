@@ -44,6 +44,7 @@ class _Phase2ApiClient extends FakeUserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   }) async {
     lastQuoteGiftCardCode = giftCardCode;
     lastQuotePaymentMethod = paymentMethod;
@@ -122,6 +123,7 @@ class _Phase2ApiClient extends FakeUserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     String? note,
+    String? gstin,
     String? idempotencyKey,
   }) async {
     lastCheckoutGiftCardCode = giftCardCode;
@@ -141,6 +143,7 @@ class _Phase2ApiClient extends FakeUserApiClient {
       redeemPoints: redeemPoints,
       tipPaise: tipPaise,
       note: note,
+      gstin: gstin,
       idempotencyKey: idempotencyKey,
     );
   }
@@ -332,28 +335,32 @@ void main() {
       expect(find.textContaining('Buy 1 Get 1 Free Milk'), findsWidgets);
       expect(find.byKey(const Key('cart_item_free_pill_item-milk')), findsOneWidget);
 
-      // Scroll smoothly so Gift Card section is in the center of the viewport
-      await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+      // Scroll cleanly so Gift Card section is visible
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('cart_gc_toggle_btn')),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
-      final gcToggle = find.byKey(const Key('cart_gc_toggle_btn'));
-      await tester.tap(gcToggle);
+      await tester.tap(find.byKey(const Key('cart_gc_toggle_btn')));
       await tester.pumpAndSettle();
 
-      await tester.drag(find.byType(ListView).first, const Offset(0, -140));
-      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('cart_gc_code_input')));
       await tester.enterText(find.byKey(const Key('cart_gc_code_input')), 'SXGC-ABCD-1234');
       await tester.tap(find.byKey(const Key('cart_gc_apply_btn')));
       await tester.pumpAndSettle();
 
       expect(api.lastQuoteGiftCardCode, 'SXGC-ABCD-1234');
       expect(find.textContaining('Gift Card SXGC-ABCD-1234 applied'), findsOneWidget);
-      await tester.drag(find.byType(ListView).first, const Offset(0, -250));
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('bill_gift_card_row')),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('bill_gift_card_row')), findsOneWidget);
 
-      // Proceed to checkout & place order
-      await tester.tap(find.byKey(const Key('cart_proceed_checkout_btn')));
-      await tester.pumpAndSettle();
+      // Place order directly from unified Checkout dock
       await tester.tap(find.byKey(const Key('cart_place_order_btn')));
       await tester.pumpAndSettle();
 

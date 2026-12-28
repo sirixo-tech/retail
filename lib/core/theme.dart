@@ -5,11 +5,12 @@ import 'package:flutter/material.dart';
 class TazaColors {
   TazaColors._();
 
-  // Light palette — Pure White `#FFFFFF` canvas & cool neutral `#F5F6F8` surfaces
+  // Light palette — Pure White `#FFFFFF` canvas & cool neutral `#F5F6F8` / `#F4F6FB` surfaces
   static const Color canvasLight = Color(0xFFFFFFFF);
+  static const Color checkoutCanvasLight = Color(0xFFF4F6FB);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color borderLight = Color(0xFFE8EAED);
-  static const Color pedestalLight = Color(0xFFF5F6F8);
+  static const Color borderLight = Color(0xFFECEEF2);
+  static const Color pedestalLight = Color(0xFFF7F8FA);
   static const Color highlightTileLight = Color(0xFFF5F6F8);
 
   // Backwards-compatible aliases pointing to Pure White & Cool Neutral tokens
@@ -18,9 +19,10 @@ class TazaColors {
   static const Color borderWarm = borderLight;
   static const Color pedestalStone = pedestalLight;
   static const Color highlightTile = highlightTileLight;
-  static const Color inkEspresso = Color(0xFF111418);
-  static const Color inkMuted = Color(0xFF5F6875);
-  static const Color inkSubtle = Color(0xFF8B94A3);
+  static const Color inkEspresso = Color(0xFF111827);
+  static const Color inkSecondary = Color(0xFF4B5563);
+  static const Color inkMuted = Color(0xFF6B7280);
+  static const Color inkSubtle = Color(0xFF9CA3AF);
 
   static const Color brandBurntOrange = Color(0xFFC84B1F);
   static const Color brandPressed = Color(0xFFA83C16);
@@ -72,11 +74,13 @@ class TazaColorPalette {
   const TazaColorPalette({
     required this.isDark,
     required this.canvas,
+    required this.checkoutCanvas,
     required this.surface,
     required this.border,
     required this.pedestal,
     required this.highlightTile,
     required this.ink,
+    required this.inkSecondary,
     required this.inkMuted,
     required this.brand,
     required this.brandPressed,
@@ -94,11 +98,13 @@ class TazaColorPalette {
 
   final bool isDark;
   final Color canvas;
+  final Color checkoutCanvas;
   final Color surface;
   final Color border;
   final Color pedestal;
   final Color highlightTile;
   final Color ink;
+  final Color inkSecondary;
   final Color inkMuted;
   final Color brand;
   final Color brandPressed;
@@ -116,11 +122,13 @@ class TazaColorPalette {
   static const light = TazaColorPalette(
     isDark: false,
     canvas: TazaColors.canvasLight,
+    checkoutCanvas: TazaColors.checkoutCanvasLight,
     surface: TazaColors.surfaceLight,
     border: TazaColors.borderLight,
     pedestal: TazaColors.pedestalLight,
     highlightTile: TazaColors.highlightTileLight,
     ink: TazaColors.inkEspresso,
+    inkSecondary: TazaColors.inkSecondary,
     inkMuted: TazaColors.inkMuted,
     brand: TazaColors.brandBurntOrange,
     brandPressed: TazaColors.brandPressed,
@@ -139,11 +147,13 @@ class TazaColorPalette {
   static const dark = TazaColorPalette(
     isDark: true,
     canvas: TazaColors.canvasDark,
+    checkoutCanvas: TazaColors.canvasDark,
     surface: TazaColors.surfaceDark,
     border: TazaColors.borderDark,
     pedestal: TazaColors.pedestalDark,
     highlightTile: TazaColors.highlightTileDark,
     ink: TazaColors.inkDark,
+    inkSecondary: Color(0xFFC6CEDB),
     inkMuted: TazaColors.inkMutedDark,
     brand: TazaColors.brandDark,
     brandPressed: TazaColors.brandBurntOrange,
@@ -198,14 +208,15 @@ class AppColors {
   static const Color info = Color(0xFF2563EB);
 }
 
-/// Tabular-numeral & dynamic typography helpers used across every Taza screen.
+/// Unified crisp Blinkit/Zepto-grade tabular-numeral & optical typography system
+/// used across every Taza screen (automatically respecting Super Admin font presets).
 class TazaType {
   TazaType._();
 
   static const List<FontFeature> tabular = [FontFeature.tabularFigures()];
 
   static TextStyle price({
-    double size = 14,
+    double size = 14.5,
     Color? color,
     FontWeight weight = FontWeight.w800,
     double? letterSpacing,
@@ -215,7 +226,8 @@ class TazaType {
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
-        letterSpacing: letterSpacing ?? -0.2,
+        letterSpacing: letterSpacing ?? -0.25,
+        height: 1.18,
         color: color,
         fontFeatures: tabular,
       );
@@ -229,6 +241,7 @@ class TazaType {
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: FontWeight.w500,
+        height: 1.2,
         color: color ?? TazaColors.inkMuted,
         decoration: TextDecoration.lineThrough,
         decorationColor: color ?? TazaColors.inkMuted,
@@ -236,15 +249,16 @@ class TazaType {
       );
 
   static TextStyle eta({
-    double size = 11,
+    double size = 11.5,
     Color? color,
-    FontWeight weight = FontWeight.w700,
+    FontWeight weight = FontWeight.w600,
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
+        height: 1.25,
         color: color,
         fontFeatures: tabular,
       );
@@ -259,13 +273,14 @@ class TazaType {
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
-        letterSpacing: 0.2,
+        letterSpacing: 0.15,
+        height: 1.2,
         color: color ?? Colors.white,
         fontFeatures: tabular,
       );
 
   static TextStyle badge({
-    double size = 10,
+    double size = 10.5,
     Color? color,
     FontWeight weight = FontWeight.w800,
   }) =>
@@ -274,13 +289,14 @@ class TazaType {
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
-        letterSpacing: 0.1,
+        letterSpacing: 0.05,
+        height: 1.2,
         color: color,
         fontFeatures: tabular,
       );
 
-  static TextStyle sectionTitle({
-    double size = 18,
+  static TextStyle screenTitle({
+    double size = 17.5,
     Color? color,
   }) =>
       TextStyle(
@@ -289,6 +305,36 @@ class TazaType {
         fontSize: size,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.35,
+        height: 1.2,
+        color: color,
+      );
+
+  static TextStyle sectionTitle({
+    double size = 17.5,
+    Color? color,
+  }) =>
+      TextStyle(
+        fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
+        fontSize: size,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.35,
+        height: 1.22,
+        color: color,
+      );
+
+  static TextStyle cardHeader({
+    double size = 15,
+    Color? color,
+    FontWeight weight = FontWeight.w700,
+  }) =>
+      TextStyle(
+        fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
+        fontSize: size,
+        fontWeight: weight,
+        letterSpacing: -0.2,
+        height: 1.25,
         color: color,
       );
 
@@ -302,19 +348,65 @@ class TazaType {
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
+        letterSpacing: -0.1,
         height: 1.25,
         color: color,
       );
 
-  static TextStyle unit({
-    double size = 11,
+  static TextStyle body({
+    double size = 13.5,
     Color? color,
+    FontWeight weight = FontWeight.w500,
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
         fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
-        fontWeight: FontWeight.w500,
+        fontWeight: weight,
+        height: 1.38,
+        color: color,
+      );
+
+  static TextStyle meta({
+    double size = 12,
+    Color? color,
+    FontWeight weight = FontWeight.w500,
+  }) =>
+      TextStyle(
+        fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
+        fontSize: size,
+        fontWeight: weight,
+        height: 1.3,
+        color: color ?? TazaColors.inkMuted,
+      );
+
+  static TextStyle button({
+    double size = 14.5,
+    Color? color,
+    FontWeight weight = FontWeight.w700,
+  }) =>
+      TextStyle(
+        fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
+        fontSize: size,
+        fontWeight: weight,
+        letterSpacing: -0.1,
+        height: 1.18,
+        color: color,
+      );
+
+  static TextStyle unit({
+    double size = 11.5,
+    Color? color,
+    FontWeight weight = FontWeight.w500,
+  }) =>
+      TextStyle(
+        fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
+        fontSize: size,
+        fontWeight: weight,
+        height: 1.22,
         color: color ?? TazaColors.inkMuted,
         fontFeatures: tabular,
       );
@@ -329,6 +421,7 @@ class TazaType {
         fontSize: size,
         fontWeight: FontWeight.w800,
         letterSpacing: 1.2,
+        height: 1.2,
         color: color,
         fontFeatures: tabular,
       );
@@ -399,26 +492,29 @@ class AppTheme {
       displayLarge: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
-        fontSize: 32,
+        fontSize: 30,
         fontWeight: FontWeight.w800,
-        letterSpacing: -0.8,
+        letterSpacing: -0.6,
+        height: 1.15,
         color: primary,
         fontFeatures: TazaType.tabular,
       ),
       headlineMedium: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
-        fontSize: 22,
+        fontSize: 21,
         fontWeight: FontWeight.w800,
-        letterSpacing: -0.45,
+        letterSpacing: -0.4,
+        height: 1.2,
         color: primary,
       ),
       titleLarge: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
-        fontSize: 18,
+        fontSize: 17.5,
         fontWeight: FontWeight.w800,
-        letterSpacing: -0.3,
+        letterSpacing: -0.35,
+        height: 1.22,
         color: primary,
       ),
       titleMedium: TextStyle(
@@ -426,7 +522,8 @@ class AppTheme {
         fontFamilyFallback: fallback,
         fontSize: 15,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.15,
+        letterSpacing: -0.2,
+        height: 1.26,
         color: primary,
       ),
       titleSmall: TextStyle(
@@ -434,20 +531,24 @@ class AppTheme {
         fontFamilyFallback: fallback,
         fontSize: 13,
         fontWeight: FontWeight.w600,
+        letterSpacing: -0.1,
+        height: 1.28,
         color: primary,
       ),
       bodyLarge: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
-        fontSize: 15,
+        fontSize: 14.5,
         fontWeight: FontWeight.w500,
+        height: 1.38,
         color: primary,
       ),
       bodyMedium: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
         fontSize: 13.5,
-        fontWeight: FontWeight.w400,
+        fontWeight: FontWeight.w500,
+        height: 1.38,
         color: secondary,
       ),
       bodySmall: TextStyle(
@@ -455,6 +556,7 @@ class AppTheme {
         fontFamilyFallback: fallback,
         fontSize: 12,
         fontWeight: FontWeight.w500,
+        height: 1.32,
         color: secondary,
       ),
       labelLarge: TextStyle(
@@ -462,13 +564,24 @@ class AppTheme {
         fontFamilyFallback: fallback,
         fontSize: 14,
         fontWeight: FontWeight.w700,
+        letterSpacing: -0.1,
+        height: 1.18,
         color: primary,
+      ),
+      labelMedium: TextStyle(
+        fontFamily: family,
+        fontFamilyFallback: fallback,
+        fontSize: 12,
+        fontWeight: FontWeight.w600,
+        height: 1.22,
+        color: secondary,
       ),
       labelSmall: TextStyle(
         fontFamily: family,
         fontFamilyFallback: fallback,
         fontSize: 11,
         fontWeight: FontWeight.w700,
+        height: 1.2,
         color: secondary,
       ),
     );

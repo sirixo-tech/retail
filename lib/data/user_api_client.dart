@@ -10,6 +10,7 @@ export '../core/models.dart'
         OtpRequestResult,
         PaymentStatusResult,
         PublicBrandConfig,
+        RecommendationsResult,
         ShopperAuthConfig,
         StorePromotion;
 
@@ -145,6 +146,13 @@ abstract class UserApiClient {
   Future<List<ProductItem>> fetchRecommendations(
     String slug, {
     required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
+    String? storeName,
+  });
+  Future<RecommendationsResult> fetchRecommendationsWithMeta(
+    String slug, {
+    required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
     String? storeName,
   });
   Future<CartQuote> quoteCart(
@@ -161,6 +169,7 @@ abstract class UserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   });
   Future<List<CouponItem>> fetchCoupons(String slug);
   Future<List<StorePromotion>> fetchStorePromotions(String slug);
@@ -182,6 +191,7 @@ abstract class UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     String? note,
+    String? gstin,
     String? idempotencyKey,
   });
   Future<PaymentStatusResult> checkOrderPaymentStatus(
@@ -1018,9 +1028,10 @@ class DioUserApiClient implements UserApiClient {
   }
 
   @override
-  Future<List<ProductItem>> fetchRecommendations(
+  Future<RecommendationsResult> fetchRecommendationsWithMeta(
     String slug, {
     required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
     String? storeName,
   }) async {
     try {
@@ -1028,10 +1039,21 @@ class DioUserApiClient implements UserApiClient {
         '/api/v1/public/stores/$slug/recommendations',
         data: {
           'cart_item_ids': cartItemIds,
+          'cart_subtotal_paise': cartSubtotalPaise < 0 ? 0 : cartSubtotalPaise,
           'channel': 'online',
         },
       );
-      return _extractList(
+      final map = _extractMap(res.data);
+      final rawHeadline = map['matched_headline']?.toString().trim();
+      final matchedHeadline =
+          (rawHeadline != null && rawHeadline.isNotEmpty) ? rawHeadline : null;
+      final ruleIds = (map['matched_rule_ids'] is List)
+          ? (map['matched_rule_ids'] as List)
+              .map((e) => e?.toString().trim() ?? '')
+              .where((e) => e.isNotEmpty)
+              .toList()
+          : const <String>[];
+      final items = _extractList(
         res.data,
         keys: const ['recommendations', 'items', 'data'],
       )
@@ -1044,9 +1066,30 @@ class DioUserApiClient implements UserApiClient {
             ),
           )
           .toList();
+      return RecommendationsResult(
+        items: items,
+        matchedHeadline: matchedHeadline,
+        matchedRuleIds: ruleIds,
+      );
     } catch (_) {
-      return const [];
+      return const RecommendationsResult();
     }
+  }
+
+  @override
+  Future<List<ProductItem>> fetchRecommendations(
+    String slug, {
+    required List<String> cartItemIds,
+    int cartSubtotalPaise = 0,
+    String? storeName,
+  }) async {
+    final result = await fetchRecommendationsWithMeta(
+      slug,
+      cartItemIds: cartItemIds,
+      cartSubtotalPaise: cartSubtotalPaise,
+      storeName: storeName,
+    );
+    return result.items;
   }
 
   @override
@@ -1064,6 +1107,7 @@ class DioUserApiClient implements UserApiClient {
     int tipPaise = 0,
     ShopperAddress? address,
     String? paymentMethod,
+    String? gstin,
   }) async {
     try {
       final lines = items
@@ -1083,6 +1127,7 @@ class DioUserApiClient implements UserApiClient {
       final effectiveTip = tipPaise;
       final stateName = address?.state?.trim();
       final cleanedPaymentMethod = paymentMethod?.trim();
+      final cleanedGstin = gstin?.trim().toUpperCase();
 
       final res = await _dio.post(
         '/api/v1/public/stores/$slug/cart/quote',
@@ -1097,6 +1142,8 @@ class DioUserApiClient implements UserApiClient {
             'gift_card_pin': giftCardPin.trim(),
           if (cleanedPaymentMethod != null && cleanedPaymentMethod.isNotEmpty)
             'payment_method': cleanedPaymentMethod,
+          if (cleanedGstin != null && cleanedGstin.isNotEmpty)
+            'gstin': cleanedGstin,
           'fulfillment': effectiveFulfillment,
           'fulfillment_type': effectiveFulfillment,
           'delivery_slot_id': ?deliverySlotId,
@@ -1207,6 +1254,7 @@ class DioUserApiClient implements UserApiClient {
     int redeemPoints = 0,
     int tipPaise = 0,
     String? note,
+    String? gstin,
     String? idempotencyKey,
   }) async {
     try {
@@ -1226,6 +1274,7 @@ class DioUserApiClient implements UserApiClient {
       const effectiveFulfillment = 'delivery';
       final effectiveTip = tipPaise;
       final stateName = address.state?.trim();
+      final cleanedGstin = gstin?.trim().toUpperCase();
 
       final res = await _dio.post(
         '/api/v1/public/stores/$slug/checkout',
@@ -1240,6 +1289,10 @@ class DioUserApiClient implements UserApiClient {
           'customer_phone': (customerPhone ?? address.phone ?? '').trim(),
           if (customerEmail != null && customerEmail.isNotEmpty)
             'customer_email': customerEmail,
+          if (cleanedGstin != null && cleanedGstin.isNotEmpty) ...{
+            'gstin': cleanedGstin,
+            'customer_gstin': cleanedGstin,
+          },
           'address': address.toJson(),
           'line1': address.line1,
           'address_line': address.line1,
