@@ -29,7 +29,7 @@ const nextConfig: NextConfig = {
     pagesBufferLength: 5,
   },
   experimental: {
-    proxyTimeout: 30_000,
+    proxyTimeout: 120_000,
   },
   async headers() {
     return [

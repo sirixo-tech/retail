@@ -382,7 +382,7 @@ Route::post('public/pos/token-login', [PosAppController::class, 'tokenLogin'])->
 Route::post('public/pos/register-tenant', [PosAppController::class, 'registerTenant'])->middleware(['throttle:login', 'deployment.saas']);
 Route::post('public/pos/phone/request', [PosAppController::class, 'requestPhoneOtp'])->middleware('throttle:login');
 Route::post('public/pos/phone/verify', [PosAppController::class, 'verifyPhoneOtp'])->middleware('throttle:login');
-Route::get('public/asset/{path}', [PosAppController::class, 'publicAsset'])->where('path', '.*');
+Route::get('public/asset/{path}', [PosAppController::class, 'publicAsset'])->where('path', '.*')->middleware('throttle:120,1');
 Route::post('public/terminals/generate-pair-code', [TerminalController::class, 'publicGeneratePairCode'])->middleware(['throttle:login', 'deprecated:/api/v1/public/terminal-pairings']);
 Route::get('public/terminals/check-pair-status', [TerminalController::class, 'publicCheckPairStatus'])->middleware(['throttle:60,1', 'deprecated:/api/v1/public/terminal-pairings/{code}']);
 
@@ -592,6 +592,10 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::match(['put', 'patch'], 'platform/apps/{id}', [PlatformAppController::class, 'update'])->middleware('platform.perm:apps.manage');
     Route::post('platform/apps/{id}/toggle', [PlatformAppController::class, 'toggle'])->middleware('platform.perm:apps.manage');
     Route::post('platform/apps/{id}/upload', [PlatformAppController::class, 'uploadInstaller'])->middleware('platform.perm:apps.manage');
+    Route::post('platform/apps/{id}/upload/init', [PlatformAppController::class, 'uploadInit'])->middleware('platform.perm:apps.manage');
+    Route::post('platform/apps/{id}/upload/chunk', [PlatformAppController::class, 'uploadChunk'])->middleware('platform.perm:apps.manage');
+    Route::post('platform/apps/{id}/upload/complete', [PlatformAppController::class, 'uploadComplete'])->middleware('platform.perm:apps.manage');
+    Route::delete('platform/apps/{id}/upload/{uploadId}', [PlatformAppController::class, 'uploadAbort'])->middleware('platform.perm:apps.manage');
     Route::delete('platform/apps/{id}', [PlatformAppController::class, 'destroy'])->middleware('platform.perm:apps.manage');
     Route::post('platform/apps/restore-defaults', [PlatformAppController::class, 'restoreDefaults'])->middleware('platform.perm:apps.manage');
 
@@ -647,7 +651,7 @@ Route::middleware(['auth', 'password.changed', 'kind:platform'])->group(function
     Route::post('platform/support/ai-assist', [AiAssistantController::class, 'platformSupportAssist'])->middleware(['platform.perm:support.manage', 'throttle:ai-platform']);
 });
 
-Route::get('public/apps', [PlatformAppController::class, 'index']);
+Route::get('public/apps', [PlatformAppController::class, 'publicIndex'])->middleware('throttle:api');
 Route::get('public/apps/check-update', [PlatformAppController::class, 'checkUpdate'])->middleware('throttle:api');
 // Public OpenAPI spec leak removed (W3.2): full spec requires Super Admin auth at GET /api/v1/platform/docs/openapi.json
 // Note: EnforceTenantContext already runs in the `web` middleware group (bootstrap/app.php).

@@ -94,7 +94,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export async function warmCsrf(): Promise<void> {
   try {
-    await fetch("/api/v1/platform/plans", {
+    await fetch("/api/v1/auth/platform/me", {
       credentials: "include",
       headers: { Accept: "application/json" },
     });

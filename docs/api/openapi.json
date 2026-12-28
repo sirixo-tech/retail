@@ -86,6 +86,7 @@
                     "permission.denied",
                     "permission.branch_denied",
                     "validation.failed",
+                    "payload.too_large",
                     "csrf.mismatch",
                     "resource.not_found",
                     "http.method_not_allowed",
@@ -54707,88 +54708,12 @@
                     }
                 },
                 "requestBody": {
-                    "required": true,
+                    "required": false,
                     "description": "JSON request payload for Store (Platform App).",
                     "content": {
                         "application/json": {
                             "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": "string",
-                                        "maxLength": 120
-                                    },
-                                    "key": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 80
-                                    },
-                                    "tag": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 30
-                                    },
-                                    "category": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 60
-                                    },
-                                    "description": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 500
-                                    },
-                                    "is_active": {
-                                        "type": [
-                                            "boolean",
-                                            "null"
-                                        ]
-                                    },
-                                    "platforms": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "download_links": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "in_app_updates": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "icon": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    },
-                                    "color": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    }
-                                },
-                                "additionalProperties": true,
-                                "required": [
-                                    "name"
-                                ]
+                                "$ref": "#/components/schemas/GenericMutationPayload"
                             }
                         }
                     }
@@ -54936,75 +54861,7 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 120
-                                    },
-                                    "category": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 60
-                                    },
-                                    "description": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 500
-                                    },
-                                    "is_active": {
-                                        "type": [
-                                            "boolean",
-                                            "null"
-                                        ]
-                                    },
-                                    "platforms": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "download_links": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "in_app_updates": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "sort_order": {
-                                        "type": [
-                                            "integer",
-                                            "null"
-                                        ]
-                                    },
-                                    "icon": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    },
-                                    "color": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    }
-                                },
-                                "additionalProperties": true
+                                "$ref": "#/components/schemas/GenericMutationPayload"
                             }
                         }
                     }
@@ -55087,75 +54944,7 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "name": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 120
-                                    },
-                                    "category": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 60
-                                    },
-                                    "description": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 500
-                                    },
-                                    "is_active": {
-                                        "type": [
-                                            "boolean",
-                                            "null"
-                                        ]
-                                    },
-                                    "platforms": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "download_links": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "in_app_updates": {
-                                        "type": [
-                                            "array",
-                                            "null"
-                                        ]
-                                    },
-                                    "sort_order": {
-                                        "type": [
-                                            "integer",
-                                            "null"
-                                        ]
-                                    },
-                                    "icon": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    },
-                                    "color": {
-                                        "type": [
-                                            "string",
-                                            "null"
-                                        ],
-                                        "maxLength": 50
-                                    }
-                                },
-                                "additionalProperties": true
+                                "$ref": "#/components/schemas/GenericMutationPayload"
                             }
                         }
                     }
@@ -55405,7 +55194,14 @@
                                     },
                                     "platform": {
                                         "type": "string",
-                                        "maxLength": 32
+                                        "enum": [
+                                            "android",
+                                            "windows",
+                                            "macos",
+                                            "ios",
+                                            "linux",
+                                            "web"
+                                        ]
                                     }
                                 },
                                 "additionalProperties": true,
@@ -55423,6 +55219,434 @@
                         "in": "path",
                         "required": true,
                         "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "apps.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/apps/{id}/upload/chunk": {
+            "post": {
+                "operationId": "post_platform_apps_by_id_upload_chunk",
+                "tags": [
+                    "Super Admin (Apps)"
+                ],
+                "summary": "Upload chunk (Platform App)",
+                "description": "Processes or creates `/api/v1/platform/apps/{id}/upload/chunk` under Super Admin (Apps) (`PlatformAppController@uploadChunk`). Requires authenticated Bearer token or session cookie. Required platform permissions: apps.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Upload chunk (Platform App).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "upload_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "chunk_index": {
+                                        "type": "integer",
+                                        "minimum": 0
+                                    },
+                                    "chunk": {
+                                        "type": "string",
+                                        "maxLength": 4096
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "upload_id",
+                                    "chunk_index",
+                                    "chunk"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "apps.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/apps/{id}/upload/complete": {
+            "post": {
+                "operationId": "post_platform_apps_by_id_upload_complete",
+                "tags": [
+                    "Super Admin (Apps)"
+                ],
+                "summary": "Upload complete (Platform App)",
+                "description": "Processes or creates `/api/v1/platform/apps/{id}/upload/complete` under Super Admin (Apps) (`PlatformAppController@uploadComplete`). Requires authenticated Bearer token or session cookie. Required platform permissions: apps.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Upload complete (Platform App).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "upload_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "version": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "min_version": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 40
+                                    },
+                                    "release_notes": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 4000
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "upload_id"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "apps.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/apps/{id}/upload/init": {
+            "post": {
+                "operationId": "post_platform_apps_by_id_upload_init",
+                "tags": [
+                    "Super Admin (Apps)"
+                ],
+                "summary": "Upload init (Platform App)",
+                "description": "Processes or creates `/api/v1/platform/apps/{id}/upload/init` under Super Admin (Apps) (`PlatformAppController@uploadInit`). Requires authenticated Bearer token or session cookie. Required platform permissions: apps.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Upload init (Platform App).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "platform": {
+                                        "type": "string",
+                                        "enum": [
+                                            "android",
+                                            "windows",
+                                            "macos",
+                                            "ios",
+                                            "linux",
+                                            "web"
+                                        ]
+                                    },
+                                    "filename": {
+                                        "type": "string",
+                                        "maxLength": 255
+                                    },
+                                    "total_size": {
+                                        "type": "integer",
+                                        "minimum": 1
+                                    },
+                                    "total_chunks": {
+                                        "type": "integer",
+                                        "minimum": 1
+                                    },
+                                    "mime_type": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 120
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "platform",
+                                    "filename",
+                                    "total_size",
+                                    "total_chunks"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-platform-permissions": [
+                    "apps.manage"
+                ]
+            }
+        },
+        "/api/v1/platform/apps/{id}/upload/{uploadId}": {
+            "delete": {
+                "operationId": "delete_platform_apps_by_id_upload_by_upload_id",
+                "tags": [
+                    "Super Admin (Apps)"
+                ],
+                "summary": "Upload abort (Platform App)",
+                "description": "Removes or revokes `/api/v1/platform/apps/{id}/upload/{uploadId}` under Super Admin (Apps) (`PlatformAppController@uploadAbort`). Requires authenticated Bearer token or session cookie. Required platform permissions: apps.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "uploadId",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`uploadId`).",
                         "schema": {
                             "type": "string"
                         }
@@ -75367,8 +75591,8 @@
                 "tags": [
                     "Public & Storefront"
                 ],
-                "summary": "Index (Platform App)",
-                "description": "Retrieves `/api/v1/public/apps` under Public & Storefront (`PlatformAppController@index`). Public endpoint (no authentication required).",
+                "summary": "Public index (Platform App)",
+                "description": "Retrieves `/api/v1/public/apps` under Public & Storefront (`PlatformAppController@publicIndex`). Public endpoint (no authentication required).",
                 "security": [],
                 "responses": {
                     "200": {
@@ -75391,7 +75615,8 @@
                             }
                         }
                     }
-                }
+                },
+                "x-rate-limit": "api"
             }
         },
         "/api/v1/public/apps/check-update": {
@@ -75469,7 +75694,8 @@
                             "type": "string"
                         }
                     }
-                ]
+                ],
+                "x-rate-limit": "120,1"
             }
         },
         "/api/v1/public/auth-methods": {
@@ -117328,7 +117554,7 @@
             }
         }
     },
-    "x-total-endpoints": 966,
-    "x-total-paths": 966,
-    "x-total-operations": 1201
+    "x-total-endpoints": 970,
+    "x-total-paths": 970,
+    "x-total-operations": 1205
 }

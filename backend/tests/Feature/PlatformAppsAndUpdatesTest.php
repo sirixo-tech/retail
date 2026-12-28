@@ -68,8 +68,12 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->assertOk();
 
         $apps = $listRes->json('data.apps');
-        $this->assertCount(5, $apps);
-        $this->assertSame(5, $listRes->json('data.summary.total_apps'));
+        $this->assertCount(8, $apps);
+        $this->assertSame(8, $listRes->json('data.summary.total_apps'));
+        $defaultKeys = collect($apps)->pluck('key')->all();
+        $this->assertContains('selfx-customer', $defaultKeys);
+        $this->assertContains('selfx-driver', $defaultKeys);
+        $this->assertContains('selfx-print-agent', $defaultKeys);
 
         // 2. Creating a custom app with sha256 persists download_links cleanly
         $customSha = hash('sha256', 'custom-companion-binary');
@@ -100,7 +104,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
         );
         $this->assertSame($customSha, $customRow['download_links'][0]['sha256'] ?? null);
 
-        // 3. Restore defaults resets cleanly to the 5 verified default apps
+        // 3. Restore defaults resets cleanly to the 8 verified default apps
         $this->actingAs($admin)
             ->postJson('/api/v1/platform/apps/restore-defaults')
             ->assertOk()
@@ -110,7 +114,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->getJson('/api/v1/platform/apps')
             ->assertOk()
             ->json('data.apps');
-        $this->assertCount(5, $restoredApps);
+        $this->assertCount(8, $restoredApps);
 
         $androidApp = collect($restoredApps)->firstWhere('key', 'selfx-android-pos');
         $desktopApp = collect($restoredApps)->firstWhere('key', 'selfx-desktop-pos');
@@ -221,7 +225,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
         $kioskApp = collect($apps)->firstWhere('key', 'selfx-kiosk');
 
         // Upload real installers for desktop (windows) and android POS (android)
-        $desktopBytes = 'DESKTOP-POS-WIN-INSTALLER-3.2.0';
+        $desktopBytes = "MZ\x90\x00DESKTOP-POS-WIN-INSTALLER-3.2.0";
         $desktopSha = hash('sha256', $desktopBytes);
         $desktopUpload = $this->actingAs($admin)
             ->post("/api/v1/platform/apps/{$desktopApp['id']}/upload", [
@@ -230,6 +234,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ], ['Accept' => 'application/json'])
             ->assertOk();
         $desktopUrl = (string) $desktopUpload->json('data.url');
+        $desktopAbsUrl = (string) $desktopUpload->json('data.download_url');
         $this->trackAssetUrlForCleanup($desktopUrl);
 
         $this->actingAs($admin)
@@ -255,7 +260,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ])
             ->assertOk();
 
-        $androidBytes = 'ANDROID-POS-APK-2.5.0';
+        $androidBytes = "PK\x03\x04ANDROID-POS-APK-2.5.0";
         $androidSha = hash('sha256', $androidBytes);
         $androidUpload = $this->actingAs($admin)
             ->post("/api/v1/platform/apps/{$androidApp['id']}/upload", [
@@ -264,6 +269,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ], ['Accept' => 'application/json'])
             ->assertOk();
         $androidUrl = (string) $androidUpload->json('data.url');
+        $androidAbsUrl = (string) $androidUpload->json('data.download_url');
         $this->trackAssetUrlForCleanup($androidUrl);
 
         $this->actingAs($admin)
@@ -344,7 +350,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->assertJsonPath('data.latest_version', '3.2.0')
             ->assertJsonPath('data.min_version', '3.0.0')
             ->assertJsonPath('data.sha256', $desktopSha)
-            ->assertJsonPath('data.download_url', $desktopUrl);
+            ->assertJsonPath('data.download_url', $desktopAbsUrl);
 
         $this->get((string) $desktopOptional->json('data.download_url'))->assertOk();
 
@@ -368,7 +374,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->assertJsonPath('data.force_update', false)
             ->assertJsonPath('data.latest_version', '2.5.0')
             ->assertJsonPath('data.sha256', $androidSha)
-            ->assertJsonPath('data.download_url', $androidUrl);
+            ->assertJsonPath('data.download_url', $androidAbsUrl);
 
         $this->get((string) $androidOptional->json('data.download_url'))->assertOk();
 
@@ -384,15 +390,19 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->assertJsonPath('data.update_available', false)
             ->assertJsonPath('data.force_update', false);
 
-        // --- selfx-kiosk (android — legacy /storage/media/... normalized to /api/v1/public/asset/storage/media/...) ---
+        // --- selfx-kiosk (android — legacy /storage/media/... normalized to absolute URL) ---
         $kioskAndroidForced = $this->getJson('/api/v1/public/apps/check-update?app=selfx-kiosk&platform=android&version=3.8.0')
             ->assertOk()
             ->assertJsonPath('data.update_available', true)
             ->assertJsonPath('data.force_update', true)
             ->assertJsonPath('data.latest_version', '4.1.0')
             ->assertJsonPath('data.min_version', '4.0.0')
-            ->assertJsonPath('data.sha256', $kioskAndroidSha)
-            ->assertJsonPath('data.download_url', '/api/v1/public/asset/storage/'.$kioskAndroidRel);
+            ->assertJsonPath('data.sha256', $kioskAndroidSha);
+        $this->assertStringEndsWith(
+            '/api/v1/public/asset/storage/'.$kioskAndroidRel,
+            (string) $kioskAndroidForced->json('data.download_url')
+        );
+        $this->assertMatchesRegularExpression('/^https?:\/\//', (string) $kioskAndroidForced->json('data.download_url'));
 
         $kioskDownloadRes = $this->get((string) $kioskAndroidForced->json('data.download_url'))->assertOk();
         $this->assertSame($kioskAndroidBytes, file_get_contents($kioskDownloadRes->baseResponse->getFile()->getPathname()));
@@ -408,8 +418,12 @@ class PlatformAppsAndUpdatesTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.update_available', true)
             ->assertJsonPath('data.force_update', true)
-            ->assertJsonPath('data.sha256', $kioskWinSha)
-            ->assertJsonPath('data.download_url', '/api/v1/public/asset/storage/'.$kioskWinRel);
+            ->assertJsonPath('data.sha256', $kioskWinSha);
+        $this->assertStringEndsWith(
+            '/api/v1/public/asset/storage/'.$kioskWinRel,
+            (string) $kioskWinForced->json('data.download_url')
+        );
+        $this->assertMatchesRegularExpression('/^https?:\/\//', (string) $kioskWinForced->json('data.download_url'));
 
         $this->get((string) $kioskWinForced->json('data.download_url'))->assertOk();
 
@@ -470,7 +484,7 @@ class PlatformAppsAndUpdatesTest extends TestCase
         $this->app['auth']->forgetGuards();
         $this->getJson('/api/v1/public/apps')
             ->assertOk()
-            ->assertJsonCount(5, 'data.apps');
+            ->assertJsonCount(8, 'data.apps');
 
         $this->getJson('/api/v1/public/apps/check-update?app=selfx-desktop-pos&platform=windows&version=1.0.0')
             ->assertOk()

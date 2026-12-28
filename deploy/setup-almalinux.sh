@@ -62,17 +62,29 @@ if command -v firewall-cmd &> /dev/null; then
     sudo firewall-cmd --reload || true
 fi
 
-# 9. Install Logrotate configuration for Laravel, Horizon & Scheduler logs (OPS-14)
+# 9. Configure PHP upload & execution limits for large app installer uploads
+echo "--> Writing /etc/php.d/99-selfx-uploads.ini..."
+sudo tee /etc/php.d/99-selfx-uploads.ini > /dev/null <<'EOF'
+upload_max_filesize = 512M
+post_max_size = 520M
+memory_limit = 512M
+max_execution_time = 300
+max_input_time = 300
+EOF
+sudo chmod 644 /etc/php.d/99-selfx-uploads.ini
+
+# 10. Install Logrotate configuration for Laravel, Horizon & Scheduler logs (OPS-14)
 if [[ -f "$(dirname "$0")/logrotate-selfx.conf" ]]; then
     echo "--> Installing /etc/logrotate.d/selfx..."
     sudo cp "$(dirname "$0")/logrotate-selfx.conf" /etc/logrotate.d/selfx
     sudo chmod 644 /etc/logrotate.d/selfx
 fi
 
-# 10. Enable & Start Services
+# 11. Enable & Start Services
 echo "--> Enabling and starting Nginx & PHP-FPM..."
 sudo systemctl enable --now nginx 2>/dev/null || sudo systemctl enable --now sw-nginx 2>/dev/null || true
 sudo systemctl enable --now php-fpm || true
+sudo systemctl restart php-fpm || true
 
 echo "=========================================================="
 echo " AlmaLinux Environment Setup Completed Successfully! "

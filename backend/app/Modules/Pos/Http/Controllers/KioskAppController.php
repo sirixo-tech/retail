@@ -5,6 +5,7 @@ namespace App\Modules\Pos\Http\Controllers;
 use App\Http\Controllers\Controller;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Payments\Services\PaymentGatewayService;
+use App\Modules\Platform\Http\Controllers\PlatformAppController;
 use App\Modules\Pos\Models\TerminalDevice;
 use App\Modules\Pos\Support\TerminalHealthService;
 use App\Modules\Printing\Services\ReceiptDispatch;
@@ -1419,7 +1420,13 @@ class KioskAppController extends Controller
      */
     public static function resolveKioskUpdateInfo(?string $platform = null, ?string $currentVersion = null): array
     {
-        $plat = strtolower(trim((string) ($platform ?: 'android')));
+        $platRaw = strtolower(trim((string) ($platform ?: 'android')));
+        $plat = match ($platRaw) {
+            'win', 'win32', 'win64' => 'windows',
+            'darwin', 'osx', 'mac' => 'macos',
+            '' => 'android',
+            default => $platRaw,
+        };
         $current = trim((string) ($currentVersion ?: '0.0.0')) ?: '0.0.0';
 
         $empty = [
@@ -1446,13 +1453,28 @@ class KioskAppController extends Controller
         $apps = DB::table('platform_apps')
             ->whereIn('key', $candidateKeys)
             ->where('is_active', true)
-            ->get(['key', 'in_app_updates', 'download_links'])
+            ->get(['key', 'platforms', 'in_app_updates', 'download_links'])
             ->keyBy('key');
 
         $app = $apps->get('selfx-kiosk-'.$plat) ?? $apps->get('selfx-kiosk');
         if (! $app) {
             return $empty;
         }
+
+        if ($app->platforms !== null) {
+            $enabledPlatforms = json_decode((string) $app->platforms, true);
+            if (is_array($enabledPlatforms)) {
+                $normalizedEnabled = array_map(
+                    static fn (mixed $p): string => strtolower(trim((string) $p)),
+                    $enabledPlatforms,
+                );
+                if (! in_array($plat, $normalizedEnabled, true)) {
+                    return $empty;
+                }
+            }
+        }
+
+        $isDedicatedPlatformApp = (string) $app->key === 'selfx-kiosk-'.$plat;
 
         $updates = json_decode((string) ($app->in_app_updates ?? '[]'), true);
         if (! is_array($updates)) {
@@ -1461,13 +1483,21 @@ class KioskAppController extends Controller
 
         $target = null;
         foreach ($updates as $up) {
-            if (is_array($up) && strtolower(trim((string) ($up['platform'] ?? ''))) === $plat) {
+            if (! is_array($up)) {
+                continue;
+            }
+            $entryPlat = strtolower(trim((string) ($up['platform'] ?? '')));
+            if ($entryPlat === $plat) {
                 $target = $up;
                 break;
             }
+            if ($target === null && $isDedicatedPlatformApp && $entryPlat === '') {
+                $target = $up;
+            }
         }
-        if (! $target && ! empty($updates[0]) && is_array($updates[0])) {
-            $target = $updates[0];
+
+        if (is_array($target) && ($target['enabled'] ?? true) === false) {
+            return $empty;
         }
 
         $downloadLinks = json_decode((string) ($app->download_links ?? '[]'), true);
@@ -1477,25 +1507,48 @@ class KioskAppController extends Controller
         $downloadUrl = null;
         $storeUrl = null;
         $sha256 = null;
+        $matchedLink = null;
         foreach ($downloadLinks as $dl) {
-            if (is_array($dl) && strtolower(trim((string) ($dl['platform'] ?? ''))) === $plat) {
-                if (! empty($dl['url'])) {
-                    $downloadUrl = (string) $dl['url'];
-                }
-                if (! empty($dl['store_url'])) {
-                    $storeUrl = (string) $dl['store_url'];
-                }
-                if (! empty($dl['sha256'])) {
-                    $sha256 = (string) $dl['sha256'];
-                }
+            if (! is_array($dl)) {
+                continue;
+            }
+            $entryPlat = strtolower(trim((string) ($dl['platform'] ?? '')));
+            if ($entryPlat === $plat) {
+                $matchedLink = $dl;
                 break;
             }
+            if ($matchedLink === null && $isDedicatedPlatformApp && $entryPlat === '') {
+                $matchedLink = $dl;
+            }
         }
-        if ($downloadUrl === null && is_array($target) && ! empty($target['download_url'])) {
-            $downloadUrl = (string) $target['download_url'];
+
+        if (is_array($matchedLink)) {
+            if (($matchedLink['enabled'] ?? true) === false) {
+                return $empty;
+            }
+            if (! empty($matchedLink['url']) && is_string($matchedLink['url'])) {
+                $downloadUrl = trim($matchedLink['url']);
+            }
+            if (! empty($matchedLink['store_url']) && is_string($matchedLink['store_url'])) {
+                $storeUrl = trim($matchedLink['store_url']);
+            }
+            if (! empty($matchedLink['sha256']) && is_string($matchedLink['sha256'])) {
+                $sha256 = trim($matchedLink['sha256']);
+            }
         }
-        if ($sha256 === null && is_array($target) && ! empty($target['sha256'])) {
-            $sha256 = (string) $target['sha256'];
+        if ($downloadUrl === null && is_array($target) && ! empty($target['download_url']) && is_string($target['download_url'])) {
+            $downloadUrl = trim($target['download_url']);
+        }
+        if ($sha256 === null && is_array($target) && ! empty($target['sha256']) && is_string($target['sha256'])) {
+            $sha256 = trim($target['sha256']);
+        }
+
+        if ($downloadUrl !== null) {
+            $req = app()->bound('request') ? request() : null;
+            $downloadUrl = PlatformAppController::resolveAbsoluteDownloadUrl(
+                $downloadUrl,
+                $req instanceof Request ? $req : null,
+            );
         }
 
         if (! $target || empty($target['version'])) {
@@ -1524,7 +1577,7 @@ class KioskAppController extends Controller
             'download_url' => $downloadUrl,
             'store_url' => $storeUrl,
             'sha256' => $sha256,
-            'notes' => (string) ($target['notes'] ?? ''),
+            'notes' => (string) ($target['notes'] ?? $target['release_notes'] ?? ''),
         ];
     }
 

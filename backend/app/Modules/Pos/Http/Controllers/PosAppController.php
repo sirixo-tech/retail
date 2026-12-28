@@ -1831,7 +1831,30 @@ class PosAppController
             return ApiResponse::error(ErrorCode::RESOURCE_NOT_FOUND, 'Asset not found.', 404);
         }
 
-        $mime = mime_content_type($resolvedFile) ?: 'application/octet-stream';
+        $lowerName = strtolower(basename($resolvedFile));
+        $ext = str_ends_with($lowerName, '.tar.gz')
+            ? 'tar.gz'
+            : strtolower(pathinfo($lowerName, PATHINFO_EXTENSION));
+        $installerMimeMap = [
+            'apk' => 'application/vnd.android.package-archive',
+            'aab' => 'application/octet-stream',
+            'ipa' => 'application/octet-stream',
+            'exe' => 'application/vnd.microsoft.portable-executable',
+            'msi' => 'application/x-msi',
+            'msix' => 'application/msix',
+            'msixbundle' => 'application/msixbundle',
+            'dmg' => 'application/x-apple-diskimage',
+            'pkg' => 'application/octet-stream',
+            'deb' => 'application/vnd.debian.binary-package',
+            'rpm' => 'application/x-rpm',
+            'appimage' => 'application/octet-stream',
+            'tar.gz' => 'application/gzip',
+            'tgz' => 'application/gzip',
+        ];
+        $mime = $installerMimeMap[$ext] ?? (mime_content_type($resolvedFile) ?: 'application/octet-stream');
+        $isInstallerAsset = isset($installerMimeMap[$ext])
+            || str_starts_with($clean, 'storage/app-downloads/')
+            || str_starts_with($clean, 'storage/media/app-downloads/');
         $safeInlineMimes = [
             'image/png',
             'image/jpeg',
@@ -1850,7 +1873,7 @@ class PosAppController
             'Content-Security-Policy' => "default-src 'none'; sandbox",
             'X-Content-Type-Options' => 'nosniff',
         ];
-        if (! in_array(strtolower($mime), $safeInlineMimes, true)) {
+        if ($isInstallerAsset || ! in_array(strtolower($mime), $safeInlineMimes, true)) {
             $safeFilename = preg_replace('/[^a-zA-Z0-9._-]/', '_', basename($resolvedFile)) ?: 'download';
             $headers['Content-Disposition'] = 'attachment; filename="'.$safeFilename.'"';
         }

@@ -19,6 +19,11 @@ class RecordApiResponse
             return $response;
         }
 
+        // Skip public binary asset downloads so installer/media streaming never bloats api_request_logs.
+        if ($request->is('api/v1/public/asset/*')) {
+            return $response;
+        }
+
         // Skip high-frequency Print Agent / device polling (POST) so it never contends on SQLite write locks.
         if (
             $request->is('api/v1/agent/print-jobs/poll') ||

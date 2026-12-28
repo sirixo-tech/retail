@@ -17,9 +17,17 @@ RUN composer install --no-dev --prefer-dist --no-scripts --no-interaction
 
 COPY backend/ ./
 RUN composer dump-autoload --optimize --no-dev \
-    && mkdir -p storage/app/public storage/app/backups storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache /run/nginx \
+    && mkdir -p storage/app/public storage/app/backups storage/app/tmp/app-uploads storage/framework/cache storage/framework/sessions storage/framework/views bootstrap/cache /run/nginx \
     && php artisan storage:link || true \
     && chown -R www-data:www-data storage bootstrap/cache public/storage || chown -R www-data:www-data storage bootstrap/cache
+
+RUN cat <<'EOF' > /usr/local/etc/php/conf.d/99-uploads.ini
+upload_max_filesize = 512M
+post_max_size = 520M
+memory_limit = 512M
+max_execution_time = 300
+max_input_time = 300
+EOF
 
 RUN cat <<'EOF' > /etc/nginx/http.d/default.conf
 server {
@@ -27,7 +35,7 @@ server {
     server_name _;
     root /var/www/backend/public;
     index index.php;
-    client_max_body_size 64M;
+    client_max_body_size 512M;
 
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
@@ -52,7 +60,8 @@ server {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         fastcgi_param DOCUMENT_ROOT $realpath_root;
-        fastcgi_read_timeout 120s;
+        fastcgi_read_timeout 300s;
+        fastcgi_send_timeout 300s;
     }
 }
 EOF

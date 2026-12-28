@@ -65,10 +65,119 @@ const POPULAR_CITIES = [
   "Kochi",
 ];
 
-function AppleBadge({ brandName }: { brandName: string }) {
+interface PublicDownloadLink {
+  platform: string;
+  url?: string | null;
+  store_url?: string | null;
+  enabled?: boolean;
+}
+
+interface PublicAppItem {
+  key: string;
+  name: string;
+  is_active?: boolean;
+  platforms?: string[];
+  download_links?: PublicDownloadLink[];
+  sort_order?: number;
+}
+
+interface ResolvedBadgeLink {
+  href: string;
+  isExternal: boolean;
+  isDirectDownload: boolean;
+}
+
+function sanitizePublicAppUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) return null;
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:") return parsed.toString();
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePlatformBadgeLink(
+  apps: PublicAppItem[],
+  targetPlatform: "ios" | "android",
+): ResolvedBadgeLink {
+  const activeApps = apps
+    .filter((a) => a.is_active !== false)
+    .slice()
+    .sort((a, b) => {
+      const rank = (app: PublicAppItem) => {
+        const k = `${app.key || ""} ${app.name || ""}`.toLowerCase();
+        if (/shopper|customer|user|consumer/.test(k)) return 0;
+        if (/mobile|android|ios/.test(k)) return 1;
+        return 2;
+      };
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return (a.sort_order ?? 999) - (b.sort_order ?? 999);
+    });
+
+  let directFallback: string | null = null;
+
+  for (const app of activeApps) {
+    const enabledPlatforms = Array.isArray(app.platforms) ? app.platforms : [];
+    const links = Array.isArray(app.download_links) ? app.download_links : [];
+    for (const link of links) {
+      if (link.platform !== targetPlatform) continue;
+      if (link.enabled === false) continue;
+      if (enabledPlatforms.length > 0 && !enabledPlatforms.includes(targetPlatform)) continue;
+
+      const safeStoreUrl = sanitizePublicAppUrl(link.store_url);
+      if (safeStoreUrl) {
+        return {
+          href: safeStoreUrl,
+          isExternal: /^https?:\/\//i.test(safeStoreUrl),
+          isDirectDownload: false,
+        };
+      }
+
+      if (!directFallback) {
+        const safeDirectUrl = sanitizePublicAppUrl(link.url);
+        if (safeDirectUrl) {
+          directFallback = safeDirectUrl;
+        }
+      }
+    }
+  }
+
+  if (directFallback) {
+    return {
+      href: directFallback,
+      isExternal: /^https?:\/\//i.test(directFallback),
+      isDirectDownload: true,
+    };
+  }
+
+  return {
+    href: "/apps",
+    isExternal: false,
+    isDirectDownload: false,
+  };
+}
+
+function AppleBadge({ brandName, link }: { brandName: string; link: ResolvedBadgeLink }) {
   return (
     <a
-      href="#download-app"
+      href={link.href}
+      {...(link.isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+      {...(link.isDirectDownload ? { download: true } : {})}
       className="inline-flex items-center gap-2.5 rounded-xl bg-black px-4 py-2 text-white hover:bg-slate-900 transition-colors shadow-sm cursor-pointer"
       title={`Download ${brandName} on Apple App Store`}
     >
@@ -76,17 +185,23 @@ function AppleBadge({ brandName }: { brandName: string }) {
         <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.37c.61-.75 1.04-1.8 0.92-2.87-.93.04-2.02.63-2.65 1.38-.56.65-.99 1.71-.85 2.74 1.03.08 2.03-.54 2.58-1.25z" />
       </svg>
       <div className="text-left leading-tight">
-        <span className="block text-[9.5px] font-medium text-slate-300 uppercase tracking-wider">Download on the</span>
-        <span className="block text-sm font-bold tracking-tight text-white">App Store</span>
+        <span className="block text-[9.5px] font-medium text-slate-300 uppercase tracking-wider">
+          {link.isDirectDownload ? "Direct download" : "Download on the"}
+        </span>
+        <span className="block text-sm font-bold tracking-tight text-white">
+          {link.isDirectDownload ? "iOS App" : "App Store"}
+        </span>
       </div>
     </a>
   );
 }
 
-function GooglePlayBadge({ brandName }: { brandName: string }) {
+function GooglePlayBadge({ brandName, link }: { brandName: string; link: ResolvedBadgeLink }) {
   return (
     <a
-      href="#download-app"
+      href={link.href}
+      {...(link.isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+      {...(link.isDirectDownload ? { download: true } : {})}
       className="inline-flex items-center gap-2.5 rounded-xl bg-black px-4 py-2 text-white hover:bg-slate-900 transition-colors shadow-sm cursor-pointer"
       title={`Get ${brandName} on Google Play`}
     >
@@ -97,8 +212,12 @@ function GooglePlayBadge({ brandName }: { brandName: string }) {
         <path fill="#EA4335" d="M3.6 21.6l8.4-8.8 3.4 3.4L3.6 23c-.4-.4-.6-1-.6-1.4z" />
       </svg>
       <div className="text-left leading-tight">
-        <span className="block text-[9.5px] font-medium text-slate-300 uppercase tracking-wider">GET IT ON</span>
-        <span className="block text-sm font-bold tracking-tight text-white">Google Play</span>
+        <span className="block text-[9.5px] font-medium text-slate-300 uppercase tracking-wider">
+          {link.isDirectDownload ? "DOWNLOAD APK" : "GET IT ON"}
+        </span>
+        <span className="block text-sm font-bold tracking-tight text-white">
+          {link.isDirectDownload ? "Android App" : "Google Play"}
+        </span>
       </div>
     </a>
   );
@@ -182,6 +301,33 @@ export default function EnterpriseLandingPage() {
 
   // QR code data URL
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
+
+  // Live public apps for download badges
+  const [publicApps, setPublicApps] = useState<PublicAppItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/v1/public/apps", { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { data?: { apps?: PublicAppItem[] } } | null) => {
+        if (active && Array.isArray(body?.data?.apps)) {
+          setPublicApps(body.data.apps);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const iosBadgeLink = useMemo(
+    () => resolvePlatformBadgeLink(publicApps, "ios"),
+    [publicApps],
+  );
+  const androidBadgeLink = useMemo(
+    () => resolvePlatformBadgeLink(publicApps, "android"),
+    [publicApps],
+  );
 
   // Hydrate Landing Page CMS from Super Admin
   useEffect(() => {
@@ -1498,8 +1644,15 @@ export default function EnterpriseLandingPage() {
             </h2>
 
             <div className="flex flex-wrap items-center gap-3">
-              <AppleBadge brandName={brandShort} />
-              <GooglePlayBadge brandName={brandShort} />
+              <AppleBadge brandName={brandShort} link={iosBadgeLink} />
+              <GooglePlayBadge brandName={brandShort} link={androidBadgeLink} />
+              <a
+                href="/apps"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-800 shadow-xs transition-colors hover:border-slate-400 hover:bg-slate-50 cursor-pointer"
+              >
+                <span>All Apps &amp; Desktop POS</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </a>
             </div>
           </div>
         </div>

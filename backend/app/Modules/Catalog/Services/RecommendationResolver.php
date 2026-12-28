@@ -261,39 +261,12 @@ class RecommendationResolver
                 $orderedMatchedRules = array_merge($tierItem, $tierCategory, $tierCartValue, $tierAlways);
                 $candidateIds = array_values(array_unique($candidateIds));
 
-                $validAvailableMap = [];
-                $candidateAvailableQty = [];
-                if ($candidateIds !== []) {
-                    $validRows = DB::table('store_items')
-                        ->where('tenant_id', $tenantId)
-                        ->where('store_id', $storeId)
-                        ->whereNull('deleted_at')
-                        ->where('is_available', true)
-                        ->where('status', 'active')
-                        ->whereIn('id', $candidateIds)
-                        ->get(['id', 'track_stock']);
-
-                    $validIdList = [];
-                    foreach ($validRows as $vRow) {
-                        $vid = (string) $vRow->id;
-                        $validAvailableMap[$vid] = (bool) ($vRow->track_stock ?? true);
-                        $validIdList[] = $vid;
-                    }
-
-                    if ($validIdList !== []) {
-                        $balRows = DB::table('stock_balances')
-                            ->where('store_id', $storeId)
-                            ->whereIn('store_item_id', $validIdList)
-                            ->get(['store_item_id', 'on_hand', 'reserved']);
-
-                        foreach ($balRows as $bal) {
-                            $candidateAvailableQty[(string) $bal->store_item_id] = max(
-                                0.0,
-                                (float) $bal->on_hand - (float) ($bal->reserved ?? 0)
-                            );
-                        }
-                    }
-                }
+                $eligibleMap = $this->loadEligibleCandidateMeta(
+                    $tenantId,
+                    $storeId,
+                    $normalizedChannel,
+                    $candidateIds,
+                );
 
                 foreach ($orderedMatchedRules as $rule) {
                     if (count($selectedOrder) >= $limit) {
@@ -317,11 +290,10 @@ class RecommendationResolver
                         if (isset($cartSet[$rawSuggested]) || isset($selectedMeta[$rawSuggested])) {
                             continue;
                         }
-                        if (! array_key_exists($rawSuggested, $validAvailableMap)) {
+                        if (! isset($eligibleMap[$rawSuggested])) {
                             continue;
                         }
-                        $tracksStock = $validAvailableMap[$rawSuggested];
-                        if ($hideOutOfStock && $tracksStock && ($candidateAvailableQty[$rawSuggested] ?? 0.0) <= 0.0) {
+                        if ($hideOutOfStock && ! $eligibleMap[$rawSuggested]['in_stock']) {
                             continue;
                         }
 
@@ -359,6 +331,7 @@ class RecommendationResolver
             $historyCandidates = $this->rankOrderHistoryCandidates(
                 $tenantId,
                 $storeId,
+                $normalizedChannel,
                 $cleanCartIds,
                 $excludeSet,
                 $remaining,
@@ -389,6 +362,7 @@ class RecommendationResolver
                 $legacyIds = $this->resolveLegacyPopularFallbackIds(
                     $tenantId,
                     $storeId,
+                    $normalizedChannel,
                     $excludeSet,
                     $legacyNeeded,
                 );
@@ -613,6 +587,88 @@ class RecommendationResolver
     }
 
     /**
+     * Filter candidate store item IDs using the canonical eligibility rules shared across
+     * Tier 1 (manual rules), Tier 2 (90-day order/sale history), and Tier 3 (legacy popular):
+     * active + available + not deleted, channel visibility (`online_visible = true` on `online`,
+     * `kiosk_visible !== false` on `kiosk`), and live `stock_balances` (`on_hand - reserved > 0`
+     * whenever `track_stock = true`).
+     *
+     * @param  list<string>  $candidateIds
+     * @return array<string, array{track_stock: bool, available_qty: float, in_stock: bool}>
+     */
+    private function loadEligibleCandidateMeta(
+        string $tenantId,
+        string $storeId,
+        string $channel,
+        array $candidateIds,
+    ): array {
+        if ($candidateIds === []) {
+            return [];
+        }
+
+        $query = DB::table('store_items')
+            ->where('tenant_id', $tenantId)
+            ->where('store_id', $storeId)
+            ->whereNull('deleted_at')
+            ->where('is_available', true)
+            ->where('status', 'active')
+            ->whereIn('id', $candidateIds);
+
+        if ($channel === 'online' && Schema::hasColumn('store_items', 'online_visible')) {
+            $query->where('online_visible', true);
+        }
+
+        $validRows = $query->get(['id', 'track_stock', 'details']);
+        if ($validRows->isEmpty()) {
+            return [];
+        }
+
+        $trackStockById = [];
+        $validIdList = [];
+        foreach ($validRows as $vRow) {
+            if ($channel === 'kiosk') {
+                $details = $this->decodeJsonArray($vRow->details);
+                if (($details['kiosk_visible'] ?? true) === false) {
+                    continue;
+                }
+            }
+            $vid = (string) $vRow->id;
+            $trackStockById[$vid] = (bool) ($vRow->track_stock ?? true);
+            $validIdList[] = $vid;
+        }
+
+        if ($validIdList === []) {
+            return [];
+        }
+
+        $availableQtyById = [];
+        $balRows = DB::table('stock_balances')
+            ->where('store_id', $storeId)
+            ->whereIn('store_item_id', $validIdList)
+            ->get(['store_item_id', 'on_hand', 'reserved']);
+
+        foreach ($balRows as $bal) {
+            $availableQtyById[(string) $bal->store_item_id] = max(
+                0.0,
+                (float) $bal->on_hand - (float) ($bal->reserved ?? 0)
+            );
+        }
+
+        $eligible = [];
+        foreach ($validIdList as $vid) {
+            $tracksStock = $trackStockById[$vid];
+            $availQty = $availableQtyById[$vid] ?? 0.0;
+            $eligible[$vid] = [
+                'track_stock' => $tracksStock,
+                'available_qty' => $availQty,
+                'in_stock' => ! $tracksStock || $availQty > 0.0,
+            ];
+        }
+
+        return $eligible;
+    }
+
+    /**
      * Rank available store_items from 90-day order_lines & sale_lines history
      * (co-purchased with cart items ranked ahead of overall best-sellers).
      *
@@ -623,6 +679,7 @@ class RecommendationResolver
     private function rankOrderHistoryCandidates(
         string $tenantId,
         string $storeId,
+        string $channel,
         array $cartItemIds,
         array $excludeSet,
         int $limit,
@@ -762,20 +819,11 @@ class RecommendationResolver
             return [];
         }
 
-        $validIds = DB::table('store_items')
-            ->where('tenant_id', $tenantId)
-            ->where('store_id', $storeId)
-            ->whereNull('deleted_at')
-            ->where('is_available', true)
-            ->where('status', 'active')
-            ->whereIn('id', $allCandidateIds)
-            ->pluck('id')
-            ->map(static fn ($id): string => (string) $id)
-            ->all();
+        $eligibleMap = $this->loadEligibleCandidateMeta($tenantId, $storeId, $channel, $allCandidateIds);
 
         $ranked = [];
-        foreach ($validIds as $vid) {
-            if (isset($excludeSet[$vid])) {
+        foreach ($eligibleMap as $vid => $meta) {
+            if (isset($excludeSet[$vid]) || ! $meta['in_stock']) {
                 continue;
             }
             $ranked[] = [
@@ -816,6 +864,7 @@ class RecommendationResolver
     private function resolveLegacyPopularFallbackIds(
         string $tenantId,
         string $storeId,
+        string $channel,
         array $excludeSet,
         int $limit,
     ): array {
@@ -832,12 +881,16 @@ class RecommendationResolver
             ->where('status', 'active')
             ->whereNotNull('details');
 
+        if ($channel === 'online' && Schema::hasColumn('store_items', 'online_visible')) {
+            $query->where('online_visible', true);
+        }
+
         if ($hasSortOrder) {
             $query->orderBy('sort_order');
         }
         $rows = $query->orderBy('sku')->limit(300)->get(['id', 'details', 'sku']);
 
-        $popular = [];
+        $popularCandidates = [];
         foreach ($rows as $row) {
             $id = (string) $row->id;
             if (isset($excludeSet[$id])) {
@@ -847,7 +900,7 @@ class RecommendationResolver
             if (empty($details['is_popular']) && empty($details['featured'])) {
                 continue;
             }
-            $popular[] = [
+            $popularCandidates[] = [
                 'id' => $id,
                 'rank' => isset($details['popular_rank']) && is_numeric($details['popular_rank'])
                     ? (int) $details['popular_rank']
@@ -855,6 +908,22 @@ class RecommendationResolver
                 'sku' => (string) $row->sku,
             ];
         }
+
+        if ($popularCandidates === []) {
+            return [];
+        }
+
+        $eligibleMap = $this->loadEligibleCandidateMeta(
+            $tenantId,
+            $storeId,
+            $channel,
+            array_column($popularCandidates, 'id'),
+        );
+
+        $popular = array_values(array_filter(
+            $popularCandidates,
+            static fn (array $entry): bool => isset($eligibleMap[$entry['id']]) && $eligibleMap[$entry['id']]['in_stock'],
+        ));
 
         usort($popular, static function (array $a, array $b): int {
             if ($a['rank'] !== $b['rank']) {

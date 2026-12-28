@@ -23,6 +23,7 @@ enum ErrorCode: string
     case PERMISSION_BRANCH_DENIED = 'permission.branch_denied';
 
     case VALIDATION_FAILED = 'validation.failed';
+    case PAYLOAD_TOO_LARGE = 'payload.too_large';
     case CSRF_MISMATCH = 'csrf.mismatch';
     case RESOURCE_NOT_FOUND = 'resource.not_found';
     case HTTP_METHOD_NOT_ALLOWED = 'http.method_not_allowed';
@@ -62,6 +63,7 @@ enum ErrorCode: string
             self::CONFLICT_IDEMPOTENCY_MISMATCH, self::CONFLICT_IDEMPOTENCY_IN_PROGRESS,
             self::CONFLICT_STALE_VERSION, self::CONFLICT_ALREADY_DECIDED,
             self::SLOT_FULL => 409,
+            self::PAYLOAD_TOO_LARGE => 413,
             self::CSRF_MISMATCH => 419,
             self::VALIDATION_FAILED, self::AUTH_INVALID_CODE, self::AUTH_INVALID_PIN,
             self::CONFLICT_FULLY_REFUNDED, self::BATCH_RECALLED, self::PICK_RULE_UNSET,

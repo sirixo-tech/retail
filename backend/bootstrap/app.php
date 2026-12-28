@@ -34,6 +34,7 @@ use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Http\Exceptions\PostTooLargeException;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
@@ -226,6 +227,16 @@ $app = Application::configure(basePath: dirname(__DIR__))
             }
         });
 
+        $exceptions->render(function (PostTooLargeException $e, Request $request) {
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error(
+                    ErrorCode::PAYLOAD_TOO_LARGE,
+                    'Upload exceeds server POST limit. Use chunked upload or raise PHP post_max_size / upload_max_filesize.',
+                    413,
+                );
+            }
+        });
+
         $exceptions->render(function (ThrottleRequestsException $e, Request $request) {
             if ($request->is('api/*') || $request->expectsJson()) {
                 $response = ApiResponse::error(
@@ -249,6 +260,7 @@ $app = Application::configure(basePath: dirname(__DIR__))
                     403 => ErrorCode::PERMISSION_DENIED,
                     404 => ErrorCode::RESOURCE_NOT_FOUND,
                     405 => ErrorCode::HTTP_METHOD_NOT_ALLOWED,
+                    413 => ErrorCode::PAYLOAD_TOO_LARGE,
                     419 => ErrorCode::CSRF_MISMATCH,
                     429 => ErrorCode::RATE_LIMIT_EXCEEDED,
                     503 => ErrorCode::PLATFORM_MAINTENANCE,
