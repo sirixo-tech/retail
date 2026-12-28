@@ -2,12 +2,14 @@ import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/fly_to_cart.dart';
 import '../core/formatters.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import '../core/user_toast.dart';
 import '../state/app_state.dart';
 import 'taza_animations.dart' show tazaIsTestBinding;
+import 'taza_glass.dart';
 
 export 'taza_animations.dart' show tazaIsTestBinding;
 
@@ -353,7 +355,7 @@ class AnimatedAddStepper extends StatelessWidget {
   }
 }
 
-/// Warm cream Taza shimmer loading placeholder (never cold grey spinners!).
+/// Crisp left-to-right metallic shimmer sweep placeholder on neutral surfaces.
 class TazaShimmerBox extends StatefulWidget {
   const TazaShimmerBox({
     super.key,
@@ -379,10 +381,10 @@ class _TazaShimmerBoxState extends State<TazaShimmerBox>
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1300),
+      duration: const Duration(milliseconds: 1350),
     );
     if (!tazaIsTestBinding()) {
-      _ctrl.repeat(reverse: true);
+      _ctrl.repeat();
     }
   }
 
@@ -395,20 +397,26 @@ class _TazaShimmerBoxState extends State<TazaShimmerBox>
   @override
   Widget build(BuildContext context) {
     final taza = context.taza;
+    final baseColor =
+        taza.isDark ? const Color(0xFF1E222A) : const Color(0xFFECEFF3);
+    final highlightColor =
+        taza.isDark ? const Color(0xFF2B313D) : const Color(0xFFFAFBFC);
+
     return AnimatedBuilder(
       animation: _ctrl,
       builder: (_, _) {
-        final color = Color.lerp(
-          taza.pastelLinen,
-          taza.canvas,
-          0.35 + _ctrl.value * 0.45,
-        );
+        final slide = -1.6 + (_ctrl.value * 3.2);
         return Container(
           width: widget.width,
           height: widget.height,
           decoration: BoxDecoration(
-            color: color,
             borderRadius: BorderRadius.circular(widget.borderRadius),
+            gradient: LinearGradient(
+              begin: Alignment(slide - 0.8, -0.25),
+              end: Alignment(slide + 0.8, 0.25),
+              colors: [baseColor, highlightColor, baseColor],
+              stops: const [0.15, 0.5, 0.85],
+            ),
           ),
         );
       },
@@ -422,30 +430,16 @@ Future<bool> showStoreSwitchDialog(
   required String currentStoreName,
   required String newStoreName,
 }) async {
-  final result = await showDialog<bool>(
+  final result = await showTazaModalDialog<bool>(
     context: context,
-    builder: (ctx) {
-      return AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Switch store & clear cart?',
-          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
-        ),
-        content: Text(
-          'Your cart currently has items from $currentStoreName. Switching to $newStoreName will clear your current cart so your order delivers cleanly from one store.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Keep Current Cart'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Switch & Clear Cart'),
-          ),
-        ],
-      );
-    },
+    title: 'Switch store & clear cart?',
+    subtitle:
+        'Your cart currently has items from $currentStoreName. Switching to $newStoreName will clear your current cart so your order delivers cleanly from one store.',
+    icon: Icons.storefront_rounded,
+    cancelLabel: 'Keep Current Cart',
+    confirmLabel: 'Switch & Clear Cart',
+    cancelResult: false,
+    confirmResult: true,
   );
   return result == true;
 }
@@ -470,40 +464,58 @@ class EmptyStateView extends StatelessWidget {
   Widget build(BuildContext context) {
     final taza = context.taza;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: taza.peachSoft,
-                shape: BoxShape.circle,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 380),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 78,
+                height: 78,
+                decoration: BoxDecoration(
+                  color: taza.highlightTile,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: taza.border, width: 1.2),
+                ),
+                child: Icon(icon, size: 32, color: taza.brand),
               ),
-              child: Icon(icon, size: 32, color: taza.brand),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            if (ctaLabel != null && onCtaPressed != null) ...[
-              const SizedBox(height: 20),
-              FilledButton(
-                onPressed: onCtaPressed,
-                child: Text(ctaLabel!),
+              const SizedBox(height: 18),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TazaType.sectionTitle(size: 19, color: taza.ink),
               ),
+              const SizedBox(height: 8),
+              Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: AppTheme.fontFamily,
+                  fontSize: 13.5,
+                  height: 1.45,
+                  color: taza.inkMuted,
+                ),
+              ),
+              if (ctaLabel != null && onCtaPressed != null) ...[
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: onCtaPressed,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: taza.brand,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(150, 46),
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(ctaLabel!),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -677,12 +689,12 @@ Future<void> showTazaVariantPickerSheet(
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(ctx).size.height * 0.72,
             ),
-            child: Material(
-              color: taza.surface,
+            child: TazaGlassSurface(
               borderRadius:
                   const BorderRadius.vertical(top: Radius.circular(24)),
-              clipBehavior: Clip.antiAlias,
-              child: Padding(
+              child: Material(
+                color: Colors.transparent,
+                child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 26),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -824,35 +836,46 @@ Future<void> showTazaVariantPickerSheet(
                                       ),
                                     ),
                                     const SizedBox(width: 8),
-                                    AnimatedAddStepper(
-                                      key: Key('variant_sheet_add_${v.label}'),
-                                      qty: qty,
-                                      inStock: v.inStock,
-                                      onAdd: () async {
-                                        final ok = await addItemWithStoreGuard(
-                                          context: ctx,
-                                          appState: state,
-                                          item: variantItem,
-                                          store: store,
+                                    Builder(
+                                      builder: (btnCtx) {
+                                        final addBtnKey = GlobalKey();
+                                        return AnimatedAddStepper(
+                                          key: Key('variant_sheet_add_${v.label}'),
+                                          sourceKey: addBtnKey,
+                                          qty: qty,
+                                          inStock: v.inStock,
+                                          onAdd: () async {
+                                            final ok = await addItemWithStoreGuard(
+                                              context: ctx,
+                                              appState: state,
+                                              item: variantItem,
+                                              store: store,
+                                            );
+                                            if (ok && btnCtx.mounted) {
+                                              FlyToCartAnimator.launch(
+                                                btnCtx,
+                                                sourceKey: addBtnKey,
+                                                accentColor: TazaColors.emeraldCart,
+                                              );
+                                              UserToast.success(
+                                                'Added ${v.label} to cart',
+                                              );
+                                            }
+                                          },
+                                          onIncrement: () {
+                                            final cap = variantItem.maxOrderQty;
+                                            if (cap != null && qty >= cap) {
+                                              UserToast.warning(
+                                                'Only $cap available in stock',
+                                              );
+                                              return;
+                                            }
+                                            state.addToCart(variantItem, store);
+                                          },
+                                          onDecrement: () {
+                                            state.decrementItem(v.itemId);
+                                          },
                                         );
-                                        if (ok) {
-                                          UserToast.success(
-                                            'Added ${v.label} to cart',
-                                          );
-                                        }
-                                      },
-                                      onIncrement: () {
-                                        final cap = variantItem.maxOrderQty;
-                                        if (cap != null && qty >= cap) {
-                                          UserToast.warning(
-                                            'Only $cap available in stock',
-                                          );
-                                          return;
-                                        }
-                                        state.addToCart(variantItem, store);
-                                      },
-                                      onDecrement: () {
-                                        state.decrementItem(v.itemId);
                                       },
                                     ),
                                   ],
@@ -865,6 +888,7 @@ Future<void> showTazaVariantPickerSheet(
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           );

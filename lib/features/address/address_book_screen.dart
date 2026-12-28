@@ -7,6 +7,7 @@ import '../../core/theme.dart';
 import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
+import '../../widgets/taza_glass.dart';
 
 /// Taza Delivery Location Picker & Saved Address Book
 /// - Live Google Maps / OSM proxy address autocomplete (`/api/v1/public/maps/autocomplete`
@@ -211,9 +212,13 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
-        children: [
+      body: RefreshIndicator(
+        color: taza.brand,
+        onRefresh: state.refreshAddresses,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+          children: [
           // Live Maps Proxy Autocomplete Search Box
           TextField(
             key: const Key('address_maps_autocomplete_input'),
@@ -451,8 +456,38 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                             ],
                           ),
                         ),
-                        PopupMenuButton<String>(
-                          onSelected: (action) async {
+                        IconButton(
+                          key: Key('address_actions_${addr.id}'),
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            color: taza.inkMuted,
+                          ),
+                          onPressed: () async {
+                            final action = await showTazaActionSheet<String>(
+                              context: context,
+                              title: addr.label,
+                              subtitle: addr.formattedLine,
+                              actions: [
+                                const TazaSheetAction(
+                                  value: 'edit',
+                                  label: 'Edit address',
+                                  icon: Icons.edit_outlined,
+                                ),
+                                if (!addr.isDefault)
+                                  const TazaSheetAction(
+                                    value: 'default',
+                                    label: 'Set as Default',
+                                    icon: Icons.check_circle_outline_rounded,
+                                  ),
+                                const TazaSheetAction(
+                                  value: 'delete',
+                                  label: 'Delete address',
+                                  icon: Icons.delete_outline_rounded,
+                                  isDestructive: true,
+                                ),
+                              ],
+                            );
+                            if (action == null || !context.mounted) return;
                             if (action == 'edit') {
                               await _openAddressForm(existing: addr);
                             } else if (action == 'default') {
@@ -476,23 +511,6 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                               }
                             }
                           },
-                          itemBuilder: (_) => [
-                            const PopupMenuItem(
-                              value: 'edit',
-                              child: Text('Edit'),
-                            ),
-                            const PopupMenuItem(
-                              value: 'default',
-                              child: Text('Set as Default'),
-                            ),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: Text(
-                                'Delete',
-                                style: TextStyle(color: taza.dealRed),
-                              ),
-                            ),
-                          ],
                         ),
                       ],
                     ),
@@ -501,6 +519,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
               );
             }),
         ],
+      ),
       ),
     );
   }

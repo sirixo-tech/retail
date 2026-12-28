@@ -286,7 +286,8 @@ class GoogleAuthConfig {
       fallback: false,
     );
     final appleEnabled = _asBool(
-      json['apple_enabled_for_customers'] ??
+      json['apple_login_enabled'] ??
+          json['apple_enabled_for_customers'] ??
           json['enable_apple'] ??
           json['apple_sign_in_enabled'],
       fallback: false,
@@ -302,29 +303,271 @@ class GoogleAuthConfig {
   }
 }
 
-/// Platform-wide login & registration toggles configured by Super Admin
+/// Platform & shopper visual appearance configuration (`user_app_appearance`).
+/// Defaults strictly preserve the present Classic + Inter look until changed
+/// in Super Admin (`/public/auth/methods` & `/public/brand`) or toggled locally
+/// by the shopper when `allowUserOverride == true`.
+class AppAppearanceConfig {
+  const AppAppearanceConfig({
+    this.uiStyle = 'classic',
+    this.fontPreset = 'inter',
+    this.allowUserOverride = true,
+  });
+
+  static const AppAppearanceConfig classicDefault = AppAppearanceConfig();
+
+  static const Set<String> validUiStyles = {'classic', 'liquid_glass'};
+  static const Set<String> validFontPresets = {
+    'inter',
+    'plus_jakarta',
+    'dm_sans',
+    'sf_pro_system',
+  };
+
+  final String uiStyle;
+  final String fontPreset;
+  final bool allowUserOverride;
+
+  bool get isLiquidGlass => uiStyle == 'liquid_glass';
+
+  AppAppearanceConfig copyWith({
+    String? uiStyle,
+    String? fontPreset,
+    bool? allowUserOverride,
+  }) {
+    return AppAppearanceConfig(
+      uiStyle: uiStyle ?? this.uiStyle,
+      fontPreset: fontPreset ?? this.fontPreset,
+      allowUserOverride: allowUserOverride ?? this.allowUserOverride,
+    );
+  }
+
+  factory AppAppearanceConfig.fromJson(Map<String, dynamic> json) {
+    final rawStyle = (_asStr(json['ui_style']) ?? 'classic').toLowerCase();
+    final uiStyle = validUiStyles.contains(rawStyle) ? rawStyle : 'classic';
+    final rawFont = (_asStr(json['font_preset']) ?? 'inter').toLowerCase();
+    final fontPreset =
+        validFontPresets.contains(rawFont) ? rawFont : 'inter';
+    final allowOverride = _asBool(
+      json['allow_user_override'],
+      fallback: true,
+    );
+    return AppAppearanceConfig(
+      uiStyle: uiStyle,
+      fontPreset: fontPreset,
+      allowUserOverride: allowOverride,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'ui_style': uiStyle,
+        'font_preset': fontPreset,
+        'allow_user_override': allowUserOverride,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is AppAppearanceConfig &&
+            other.uiStyle == uiStyle &&
+            other.fontPreset == fontPreset &&
+            other.allowUserOverride == allowUserOverride);
+  }
+
+  @override
+  int get hashCode => Object.hash(uiStyle, fontPreset, allowUserOverride);
+}
+
+/// Public platform brand & appearance payload (`GET /api/v1/public/brand`).
+class PublicBrandConfig {
+  const PublicBrandConfig({
+    this.brandName,
+    this.logoUrl,
+    this.primaryColorHex,
+    this.userAppAppearance = AppAppearanceConfig.classicDefault,
+  });
+
+  final String? brandName;
+  final String? logoUrl;
+  final String? primaryColorHex;
+  final AppAppearanceConfig userAppAppearance;
+
+  factory PublicBrandConfig.fromJson(
+    Map<String, dynamic> json, {
+    String? baseUrl,
+  }) {
+    final rawAppearance = _asMap(json['user_app_appearance']);
+    return PublicBrandConfig(
+      brandName: _asStr(json['brand_name']) ??
+          _asStr(json['name']) ??
+          _asStr(json['platform_name']),
+      logoUrl: resolveMediaUrl(_asStr(json['logo_url']), baseUrl),
+      primaryColorHex:
+          _asStr(json['primary_color']) ?? _asStr(json['accent_color']),
+      userAppAppearance: rawAppearance.isEmpty
+          ? AppAppearanceConfig.classicDefault
+          : AppAppearanceConfig.fromJson(rawAppearance),
+    );
+  }
+}
+
+/// Shopper-specific auth availability (`GET /api/v1/public/shopper/auth/config`).
+class ShopperAuthConfig {
+  const ShopperAuthConfig({
+    this.smsOtpEnabled = true,
+    this.phoneOtp = true,
+    this.emailLoginEnabled = true,
+    this.googleLoginEnabled = false,
+    this.appleLoginEnabled = false,
+    this.appleClientId,
+  });
+
+  final bool smsOtpEnabled;
+  final bool phoneOtp;
+  final bool emailLoginEnabled;
+  final bool googleLoginEnabled;
+  final bool appleLoginEnabled;
+  final String? appleClientId;
+
+  factory ShopperAuthConfig.fromJson(Map<String, dynamic> json) {
+    final phoneOtp = _asBool(json['phone_otp'], fallback: true);
+    return ShopperAuthConfig(
+      smsOtpEnabled: _asBool(json['sms_otp_enabled'], fallback: phoneOtp),
+      phoneOtp: phoneOtp,
+      emailLoginEnabled: _asBool(
+        json['email_login_enabled'] ?? json['email_password'],
+        fallback: true,
+      ),
+      googleLoginEnabled:
+          _asBool(json['google_login_enabled'], fallback: false),
+      appleLoginEnabled: _asBool(json['apple_login_enabled'], fallback: false),
+      appleClientId: _asStr(json['apple_client_id']),
+    );
+  }
+}
+
+/// Result returned from `POST /api/v1/public/shopper/otp/request`.
+class OtpRequestResult {
+  const OtpRequestResult({
+    this.devOtp,
+    this.isFirebaseMode = false,
+    this.status = 'sent',
+    this.firebaseConfig,
+  });
+
+  final String? devOtp;
+  final bool isFirebaseMode;
+  final String status;
+  final Map<String, dynamic>? firebaseConfig;
+
+  factory OtpRequestResult.fromJson(Map<String, dynamic> json) {
+    final status = (_asStr(json['status']) ?? 'sent').toLowerCase();
+    final fbMap = _asMap(json['firebase']);
+    final isFirebase =
+        status == 'firebase' || _asBool(fbMap['active'], fallback: false);
+    return OtpRequestResult(
+      devOtp: _asStr(json['debug_otp']) ?? _asStr(json['otp']),
+      isFirebaseMode: isFirebase,
+      status: status,
+      firebaseConfig: fbMap.isEmpty ? null : fbMap,
+    );
+  }
+}
+
+/// Store-level public automatic promotion (`GET /api/v1/public/stores/{slug}/promotions`).
+class StorePromotion {
+  const StorePromotion({
+    required this.id,
+    required this.name,
+    this.description,
+    this.promoType = 'discount',
+    this.autoApplied = true,
+    this.buyScope = 'all',
+    this.buyTargetIds = const [],
+    this.minCartPaise = 0,
+    this.maxDiscountPaise,
+    this.discountType,
+    this.discountAmountPaise,
+  });
+
+  final String id;
+  final String name;
+  final String? description;
+  final String promoType;
+  final bool autoApplied;
+  final String buyScope;
+  final List<String> buyTargetIds;
+  final int minCartPaise;
+  final int? maxDiscountPaise;
+  final String? discountType;
+  final int? discountAmountPaise;
+
+  bool appliesToItem(String itemId) {
+    if (buyScope == 'all' || buyScope == 'cart' || buyTargetIds.isEmpty) {
+      return true;
+    }
+    return buyTargetIds.contains(itemId);
+  }
+
+  factory StorePromotion.fromJson(Map<String, dynamic> json) {
+    return StorePromotion(
+      id: _asStr(json['id']) ?? 'promo',
+      name: _asStr(json['name']) ?? 'Special Offer',
+      description: _asStr(json['description']),
+      promoType: _asStr(json['promo_type']) ?? 'discount',
+      autoApplied: _asBool(json['auto_applied'], fallback: true),
+      buyScope: (_asStr(json['buy_scope']) ?? 'all').toLowerCase(),
+      buyTargetIds: _asStringList(json['buy_target_ids']),
+      minCartPaise: _asInt(json['min_cart_paise']) ?? 0,
+      maxDiscountPaise: _asInt(json['max_discount_paise']),
+      discountType: _asStr(json['discount_type']),
+      discountAmountPaise: _asInt(json['discount_amount_paise']),
+    );
+  }
+}
+
+/// Platform-wide login, registration & appearance toggles configured by Super Admin
 /// (`GET /api/v1/public/auth/methods`). Defaults fail-open so offline startup
 /// never leaves the login screen blank.
 class PublicAuthMethods {
   const PublicAuthMethods({
     this.emailPassword = true,
     this.phoneOtp = true,
+    this.smsOtpEnabled = true,
+    this.firebasePhoneAuthEnabled = false,
     this.allowRegistration = true,
     this.requireEmailVerification = false,
     this.requireAdminApproval = false,
+    this.userAppAppearance = AppAppearanceConfig.classicDefault,
   });
 
   final bool emailPassword;
   final bool phoneOtp;
+  final bool smsOtpEnabled;
+  final bool firebasePhoneAuthEnabled;
   final bool allowRegistration;
   final bool requireEmailVerification;
   final bool requireAdminApproval;
+  final AppAppearanceConfig userAppAppearance;
 
   factory PublicAuthMethods.fromJson(Map<String, dynamic> json) {
+    final phoneOtp = _asBool(json['phone_otp'], fallback: true);
+    final rawAppearance = _asMap(json['user_app_appearance']);
     return PublicAuthMethods(
       emailPassword: _asBool(json['email_password'], fallback: true),
-      phoneOtp: _asBool(json['phone_otp'], fallback: true),
-      allowRegistration: _asBool(json['allow_registration'], fallback: true),
+      phoneOtp: phoneOtp,
+      smsOtpEnabled: _asBool(
+        json['sms_otp_enabled'] ?? json['sms_gateway_active'],
+        fallback: phoneOtp,
+      ),
+      firebasePhoneAuthEnabled: _asBool(
+        json['firebase_phone_auth_enabled'],
+        fallback: false,
+      ),
+      allowRegistration: _asBool(
+        json['allow_registration'] ?? json['allow_self_registration'],
+        fallback: true,
+      ),
       requireEmailVerification: _asBool(
         json['require_email_verification'],
         fallback: false,
@@ -333,6 +576,9 @@ class PublicAuthMethods {
         json['require_admin_approval'],
         fallback: false,
       ),
+      userAppAppearance: rawAppearance.isEmpty
+          ? AppAppearanceConfig.classicDefault
+          : AppAppearanceConfig.fromJson(rawAppearance),
     );
   }
 }
@@ -2660,6 +2906,7 @@ const Set<String> _kCancelledOrFailedStatuses = {
   'voided',
   'delivery_failed',
   'failed',
+  'expired',
 };
 
 const Set<String> _kPaidPaymentStatuses = {
@@ -2671,40 +2918,59 @@ const Set<String> _kPaidPaymentStatuses = {
 bool isOrderStatusDelivered(String raw) =>
     _kDeliveredStatuses.contains(raw.trim().toLowerCase());
 
-bool isOrderStatusCancelledOrFailed(String raw) =>
-    _kCancelledOrFailedStatuses.contains(raw.trim().toLowerCase());
+bool isOrderStatusCancelledOrFailed(String raw, {String? deliveryStatus}) {
+  final s = raw.trim().toLowerCase();
+  final ds = deliveryStatus?.trim().toLowerCase();
+  if (ds == 'failed' || ds == 'delivery_failed') return true;
+  return _kCancelledOrFailedStatuses.contains(s);
+}
 
-bool isOrderStatusTerminal(String raw) {
+bool isOrderStatusTerminal(String raw, {String? deliveryStatus}) {
   final s = raw.trim().toLowerCase();
   return _kDeliveredStatuses.contains(s) ||
-      _kCancelledOrFailedStatuses.contains(s);
+      isOrderStatusCancelledOrFailed(s, deliveryStatus: deliveryStatus);
 }
 
 bool isPaymentStatusPaid(String raw) =>
     _kPaidPaymentStatuses.contains(raw.trim().toLowerCase());
 
+/// Unified 5-step progress index matching Storefront 1:1:
+/// -1 = terminal negative (`cancelled` / `rejected` / `voided` / `delivery_failed` / `expired`)
+///  0 = Placed (`awaiting_payment` / `placed` / `pending`)
+///  1 = Confirmed (`accepted` / `confirmed`)
+///  2 = Packing (`packing` / `picking` / `preparing` / `packed` / `ready` / `ready_for_pickup` / `partner_assigned`)
+///  3 = On the way (`out_for_delivery` / `dispatched` / `in_transit` / `arrived`)
+///  4 = Delivered (`delivered` / `completed` / `picked_up`)
 int resolveOrderStageIndex(String rawStatus, {String? deliveryStatus}) {
   final s = rawStatus.trim().toLowerCase();
   final ds = deliveryStatus?.trim().toLowerCase();
-  if (_kDeliveredStatuses.contains(s) || s == 'arrived' || ds == 'arrived') {
-    return 3;
+  if (isOrderStatusCancelledOrFailed(s, deliveryStatus: ds)) {
+    return -1;
+  }
+  if (_kDeliveredStatuses.contains(s)) {
+    return 4;
   }
   if (s == 'out_for_delivery' ||
       s == 'dispatched' ||
       s == 'in_transit' ||
-      s == 'assigned' ||
-      s == 'partner_assigned' ||
+      s == 'arrived' ||
       ds == 'out_for_delivery' ||
-      ds == 'partner_assigned' ||
-      ds == 'assigned') {
-    return 2;
+      ds == 'arrived') {
+    return 3;
   }
   if (s == 'picking' ||
       s == 'packing' ||
       s == 'preparing' ||
       s == 'packed' ||
       s == 'ready' ||
-      s == 'ready_for_pickup') {
+      s == 'ready_for_pickup' ||
+      s == 'partner_assigned' ||
+      s == 'assigned' ||
+      ds == 'partner_assigned' ||
+      ds == 'assigned') {
+    return 2;
+  }
+  if (s == 'accepted' || s == 'confirmed') {
     return 1;
   }
   return 0;
@@ -2713,29 +2979,30 @@ int resolveOrderStageIndex(String rawStatus, {String? deliveryStatus}) {
 String _humanStatus(String raw, {String? deliveryStatus}) {
   final s = raw.trim().toLowerCase();
   final ds = deliveryStatus?.trim().toLowerCase();
-  if (ds == 'arrived' && !isOrderStatusTerminal(s)) {
+  if (s == 'delivery_failed' || ds == 'failed' || ds == 'delivery_failed') {
+    return 'Delivery Failed';
+  }
+  if (s == 'expired') {
+    return 'Order Expired';
+  }
+  if (ds == 'arrived' && !isOrderStatusTerminal(s, deliveryStatus: ds)) {
     return 'Rider Arrived';
   }
   return switch (s) {
     'awaiting_payment' => 'Awaiting Payment',
-    'pending' || 'placed' || 'confirmed' || 'accepted' => 'Order Placed',
-    'picking' ||
-    'packing' ||
-    'preparing' ||
-    'packed' ||
-    'ready' ||
-    'ready_for_pickup' =>
-      'Packing your items',
-    'partner_assigned' ||
-    'assigned' ||
-    'dispatched' ||
-    'out_for_delivery' ||
-    'in_transit' =>
-      'On the way',
+    'pending' || 'placed' => 'Order Placed',
+    'confirmed' || 'accepted' => 'Order Confirmed',
+    'picking' || 'packing' || 'preparing' || 'packed' => 'Packing your items',
+    'ready' => 'Ready for Dispatch',
+    'ready_for_pickup' => 'Ready for Pickup',
+    'partner_assigned' || 'assigned' => 'Partner Assigned',
+    'dispatched' || 'out_for_delivery' || 'in_transit' => 'On the way',
     'arrived' => 'Rider Arrived',
-    'delivered' || 'completed' || 'picked_up' => 'Delivered',
+    'picked_up' => 'Picked Up',
+    'delivered' || 'completed' => 'Delivered',
     'delivery_failed' || 'failed' => 'Delivery Failed',
-    'rejected' => 'Order Rejected',
+    'expired' => 'Order Expired',
+    'rejected' => 'Order Declined',
     'cancelled' || 'voided' => 'Cancelled',
     _ => s.replaceAll('_', ' ').toUpperCase(),
   };
@@ -2800,13 +3067,15 @@ class OrderSummary {
   final List<OrderLineSummary> lines;
   final String? returnStatus;
 
-  bool get isTerminal => isOrderStatusTerminal(status);
+  bool get isTerminal =>
+      isOrderStatusTerminal(status, deliveryStatus: deliveryStatus);
 
   bool get isActive => !isTerminal;
 
   bool get isDelivered => isOrderStatusDelivered(status);
 
-  bool get isCancelledOrFailed => isOrderStatusCancelledOrFailed(status);
+  bool get isCancelledOrFailed =>
+      isOrderStatusCancelledOrFailed(status, deliveryStatus: deliveryStatus);
 
   bool get isPaid => isPaymentStatusPaid(paymentStatus);
 
@@ -3189,10 +3458,12 @@ class LiveOrderTrack {
   final List<OrderLineSummary> lines;
   final List<OrderTimelineEvent> timeline;
 
-  bool get isTerminal => isOrderStatusTerminal(status);
+  bool get isTerminal =>
+      isOrderStatusTerminal(status, deliveryStatus: deliveryStatus);
   bool get isActive => !isTerminal;
   bool get isDelivered => isOrderStatusDelivered(status);
-  bool get isCancelledOrFailed => isOrderStatusCancelledOrFailed(status);
+  bool get isCancelledOrFailed =>
+      isOrderStatusCancelledOrFailed(status, deliveryStatus: deliveryStatus);
   bool get isPaid => isPaymentStatusPaid(paymentStatus);
   bool get isPlaced => status.trim().toLowerCase() == 'placed';
 
@@ -3244,6 +3515,7 @@ class LiveOrderTrack {
         _asStr(json['address_line']) ??
         (snapAddressParts.isNotEmpty ? snapAddressParts.join(', ') : null);
     final rawStatus = _asStr(json['status']) ?? 'placed';
+    final rawDeliveryStatus = _asStr(json['delivery_status']);
     final parsedDriverName =
         _asStr(json['delivery_staff_name']) ?? _asStr(json['driver_name']);
     final parsedDriverPhone =
@@ -3255,7 +3527,11 @@ class LiveOrderTrack {
     final canCallDriver = json.containsKey('can_call_driver')
         ? _asBool(json['can_call_driver'], fallback: false)
         : (maskedCalling
-            ? (!isOrderStatusTerminal(rawStatus) && parsedDriverName != null)
+            ? (!isOrderStatusTerminal(
+                    rawStatus,
+                    deliveryStatus: rawDeliveryStatus,
+                  ) &&
+                parsedDriverName != null)
             : (parsedDriverPhone != null && parsedDriverPhone.isNotEmpty));
 
     return LiveOrderTrack(

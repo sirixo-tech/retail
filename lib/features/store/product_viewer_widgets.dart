@@ -12,9 +12,9 @@ class SelfXViewerColors {
   SelfXViewerColors._();
 
   static const Color cardLight = Color(0xFFFFFFFF);
-  static const Color cardDark = Color(0xFF1C1815);
-  static const Color stageLight = Color(0xFFF7F6F3);
-  static const Color stageDark = Color(0xFF26211D);
+  static const Color cardDark = Color(0xFF181B20);
+  static const Color stageLight = Color(0xFFF5F6F8);
+  static const Color stageDark = Color(0xFF1F232B);
 
   static Color cardSurface(TazaColorPalette taza) =>
       taza.isDark ? cardDark : cardLight;
@@ -81,6 +81,7 @@ class ProductImageGallery extends StatefulWidget {
     this.heroTag,
     this.pageViewKey,
     this.borderRadius = 18.0,
+    this.assignTestKeys = true,
   });
 
   final List<String> images;
@@ -89,6 +90,7 @@ class ProductImageGallery extends StatefulWidget {
   final String? heroTag;
   final Key? pageViewKey;
   final double borderRadius;
+  final bool assignTestKeys;
 
   @override
   State<ProductImageGallery> createState() => _ProductImageGalleryState();
@@ -169,7 +171,9 @@ class _ProductImageGalleryState extends State<ProductImageGallery> {
       mainAxisSize: MainAxisSize.min,
       children: [
         GestureDetector(
-          key: const Key('product_gallery_stage'),
+          key: widget.assignTestKeys
+              ? const Key('product_gallery_stage')
+              : null,
           onTap: images.isNotEmpty ? _openLightbox : null,
           child: Container(
             height: widget.height,
@@ -206,7 +210,9 @@ class _ProductImageGalleryState extends State<ProductImageGallery> {
                     right: 10,
                     bottom: 10,
                     child: GestureDetector(
-                      key: const Key('product_gallery_zoom_btn'),
+                      key: widget.assignTestKeys
+                          ? const Key('product_gallery_zoom_btn')
+                          : null,
                       onTap: _openLightbox,
                       child: Container(
                         padding: const EdgeInsets.all(6),
@@ -245,7 +251,9 @@ class _ProductImageGalleryState extends State<ProductImageGallery> {
                       ),
                       child: Text(
                         '${_pageIndex + 1}/${images.length}',
-                        key: const Key('product_gallery_counter'),
+                        key: widget.assignTestKeys
+                            ? const Key('product_gallery_counter')
+                            : null,
                         style: TazaType.badge(
                           size: 10,
                           color: taza.inkMuted,
@@ -261,7 +269,9 @@ class _ProductImageGalleryState extends State<ProductImageGallery> {
         if (images.length > 1) ...[
           const SizedBox(height: 10),
           Row(
-            key: const Key('product_gallery_dots'),
+            key: widget.assignTestKeys
+                ? const Key('product_gallery_dots')
+                : null,
             mainAxisAlignment: MainAxisAlignment.center,
             children: List.generate(images.length, (i) {
               final active = i == _pageIndex;
@@ -1226,6 +1236,8 @@ class ProductFixedPurchaseBar extends StatelessWidget {
     required this.onDecrement,
     required this.onMaxStockHit,
     this.useSafeAreaBottom = false,
+    this.showTaxCaption = false,
+    this.addSourceKey,
     this.barKey,
     this.priceKey,
     this.mrpKey,
@@ -1249,6 +1261,8 @@ class ProductFixedPurchaseBar extends StatelessWidget {
   final VoidCallback onDecrement;
   final VoidCallback onMaxStockHit;
   final bool useSafeAreaBottom;
+  final bool showTaxCaption;
+  final GlobalKey? addSourceKey;
 
   final Key? barKey;
   final Key? priceKey;
@@ -1294,7 +1308,7 @@ class ProductFixedPurchaseBar extends StatelessWidget {
           oosLabel,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: AppTheme.fontFamily,
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
@@ -1363,13 +1377,16 @@ class ProductFixedPurchaseBar extends StatelessWidget {
                     scale: anim.drive(CurveTween(curve: Curves.easeOutBack)),
                     child: FadeTransition(opacity: anim, child: child),
                   ),
-                  child: Text(
-                    '$cartQty',
-                    key: qtyTextKey ?? ValueKey('purchase_qty_$cartQty'),
-                    maxLines: 1,
-                    style: TazaType.price(
-                      size: 16,
-                      color: Colors.white,
+                  child: KeyedSubtree(
+                    key: ValueKey('purchase_qty_$cartQty'),
+                    child: Text(
+                      '$cartQty',
+                      key: qtyTextKey,
+                      maxLines: 1,
+                      style: TazaType.price(
+                        size: 16,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
@@ -1420,7 +1437,7 @@ class ProductFixedPurchaseBar extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
           ),
         ),
-        child: const Text(
+        child: Text(
           'ADD',
           style: TextStyle(
             fontFamily: AppTheme.fontFamily,
@@ -1502,7 +1519,7 @@ class ProductFixedPurchaseBar extends StatelessWidget {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 2),
                     ],
                     Wrap(
                       spacing: 6,
@@ -1528,12 +1545,28 @@ class ProductFixedPurchaseBar extends StatelessWidget {
                           ),
                       ],
                     ),
+                    if (showTaxCaption)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Text(
+                          'Inclusive of all taxes',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppTheme.fontFamily,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            color: taza.inkMuted,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
             ),
             const SizedBox(width: 12),
             SizedBox(
+              key: addSourceKey,
               width: 132,
               height: 46,
               child: AnimatedSwitcher(

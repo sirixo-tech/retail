@@ -5,13 +5,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
+import '../../core/error_humanizer.dart';
 import '../../core/formatters.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
+import '../../widgets/taza_animations.dart';
 import '../profile/about_us_screen.dart';
+import 'create_account_screen.dart';
+import 'email_sign_in_screen.dart';
 
 /// Taza Unified Global Shopper Auth (Exact Reference Images 1 & 2):
 /// - Step 1 (`Log in or sign up`): blush-cream hero with warm editorial grocery
@@ -195,8 +199,16 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() => _busy = true);
     try {
       final state = AppStateScope.of(context);
-      final debugOtp = await state.api.requestShopperOtp(phone);
+      final otpResult = await state.api.requestShopperOtp(phone);
       if (!mounted) return;
+      if (otpResult.isFirebaseMode) {
+        UserToast.info(
+          'SMS OTP uses Firebase Phone Verification on the web storefront. Please sign in with Email, Google, or Apple on mobile.',
+          title: 'Phone Verification',
+        );
+        return;
+      }
+      final debugOtp = otpResult.devOtp;
       _clearOtpBoxes();
       setState(() {
         _sentPhone = phone;
@@ -217,7 +229,7 @@ class _AuthScreenState extends State<AuthScreen> {
         UserToast.success('6-digit OTP sent to ${_formatIndianPhone(phone)}');
       }
     } catch (e) {
-      UserToast.error(e.toString());
+      UserToast.error(UserErrorHumanizer.humanize(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -359,12 +371,13 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  Future<void> _openEmailAuthSheet({required bool registerMode}) async {
-    final signedIn = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _EmailAuthSheet(initialRegisterMode: registerMode),
+  Future<void> _openEmailAuthScreen({required bool registerMode}) async {
+    final signedIn = await Navigator.of(context).push<bool>(
+      TazaPageRoute<bool>(
+        builder: (_) => registerMode
+            ? const CreateAccountScreen()
+            : const EmailSignInScreen(),
+      ),
     );
     if (signedIn == true && mounted) {
       _finishAuth();
@@ -403,8 +416,13 @@ class _AuthScreenState extends State<AuthScreen> {
     final showEasyReturns = detail?.returnPolicy.enabled != false;
 
     final authMethods = state.authMethods ?? const PublicAuthMethods();
-    final showPhoneOtp = authMethods.phoneOtp;
-    final showEmailPassword = authMethods.emailPassword;
+    final shopperCfg = state.shopperAuthConfig;
+    final showPhoneOtp = authMethods.phoneOtp &&
+        authMethods.smsOtpEnabled &&
+        (shopperCfg?.smsOtpEnabled ?? true);
+    final showEmailPassword = authMethods.emailPassword &&
+        (shopperCfg?.emailLoginEnabled ?? true);
+    final showRegistration = authMethods.allowRegistration;
 
     final googleCfg = state.googleAuthConfig;
     final isAndroid =
@@ -423,14 +441,11 @@ class _AuthScreenState extends State<AuthScreen> {
         );
     final showSocialLogins = showGoogleLogin || showAppleLogin;
 
-    final heroBg =
-        taza.isDark ? const Color(0xFF241A15) : const Color(0xFFFCEEE7);
-    final artCardBg =
-        taza.isDark ? const Color(0xFF2E221B) : const Color(0xFFF3E8DE);
+    final heroBg = taza.canvas;
+    final artCardBg = taza.highlightTile;
     final disabledBtnBg =
-        taza.isDark ? const Color(0xFF2B231E) : const Color(0xFFEDEAE4);
-    final disabledBtnFg =
-        taza.isDark ? taza.inkMuted : const Color(0xFF6B5D52);
+        taza.isDark ? taza.highlightTile : const Color(0xFFE8EAED);
+    final disabledBtnFg = taza.inkMuted;
 
     final screenHeight = MediaQuery.of(context).size.height;
     final artHeight = screenHeight < 680 ? 124.0 : 164.0;
@@ -849,7 +864,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                             ),
                                             onPressed: _busy
                                                 ? null
-                                                : () => _openEmailAuthSheet(
+                                                : () => _openEmailAuthScreen(
                                                       registerMode: false,
                                                     ),
                                             style: FilledButton.styleFrom(
@@ -869,7 +884,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                               Icons.mail_outline_rounded,
                                               size: 20,
                                             ),
-                                            label: const Text(
+                                            label: Text(
                                               'Sign in with Email & Password',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
@@ -891,13 +906,11 @@ class _AuthScreenState extends State<AuthScreen> {
                                             ),
                                             onPressed: _busy
                                                 ? null
-                                                : () => _openEmailAuthSheet(
+                                                : () => _openEmailAuthScreen(
                                                       registerMode: false,
                                                     ),
                                             style: OutlinedButton.styleFrom(
-                                              backgroundColor: taza.isDark
-                                                  ? taza.highlightTile
-                                                  : taza.canvas,
+                                              backgroundColor: taza.highlightTile,
                                               foregroundColor: taza.ink,
                                               elevation: 0,
                                               padding:
@@ -905,10 +918,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                                 horizontal: 16,
                                               ),
                                               side: BorderSide(
-                                                color: taza.isDark
-                                                    ? taza.border
-                                                    : const Color(0xFFD9CFC4),
-                                                width: 1.3,
+                                                color: taza.border,
+                                                width: 1.2,
                                               ),
                                               shape: RoundedRectangleBorder(
                                                 borderRadius:
@@ -918,11 +929,9 @@ class _AuthScreenState extends State<AuthScreen> {
                                             icon: Icon(
                                               Icons.mail_outline_rounded,
                                               size: 19,
-                                              color: taza.isDark
-                                                  ? taza.ink
-                                                  : taza.cocoa,
+                                              color: taza.ink,
                                             ),
-                                            label: const Text(
+                                            label: Text(
                                               'Sign in with Email & Password',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
@@ -934,56 +943,58 @@ class _AuthScreenState extends State<AuthScreen> {
                                             ),
                                           ),
                                         ),
-                                      const SizedBox(height: 10),
-                                      SizedBox(
-                                        width: double.infinity,
-                                        height: 48,
-                                        child: FilledButton.tonalIcon(
-                                          key: const Key(
-                                            'auth_register_mode_btn',
-                                          ),
-                                          onPressed: _busy
-                                              ? null
-                                              : () => _openEmailAuthSheet(
-                                                    registerMode: true,
-                                                  ),
-                                          style: FilledButton.styleFrom(
-                                            backgroundColor: taza.peachSoft,
-                                            foregroundColor: taza.isDark
-                                                ? taza.brand
-                                                : taza.cocoa,
-                                            elevation: 0,
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 16,
+                                      if (showRegistration) ...[
+                                        const SizedBox(height: 10),
+                                        SizedBox(
+                                          width: double.infinity,
+                                          height: 48,
+                                          child: FilledButton.tonalIcon(
+                                            key: const Key(
+                                              'auth_register_mode_btn',
                                             ),
-                                            side: BorderSide(
-                                              color: taza.brand.withValues(
-                                                alpha:
-                                                    taza.isDark ? 0.48 : 0.30,
+                                            onPressed: _busy
+                                                ? null
+                                                : () => _openEmailAuthScreen(
+                                                      registerMode: true,
+                                                    ),
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor: taza.peachSoft,
+                                              foregroundColor: taza.isDark
+                                                  ? taza.brand
+                                                  : taza.brandPressed,
+                                              elevation: 0,
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 16,
                                               ),
-                                              width: 1.2,
+                                              side: BorderSide(
+                                                color: taza.brand.withValues(
+                                                  alpha:
+                                                      taza.isDark ? 0.45 : 0.28,
+                                                ),
+                                                width: 1.2,
+                                              ),
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(14),
+                                              ),
                                             ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(14),
+                                            icon: const Icon(
+                                              Icons.person_add_alt_1_rounded,
+                                              size: 19,
                                             ),
-                                          ),
-                                          icon: const Icon(
-                                            Icons.person_add_alt_1_rounded,
-                                            size: 19,
-                                          ),
-                                          label: const Text(
-                                            'Create Account',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontFamily: AppTheme.fontFamily,
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w700,
+                                            label: Text(
+                                              'Create Account',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily: AppTheme.fontFamily,
+                                                fontSize: 14.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
+                                      ],
                                     ],
 
                                     // Social Login Section (Google + Apple HIG §4.8 on iOS)
@@ -1021,7 +1032,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                               Icons.apple_rounded,
                                               size: 22,
                                             ),
-                                            label: const Text(
+                                            label: Text(
                                               'Continue with Apple',
                                               style: TextStyle(
                                                 fontFamily: AppTheme.fontFamily,
@@ -1058,7 +1069,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                               Icons.g_mobiledata_rounded,
                                               size: 26,
                                             ),
-                                            label: const Text(
+                                            label: Text(
                                               'Continue with Google',
                                               style: TextStyle(
                                                 fontFamily: AppTheme.fontFamily,
@@ -1096,7 +1107,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                             Icons.storefront_outlined,
                                             size: 19,
                                           ),
-                                          label: const Text(
+                                          label: Text(
                                             'Continue as Guest',
                                             style: TextStyle(
                                               fontFamily: AppTheme.fontFamily,
@@ -1212,9 +1223,8 @@ class _AuthScreenState extends State<AuthScreen> {
     final taza = context.taza;
     final linkColor = taza.isDark ? taza.brand : taza.cocoa;
     final disabledBtnBg =
-        taza.isDark ? const Color(0xFF2B231E) : const Color(0xFFEDEAE4);
-    final disabledBtnFg =
-        taza.isDark ? taza.inkMuted : const Color(0xFF6B5D52);
+        taza.isDark ? taza.highlightTile : const Color(0xFFE8EAED);
+    final disabledBtnFg = taza.inkMuted;
 
     return PopScope(
       canPop: false,
@@ -1750,234 +1760,4 @@ class _EditorialBagHeroPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _EditorialBagHeroPainter oldDelegate) =>
       oldDelegate.isDark != isDark;
-}
-
-/// Crisp Bottom Sheet supporting Email/Password Sign In & Account Registration.
-class _EmailAuthSheet extends StatefulWidget {
-  const _EmailAuthSheet({required this.initialRegisterMode});
-
-  final bool initialRegisterMode;
-
-  @override
-  State<_EmailAuthSheet> createState() => _EmailAuthSheetState();
-}
-
-class _EmailAuthSheetState extends State<_EmailAuthSheet> {
-  late bool _registerMode;
-  bool _busy = false;
-  bool _obscure = true;
-
-  final _nameCtrl = TextEditingController();
-  final _emailCtrl = TextEditingController();
-  final _phoneCtrl = TextEditingController();
-  final _passwordCtrl = TextEditingController();
-
-  @override
-  void initState() {
-    super.initState();
-    _registerMode = widget.initialRegisterMode;
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _emailCtrl.dispose();
-    _phoneCtrl.dispose();
-    _passwordCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final state = AppStateScope.of(context);
-    final email = _emailCtrl.text.trim();
-    final pass = _passwordCtrl.text;
-
-    if (_registerMode) {
-      final name = _nameCtrl.text.trim();
-      final phone = cleanPhoneDigits(_phoneCtrl.text);
-      if (name.length < 2) {
-        UserToast.warning('Please enter your full name.');
-        return;
-      }
-      if (!email.contains('@') || pass.length < 8) {
-        UserToast.warning(
-          'Enter a valid email and password (min 8 characters).',
-        );
-        return;
-      }
-      setState(() => _busy = true);
-      try {
-        final result = await state.api.registerShopper(
-          name: name,
-          email: email,
-          password: pass,
-          phone: phone.length >= 10 ? phone : null,
-        );
-        await state.setAuthSession(result);
-        if (!mounted) return;
-        UserToast.success('Account created! Welcome, ${result.shopper.name}');
-        Navigator.of(context).pop(true);
-      } catch (e) {
-        UserToast.error(e.toString());
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
-      return;
-    }
-
-    if (!email.contains('@') || pass.length < 6) {
-      UserToast.warning(
-        'Enter a valid email and password (min 6 characters).',
-      );
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      final result = await state.api.loginShopper(email: email, password: pass);
-      await state.setAuthSession(result);
-      if (!mounted) return;
-      UserToast.success('Signed in as ${result.shopper.name}');
-      Navigator.of(context).pop(true);
-    } catch (e) {
-      UserToast.error(e.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final taza = context.taza;
-    return Material(
-      color: taza.surface,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          12,
-          20,
-          MediaQuery.of(context).viewInsets.bottom + 24,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: taza.border,
-                  borderRadius: BorderRadius.circular(99),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _registerMode ? 'Create Account' : 'Sign in with Email',
-                    style: TazaType.sectionTitle(size: 19, color: taza.ink),
-                  ),
-                ),
-                IconButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  icon: Icon(Icons.close_rounded, color: taza.inkMuted),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            if (_registerMode) ...[
-              TextField(
-                key: const Key('auth_register_name_field'),
-                controller: _nameCtrl,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Full Name',
-                  prefixIcon: Icon(Icons.person_outline_rounded),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
-            TextField(
-              key: const Key('auth_email_field'),
-              controller: _emailCtrl,
-              keyboardType: TextInputType.emailAddress,
-              decoration: const InputDecoration(
-                labelText: 'Email Address',
-                prefixIcon: Icon(Icons.email_outlined),
-                hintText: 'you@example.com',
-              ),
-            ),
-            if (_registerMode) ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _phoneCtrl,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                  labelText: 'Mobile Number (optional)',
-                  prefixText: '+91 ',
-                  prefixIcon: Icon(Icons.phone_android_rounded),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('auth_password_field'),
-              controller: _passwordCtrl,
-              obscureText: _obscure,
-              decoration: InputDecoration(
-                labelText: _registerMode ? 'Create Password' : 'Password',
-                prefixIcon: const Icon(Icons.lock_outline_rounded),
-                suffixIcon: IconButton(
-                  onPressed: () => setState(() => _obscure = !_obscure),
-                  icon: Icon(
-                    _obscure
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton(
-                key: const Key('auth_email_login_btn'),
-                onPressed: _busy ? null : _submit,
-                child: _busy
-                    ? const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.3,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Text(
-                        _registerMode ? 'Create Account' : 'Sign In with Email',
-                      ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Center(
-              child: TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => setState(() => _registerMode = !_registerMode),
-                child: Text(
-                  _registerMode
-                      ? 'Already have an account? Sign in'
-                      : 'New here? Create an account',
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

@@ -460,7 +460,7 @@ class _TazaFilterSortSheetState extends State<_TazaFilterSortSheet> {
                             borderRadius: BorderRadius.circular(14),
                           ),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Reset',
                           style: TextStyle(
                             fontFamily: AppTheme.fontFamily,

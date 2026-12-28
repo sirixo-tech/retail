@@ -143,7 +143,7 @@ class _TazaGoogleMapState extends State<TazaGoogleMap>
         final controller = _webController ?? WebViewController()
           ..setJavaScriptMode(JavaScriptMode.unrestricted)
           ..setBackgroundColor(
-            isDark ? TazaColors.canvasDark : const Color(0xFFF5F2EB),
+            isDark ? TazaColors.canvasDark : const Color(0xFFF5F6F8),
           );
         controller.loadHtmlString(
           _buildTazaMapHtml(
@@ -196,21 +196,21 @@ class _TazaGoogleMapState extends State<TazaGoogleMap>
     final safeName = jsonEncode(storeName);
     final styles = isDark
         ? '''[
-            {"elementType":"geometry","stylers":[{"color":"#1c1612"}]},
-            {"elementType":"labels.text.fill","stylers":[{"color":"#b0a296"}]},
-            {"elementType":"labels.text.stroke","stylers":[{"color":"#14100d"}]},
-            {"featureType":"road","elementType":"geometry","stylers":[{"color":"#2e251f"}]},
-            {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#1d2a20"}]},
-            {"featureType":"water","elementType":"geometry","stylers":[{"color":"#18222a"}]}
+            {"elementType":"geometry","stylers":[{"color":"#141820"}]},
+            {"elementType":"labels.text.fill","stylers":[{"color":"#9ba3af"}]},
+            {"elementType":"labels.text.stroke","stylers":[{"color":"#0f1115"}]},
+            {"featureType":"road","elementType":"geometry","stylers":[{"color":"#232934"}]},
+            {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#16261d"}]},
+            {"featureType":"water","elementType":"geometry","stylers":[{"color":"#14212b"}]}
           ]'''
         : '''[
-            {"elementType":"geometry","stylers":[{"color":"#f4f1ea"}]},
-            {"elementType":"labels.text.fill","stylers":[{"color":"#78675b"}]},
-            {"elementType":"labels.text.stroke","stylers":[{"color":"#faf8f4"}]},
+            {"elementType":"geometry","stylers":[{"color":"#f5f6f8"}]},
+            {"elementType":"labels.text.fill","stylers":[{"color":"#6b7280"}]},
+            {"elementType":"labels.text.stroke","stylers":[{"color":"#ffffff"}]},
             {"featureType":"road","elementType":"geometry","stylers":[{"color":"#ffffff"}]},
-            {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#dfd8cc"}]},
-            {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#dbe7d4"}]},
-            {"featureType":"water","elementType":"geometry","stylers":[{"color":"#dce6ea"}]},
+            {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#e5e7eb"}]},
+            {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#dcfce7"}]},
+            {"featureType":"water","elementType":"geometry","stylers":[{"color":"#dbeafe"}]},
             {"featureType":"poi","stylers":[{"visibility":"off"}]}
           ]''';
     return '''<!DOCTYPE html>
@@ -218,7 +218,7 @@ class _TazaGoogleMapState extends State<TazaGoogleMap>
 <head>
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
   <style>
-    html,body,#map{height:100%;width:100%;margin:0;padding:0;background:${isDark ? '#14100d' : '#f4f1ea'};}
+    html,body,#map{height:100%;width:100%;margin:0;padding:0;background:${isDark ? '#0f1115' : '#f5f6f8'};}
   </style>
 </head>
 <body>
@@ -281,159 +281,43 @@ class _TazaGoogleMapState extends State<TazaGoogleMap>
       );
     }
 
-    return AnimatedBuilder(
-      animation: _pulseCtrl,
-      builder: (_, _) => CustomPaint(
-        key: const Key('live_tracking_map_canvas'),
-        painter: _TazaVectorMapPainter(
-          stageIndex: widget.stageIndex,
-          pulse: _pulseCtrl.value,
-          isDark: taza.isDark,
-        ),
+    final hasKey = _lastMapsConfig?.enabled == true &&
+        (_lastMapsConfig?.apiKey?.trim().isNotEmpty ?? false);
+    return Container(
+      key: const Key('live_tracking_map_canvas'),
+      color: taza.isDark ? const Color(0xFF14171D) : const Color(0xFFF5F6F8),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.map_outlined,
+            size: 28,
+            color: taza.inkMuted.withValues(alpha: 0.55),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            hasKey ? 'Map unavailable' : 'Live map unavailable',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: taza.ink,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            hasKey
+                ? 'Unable to load Google Maps right now.'
+                : 'Google Maps API key is not configured.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: taza.inkMuted,
+            ),
+          ),
+        ],
       ),
     );
   }
-}
-
-class _TazaVectorMapPainter extends CustomPainter {
-  const _TazaVectorMapPainter({
-    required this.stageIndex,
-    required this.pulse,
-    required this.isDark,
-  });
-
-  final int stageIndex;
-  final double pulse;
-  final bool isDark;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Warm cream / espresso map base matching Image 11
-    final bg = Paint()..color = isDark ? const Color(0xFF1B1511) : const Color(0xFFF3EFE6);
-    canvas.drawRect(Offset.zero & size, bg);
-
-    // Soft sage parks (subtle organic blocks)
-    final parkPaint = Paint()
-      ..color = isDark ? const Color(0xFF1E2D22) : const Color(0xFFD6E4D1);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(size.width * 0.08, size.height * 0.36, size.width * 0.24, size.height * 0.24),
-        const Radius.circular(18),
-      ),
-      parkPaint,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(size.width * 0.66, size.height * 0.14, size.width * 0.22, size.height * 0.20),
-        const Radius.circular(16),
-      ),
-      parkPaint,
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(size.width * 0.52, size.height * 0.60, size.width * 0.26, size.height * 0.18),
-        const Radius.circular(14),
-      ),
-      parkPaint,
-    );
-
-    // Warm city arterial grid roads
-    final minorRoad = Paint()
-      ..color = isDark ? const Color(0xFF29211B) : const Color(0xFFE4DDD1)
-      ..strokeWidth = 2.5
-      ..style = PaintingStyle.stroke;
-
-    for (var i = 1; i <= 7; i++) {
-      final y = size.height * (i / 8);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y - 14), minorRoad);
-    }
-    for (var i = 1; i <= 6; i++) {
-      final x = size.width * (i / 7);
-      canvas.drawLine(Offset(x, 0), Offset(x + 18, size.height), minorRoad);
-    }
-
-    final majorRoad = Paint()
-      ..color = isDark ? const Color(0xFF332922) : Colors.white
-      ..strokeWidth = 8
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-
-    canvas.drawLine(
-      Offset(0, size.height * 0.54),
-      Offset(size.width, size.height * 0.32),
-      majorRoad,
-    );
-    canvas.drawLine(
-      Offset(size.width * 0.28, 0),
-      Offset(size.width * 0.62, size.height),
-      majorRoad,
-    );
-    canvas.drawLine(
-      Offset(size.width * 0.72, 0),
-      Offset(size.width * 0.42, size.height),
-      majorRoad,
-    );
-
-    // Curved Taza burnt-orange delivery route from Store -> Home
-    final storePt = Offset(size.width * 0.22, size.height * 0.66);
-    final ctrlPt = Offset(size.width * 0.48, size.height * 0.28);
-    final homePt = Offset(size.width * 0.80, size.height * 0.50);
-
-    final routePath = Path()
-      ..moveTo(storePt.dx, storePt.dy)
-      ..quadraticBezierTo(ctrlPt.dx, ctrlPt.dy, homePt.dx, homePt.dy);
-
-    canvas.drawPath(
-      routePath,
-      Paint()
-        ..color = TazaColors.brandBurntOrange.withValues(alpha: 0.22)
-        ..strokeWidth = 9
-        ..strokeCap = StrokeCap.round
-        ..style = PaintingStyle.stroke,
-    );
-    canvas.drawPath(
-      routePath,
-      Paint()
-        ..color = TazaColors.brandBurntOrange
-        ..strokeWidth = 4
-        ..strokeCap = StrokeCap.round
-        ..style = PaintingStyle.stroke,
-    );
-
-    // Store pin (deep cocoa)
-    canvas.drawCircle(storePt, 10, Paint()..color = TazaColors.cocoaDeep);
-    canvas.drawCircle(storePt, 4.5, Paint()..color = Colors.white);
-
-    // Home pin (mint green)
-    canvas.drawCircle(homePt, 10, Paint()..color = TazaColors.mintBorder);
-    canvas.drawCircle(homePt, 4.5, Paint()..color = Colors.white);
-
-    // Animated Delivery Rider Pin along curve
-    final t = switch (stageIndex) {
-      0 => 0.14,
-      1 => 0.35,
-      2 => 0.68,
-      _ => 0.96,
-    };
-    final inv = 1 - t;
-    final riderPt = Offset(
-      inv * inv * storePt.dx + 2 * inv * t * ctrlPt.dx + t * t * homePt.dx,
-      inv * inv * storePt.dy + 2 * inv * t * ctrlPt.dy + t * t * homePt.dy,
-    );
-
-    canvas.drawCircle(
-      riderPt,
-      16 + pulse * 10,
-      Paint()
-        ..color = TazaColors.brandBurntOrange.withValues(alpha: 0.24 * (1 - pulse * 0.5)),
-    );
-    canvas.drawCircle(riderPt, 12, Paint()..color = TazaColors.brandBurntOrange);
-    canvas.drawCircle(riderPt, 5, Paint()..color = Colors.white);
-  }
-
-  @override
-  bool shouldRepaint(covariant _TazaVectorMapPainter oldDelegate) =>
-      oldDelegate.pulse != pulse ||
-      oldDelegate.stageIndex != stageIndex ||
-      oldDelegate.isDark != isDark;
 }

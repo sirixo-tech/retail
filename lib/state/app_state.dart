@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/error_humanizer.dart';
 import '../core/models.dart';
 import '../core/push_notification_service.dart';
+import '../core/theme.dart';
 import '../data/user_api_client.dart';
 
 enum CartAddResult { added, needsStoreSwitch }
@@ -74,6 +76,7 @@ class AppState extends ChangeNotifier {
   static const _kCartStore = 'selfx_cart_store_json';
   static const _kCartItems = 'selfx_cart_items_json';
   static const _kThemeMode = 'selfx_theme_mode';
+  static const _kGlassOverride = 'selfx_glass_override';
   static const _kBaseUrl = 'selfx_api_base_url';
   static const _kFavourites = 'selfx_favourites_json';
   static const _kWishlistedItems = 'selfx_wishlisted_items_json';
@@ -113,6 +116,55 @@ class AppState extends ChangeNotifier {
   /// Scoped theme notifier so `MaterialApp` only rebuilds on theme changes,
   /// NOT on every cart/poll/loading update (F-39).
   final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.light);
+
+  // Super Admin server appearance + optional local shopper Glass override (#19)
+  AppAppearanceConfig _serverAppearance = AppAppearanceConfig.classicDefault;
+  bool? _localGlassOverride;
+  bool? get localGlassOverride => _localGlassOverride;
+
+  final ValueNotifier<AppAppearanceConfig> appearanceNotifier =
+      ValueNotifier<AppAppearanceConfig>(AppAppearanceConfig.classicDefault);
+
+  AppAppearanceConfig get serverAppearance => _serverAppearance;
+  AppAppearanceConfig get effectiveAppearance => appearanceNotifier.value;
+  bool get isLiquidGlassEnabled => appearanceNotifier.value.isLiquidGlass;
+  bool get allowAppearanceUserOverride => _serverAppearance.allowUserOverride;
+  String get activeFontPreset => appearanceNotifier.value.fontPreset;
+
+  void _recomputeAppearance({bool notify = true}) {
+    final resolvedUiStyle =
+        (_serverAppearance.allowUserOverride && _localGlassOverride != null)
+            ? (_localGlassOverride! ? 'liquid_glass' : 'classic')
+            : _serverAppearance.uiStyle;
+    final next = _serverAppearance.copyWith(uiStyle: resolvedUiStyle);
+    AppTheme.applyFontPreset(next.fontPreset);
+    if (appearanceNotifier.value != next) {
+      appearanceNotifier.value = next;
+      if (notify) notifyListeners();
+    }
+  }
+
+  Future<void> setLocalGlassOverride(bool? enabled) async {
+    if (!_serverAppearance.allowUserOverride) return;
+    _localGlassOverride = enabled;
+    _recomputeAppearance();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (enabled == null) {
+        await prefs.remove(_kGlassOverride);
+      } else {
+        await prefs.setString(
+          _kGlassOverride,
+          enabled ? 'liquid_glass' : 'classic',
+        );
+      }
+    } catch (_) {}
+  }
+
+  void applyServerAppearance(AppAppearanceConfig config) {
+    _serverAppearance = config;
+    _recomputeAppearance();
+  }
 
   // 5-tab Taza Shell: 0 = Home, 1 = Categories, 2 = Buy Again, 3 = Orders, 4 = Account
   int _currentTabIndex = 0;
@@ -160,9 +212,23 @@ class AppState extends ChangeNotifier {
 
   bool _loadingActiveStore = false;
   bool get loadingActiveStore => _loadingActiveStore;
+  String? _activeStoreError;
+  String? get activeStoreError => _activeStoreError;
+  List<StorePromotion> _activeStorePromotions = const [];
+  List<StorePromotion> get activeStorePromotions =>
+      List.unmodifiable(_activeStorePromotions);
+  List<CouponItem> _activeStoreCoupons = const [];
+  List<CouponItem> get activeStoreCoupons =>
+      List.unmodifiable(_activeStoreCoupons);
   int _activeStoreLoadSeq = 0;
 
-  // Runtime Super Admin Auth Methods, Google Auth, Google Maps & AI Voice Agent configs
+  // Runtime Super Admin Brand, Auth Methods, Shopper Auth Config, Google Auth, Maps & Voice AI
+  PublicBrandConfig? _publicBrand;
+  PublicBrandConfig? get publicBrand => _publicBrand;
+
+  ShopperAuthConfig? _shopperAuthConfig;
+  ShopperAuthConfig? get shopperAuthConfig => _shopperAuthConfig;
+
   PublicAuthMethods? _authMethods;
   PublicAuthMethods? get authMethods => _authMethods;
 
@@ -331,6 +397,16 @@ class AppState extends ChangeNotifier {
       }
       themeModeNotifier.value = _themeMode;
 
+      final savedGlass = prefs.getString(_kGlassOverride);
+      if (savedGlass == 'liquid_glass') {
+        _localGlassOverride = true;
+      } else if (savedGlass == 'classic') {
+        _localGlassOverride = false;
+      } else {
+        _localGlassOverride = null;
+      }
+      _recomputeAppearance(notify: false);
+
       _authToken = await _readSecureToken(prefs);
       api.setAuthToken(_authToken);
 
@@ -399,17 +475,43 @@ class AppState extends ChangeNotifier {
     _initialized = true;
     notifyListeners();
 
-    // Hydrate runtime Super Admin configs + nearby stores + profile asynchronously.
-    // If the user already has a persisted cart store and no active store yet, load it immediately!
-    await Future.wait([
-      refreshPlatformConfigs(),
-      if (_activeStore == null && _cartStore != null)
-        selectActiveStore(_cartStore!, persist: false),
-      refreshNearbyStores(),
-      if (isSignedIn) refreshShopperProfileData(),
-    ]);
+    // Hydrate runtime Super Admin configs in parallel with sequentialized
+    // addresses -> nearby stores -> active store to eliminate boot race & duplicate fetches!
+    final configFuture = refreshPlatformConfigs();
+
     if (isSignedIn) {
+      await Future.wait([
+        refreshShopperMe(),
+        refreshAddresses(),
+      ]);
+      await Future.wait([
+        configFuture,
+        refreshNearbyStores(),
+        refreshOrders(),
+        refreshRewards(),
+        refreshDeletionStatus(),
+      ]);
       unawaited(pushService.syncTokenForShopper(api));
+    } else {
+      await Future.wait([
+        configFuture,
+        refreshNearbyStores(),
+      ]);
+    }
+  }
+
+  Future<void> refreshShopperMe() async {
+    if (!isSignedIn) return;
+    try {
+      final latest = await api.fetchShopperMe();
+      _shopper = latest;
+      notifyListeners();
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kShopper, jsonEncode(latest.toJson()));
+      } catch (_) {}
+    } catch (_) {
+      // Keep cached shopper cleanly on transient offline boot
     }
   }
 
@@ -420,18 +522,51 @@ class AppState extends ChangeNotifier {
         api.fetchMapsConfig(),
         api.fetchAiStatus(),
         api.fetchAuthMethods(),
+        api.fetchPublicBrand(),
+        api.fetchShopperAuthConfig(),
       ]);
-      _googleAuthConfig = results[0] as GoogleAuthConfig;
+      final googleCfg = results[0] as GoogleAuthConfig;
       _mapsConfig = results[1] as MapsConfig;
       _aiStatus = results[2] as AiPublicStatus;
-      _authMethods = results[3] as PublicAuthMethods;
+      final methods = results[3] as PublicAuthMethods;
+      final brand = results[4] as PublicBrandConfig;
+      final shopperAuth = results[5] as ShopperAuthConfig;
+
+      _authMethods = methods;
+      _publicBrand = brand;
+      _shopperAuthConfig = shopperAuth;
+      // Merge Apple flag from shopperAuthConfig if GoogleAuthConfig didn't report it
+      _googleAuthConfig = GoogleAuthConfig(
+        enabledForCustomers:
+            googleCfg.enabledForCustomers || shopperAuth.googleLoginEnabled,
+        appleEnabledForCustomers:
+            googleCfg.appleEnabledForCustomers || shopperAuth.appleLoginEnabled,
+        oneTapEnabled: googleCfg.oneTapEnabled,
+        webClientId: googleCfg.webClientId,
+        androidClientId: googleCfg.androidClientId,
+        iosClientId: googleCfg.iosClientId,
+      );
+
+      // Prefer non-default brand/methods user_app_appearance cleanly
+      final resolvedAppearance =
+          brand.userAppAppearance != AppAppearanceConfig.classicDefault
+              ? brand.userAppAppearance
+              : methods.userAppAppearance;
+      _serverAppearance = resolvedAppearance;
+      _recomputeAppearance(notify: false);
       notifyListeners();
     } catch (_) {}
   }
 
   Future<void> refreshAuthMethods() async {
     try {
-      _authMethods = await api.fetchAuthMethods();
+      final methods = await api.fetchAuthMethods();
+      _authMethods = methods;
+      if (_publicBrand == null ||
+          _publicBrand!.userAppAppearance == AppAppearanceConfig.classicDefault) {
+        _serverAppearance = methods.userAppAppearance;
+        _recomputeAppearance(notify: false);
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -543,6 +678,7 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
 
     await refreshShopperProfileData();
+    await refreshNearbyStores(forceReEvaluateProximity: true);
     unawaited(pushService.syncTokenForShopper(api));
   }
 
@@ -786,7 +922,7 @@ class AppState extends ChangeNotifier {
         await selectActiveStore(_cartStore!, persist: false);
       }
     } catch (e) {
-      _storesError = e.toString();
+      _storesError = UserErrorHumanizer.humanize(e);
       _storesLoading = false;
       notifyListeners();
       if (_activeStore == null && _cartStore != null) {
@@ -829,9 +965,18 @@ class AppState extends ChangeNotifier {
     bool persist = true,
   }) async {
     final seq = ++_activeStoreLoadSeq;
+    final switchingStore = _activeStore != null && _activeStore!.slug != store.slug;
     _activeStore = store;
     _persistedActiveStoreSlug = store.slug;
     _selectedCategory = 'All';
+    _activeStoreError = null;
+    if (switchingStore) {
+      _activeStoreDetail = null;
+      _activeStoreItems = const [];
+      _activeStoreRawItems = const [];
+      _activeStorePromotions = const [];
+      _activeStoreCoupons = const [];
+    }
     _activeStorePage = 1;
     _activeStoreHasMore = false;
     _loadingMoreActiveStore = false;
@@ -869,22 +1014,37 @@ class AppState extends ChangeNotifier {
           lat: addr?.lat,
           lng: addr?.lng,
         ),
+        api
+            .fetchStorePromotions(store.slug)
+            .catchError((_) => const <StorePromotion>[]),
+        api.fetchCoupons(store.slug).catchError((_) => const <CouponItem>[]),
       ]);
       if (seq != _activeStoreLoadSeq) return;
       final detail = results[0] as StorefrontDetail;
       final pageRes = results[1] as PaginatedProducts;
+      final promotions = results[2] as List<StorePromotion>;
+      final coupons = results[3] as List<CouponItem>;
       _activeStore = detail.store;
       _activeStoreDetail = detail;
       _activeStoreRawItems =
           pageRes.rawItems.isNotEmpty ? pageRes.rawItems : pageRes.items;
       _activeStoreItems = pageRes.items;
+      _activeStorePromotions = promotions;
+      _activeStoreCoupons = coupons;
       _activeStorePage = pageRes.currentPage;
       _activeStoreHasMore = pageRes.hasMore;
+      _activeStoreError = null;
+      _hydrateWishlistedProductsFromCatalog(store.slug);
       if (isSignedIn) {
         unawaited(syncStoreFavourites(store.slug));
       }
-    } catch (_) {
-      // Keep fallback store metadata cleanly
+    } catch (e) {
+      if (seq == _activeStoreLoadSeq) {
+        _activeStoreError = UserErrorHumanizer.humanize(
+          e,
+          fallback: 'Unable to load store catalog right now. Please try again.',
+        );
+      }
     } finally {
       if (seq == _activeStoreLoadSeq) {
         _loadingActiveStore = false;
@@ -949,6 +1109,7 @@ class AppState extends ChangeNotifier {
   Future<void> refreshShopperProfileData() async {
     if (!isSignedIn) return;
     await Future.wait([
+      refreshShopperMe(),
       refreshAddresses(),
       refreshOrders(),
       refreshRewards(),
@@ -960,11 +1121,16 @@ class AppState extends ChangeNotifier {
     if (!isSignedIn) return;
     try {
       final list = await api.fetchAddresses();
-      if (list.isNotEmpty) {
-        _addresses = list;
-        await _persistAddresses();
-        notifyListeners();
+      _addresses = list;
+      if (_addresses.isEmpty) {
+        _activeAddressId = null;
+      } else if (_activeAddressId == null ||
+          !_addresses.any((a) => a.id == _activeAddressId)) {
+        final def = _addresses.where((a) => a.isDefault);
+        _activeAddressId = def.isNotEmpty ? def.first.id : _addresses.first.id;
       }
+      await _persistAddresses();
+      notifyListeners();
     } catch (_) {}
   }
 
@@ -1009,6 +1175,7 @@ class AppState extends ChangeNotifier {
     }
     await _persistAddresses();
     notifyListeners();
+    await refreshNearbyStores(forceReEvaluateProximity: true);
   }
 
   Future<void> _persistAddresses() async {
@@ -1154,24 +1321,105 @@ class AppState extends ChangeNotifier {
     return _favouriteIdsByStore[storeSlug]?.contains(itemId) ?? false;
   }
 
+  void _hydrateWishlistedProductsFromCatalog(String storeSlug) {
+    final ids = _favouriteIdsByStore[storeSlug];
+    if (ids == null || ids.isEmpty) return;
+    var updated = false;
+    final byId = <String, ProductItem>{
+      for (final p in _activeStoreRawItems) p.id: p,
+      for (final p in _activeStoreItems) p.id: p,
+    };
+    for (final id in ids) {
+      final live = byId[id];
+      if (live != null) {
+        _wishlistedProductsById[id] = live;
+        updated = true;
+      }
+    }
+    if (updated) {
+      unawaited(_persistFavourites());
+    }
+  }
+
   Future<void> syncStoreFavourites(String storeSlug) async {
     if (!isSignedIn) return;
     try {
       final remote = await api.fetchFavourites(storeSlug);
-      if (remote.isNotEmpty) {
-        _favouriteIdsByStore[storeSlug] = {
-          ...(_favouriteIdsByStore[storeSlug] ?? <String>{}),
-          ...remote,
-        };
-        _persistFavourites();
-        notifyListeners();
+      final merged = {
+        ...(_favouriteIdsByStore[storeSlug] ?? <String>{}),
+        ...remote,
+      };
+      _favouriteIdsByStore[storeSlug] = merged;
+
+      // Hydrate product details from active catalog (or fetch catalog if needed)
+      if (merged.isNotEmpty) {
+        final missingIds = merged
+            .where((id) => !_wishlistedProductsById.containsKey(id))
+            .toSet();
+        if (missingIds.isNotEmpty) {
+          if (_activeStore?.slug == storeSlug &&
+              (_activeStoreRawItems.isNotEmpty || _activeStoreItems.isNotEmpty)) {
+            _hydrateWishlistedProductsFromCatalog(storeSlug);
+          } else {
+            try {
+              final catalog = await api.fetchStoreItems(
+                storeSlug,
+                perPage: 100,
+              );
+              for (final item in catalog) {
+                if (merged.contains(item.id)) {
+                  _wishlistedProductsById[item.id] = item;
+                }
+              }
+            } catch (_) {}
+          }
+        }
       }
+      await _persistFavourites();
+      notifyListeners();
     } catch (_) {}
+  }
+
+  /// Resolves the live catalog [ProductItem] for a historical order line during
+  /// Reorder so price, stock, variants & storeItemId stay fresh and valid.
+  ProductItem? resolveLiveProductForReorder(
+    OrderLineSummary line,
+    MarketplaceStore store, {
+    List<ProductItem>? storeCatalog,
+  }) {
+    final catalog = storeCatalog ??
+        ((_activeStore?.slug == store.slug)
+            ? [..._activeStoreRawItems, ..._activeStoreItems]
+            : const <ProductItem>[]);
+    if (line.storeItemId != null && line.storeItemId!.isNotEmpty) {
+      for (final p in catalog) {
+        if (p.id == line.storeItemId) return p;
+      }
+    }
+    final targetName = line.name.trim().toLowerCase();
+    for (final p in catalog) {
+      if (p.name.trim().toLowerCase() == targetName) return p;
+    }
+    // If we have a valid storeItemId even when catalog isn't loaded yet, construct safely
+    if (line.storeItemId != null && line.storeItemId!.isNotEmpty) {
+      return ProductItem(
+        id: line.storeItemId!,
+        storeId: store.id,
+        storeSlug: store.slug,
+        storeName: store.name,
+        name: line.name,
+        sellingPricePaise: line.unitPricePaise,
+        unitShort: line.unitShort,
+        imageUrl: line.imageUrl,
+      );
+    }
+    return null;
   }
 
   Future<bool> toggleFavourite(String storeSlug, ProductItem item) async {
     final set = _favouriteIdsByStore.putIfAbsent(storeSlug, () => <String>{});
     final adding = !set.contains(item.id);
+    final previousProduct = _wishlistedProductsById[item.id];
     if (adding) {
       set.add(item.id);
       _wishlistedProductsById[item.id] = item;
@@ -1183,10 +1431,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     if (isSignedIn) {
-      if (adding) {
-        await api.addFavourite(storeSlug, item.id);
-      } else {
-        await api.removeFavourite(storeSlug, item.id);
+      try {
+        if (adding) {
+          await api.addFavourite(storeSlug, item.id);
+        } else {
+          await api.removeFavourite(storeSlug, item.id);
+        }
+      } catch (e) {
+        // Optimistic rollback on failure!
+        if (adding) {
+          set.remove(item.id);
+          if (previousProduct != null) {
+            _wishlistedProductsById[item.id] = previousProduct;
+          } else {
+            _wishlistedProductsById.remove(item.id);
+          }
+        } else {
+          set.add(item.id);
+          _wishlistedProductsById[item.id] = previousProduct ?? item;
+        }
+        _persistFavourites();
+        notifyListeners();
+        throw ApiException(UserErrorHumanizer.humanize(
+          e,
+          fallback: 'Could not update your wishlist right now. Please try again.',
+        ));
       }
     }
     return adding;
@@ -1218,7 +1487,7 @@ class AppState extends ChangeNotifier {
     try {
       _orders = await api.fetchShopperOrders(status: status);
     } catch (e) {
-      _ordersError = e.toString();
+      _ordersError = UserErrorHumanizer.humanize(e);
     } finally {
       _ordersLoading = false;
       notifyListeners();
@@ -1270,12 +1539,18 @@ class AppState extends ChangeNotifier {
     MarketplaceStore? activeStore,
     StorefrontDetail? activeStoreDetail,
     List<ProductItem>? activeStoreItems,
+    List<StorePromotion>? activeStorePromotions,
+    List<CouponItem>? activeStoreCoupons,
     bool? activeStoreHasMore,
     GoogleAuthConfig? googleAuthConfig,
     PublicAuthMethods? authMethods,
+    PublicBrandConfig? publicBrand,
+    ShopperAuthConfig? shopperAuthConfig,
+    AppAppearanceConfig? appearance,
     MapsConfig? mapsConfig,
     AiPublicStatus? aiStatus,
     String? storesError,
+    String? activeStoreError,
     String? ordersError,
     List<OrderSummary>? orders,
     List<ShopperAddress>? addresses,
@@ -1298,12 +1573,36 @@ class AppState extends ChangeNotifier {
       _activeStoreItems = activeStoreItems;
       _activeStoreRawItems = activeStoreItems;
     }
+    if (activeStorePromotions != null) {
+      _activeStorePromotions = activeStorePromotions;
+    }
+    if (activeStoreCoupons != null) {
+      _activeStoreCoupons = activeStoreCoupons;
+    }
     if (activeStoreHasMore != null) _activeStoreHasMore = activeStoreHasMore;
     if (googleAuthConfig != null) _googleAuthConfig = googleAuthConfig;
-    if (authMethods != null) _authMethods = authMethods;
+    if (authMethods != null) {
+      _authMethods = authMethods;
+      if (appearance == null) {
+        _serverAppearance = authMethods.userAppAppearance;
+      }
+    }
+    if (publicBrand != null) {
+      _publicBrand = publicBrand;
+      if (appearance == null &&
+          publicBrand.userAppAppearance != AppAppearanceConfig.classicDefault) {
+        _serverAppearance = publicBrand.userAppAppearance;
+      }
+    }
+    if (shopperAuthConfig != null) _shopperAuthConfig = shopperAuthConfig;
+    if (appearance != null) {
+      _serverAppearance = appearance;
+    }
+    _recomputeAppearance(notify: false);
     if (mapsConfig != null) _mapsConfig = mapsConfig;
     if (aiStatus != null) _aiStatus = aiStatus;
     if (storesError != null) _storesError = storesError;
+    if (activeStoreError != null) _activeStoreError = activeStoreError;
     if (ordersError != null) _ordersError = ordersError;
     if (orders != null) _orders = orders;
     if (addresses != null) {
@@ -1327,6 +1626,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     api.setOnUnauthorized(null);
     themeModeNotifier.dispose();
+    appearanceNotifier.dispose();
     cartBadgePulse.dispose();
     super.dispose();
   }

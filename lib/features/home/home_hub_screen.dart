@@ -9,6 +9,7 @@ import '../../widgets/store_closed_banner.dart';
 import '../../widgets/taza_animations.dart';
 import '../../widgets/taza_category_icon.dart';
 import '../../widgets/taza_error_view.dart';
+import '../../widgets/taza_glass.dart';
 import '../../widgets/taza_product_card.dart';
 import '../../widgets/taza_voice_assistant_sheet.dart';
 import '../address/address_book_screen.dart';
@@ -188,7 +189,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
             .toList();
 
     final buyAgain = state.buyAgainItems.take(3).toList();
-    final freshPicks = filteredItems.take(6).toList();
+    final freshPicks = filteredItems;
     final dealPicks = allItems
         .where((i) => i.mrpPaise != null && i.mrpPaise! > i.sellingPricePaise)
         .toList()
@@ -249,19 +250,19 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
     final productExtent = _productCardExtent(screenWidth, productCols);
     final catCols = screenWidth >= 900 ? 8 : (screenWidth >= 600 ? 6 : 4);
 
-    // Rich vertical Taza brand gradient colors
+    // Crisp vertical brand gradient fading cleanly into pure white / cool neutral dark canvas
     final Color statusBarBg =
-        taza.isDark ? const Color(0xFF4A1F11) : TazaColors.brandBurntOrange;
+        taza.isDark ? const Color(0xFF3E1B11) : TazaColors.brandBurntOrange;
     final List<Color> headerGradientColors = taza.isDark
         ? const [
-            Color(0xFF4A1F11),
-            Color(0xFF361910),
-            Color(0xFF2B160F),
+            Color(0xFF3E1B11),
+            Color(0xFF281410),
+            Color(0xFF181212),
           ]
         : const [
             Color(0xFFC84B1F),
             Color(0xFFDE6435),
-            Color(0xFFF7DFD2),
+            Color(0xFFFFF5F0),
           ];
 
     return Scaffold(
@@ -345,7 +346,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                                           statusBadgeText,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontFamily: AppTheme.fontFamily,
                                             fontSize: 10,
                                             fontWeight: FontWeight.w700,
@@ -623,7 +624,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                     ),
                   ),
 
-                  // 2. STICKY PINNED Search Bar + Animated Voice Button + Category Icon Bar (Images 1 & 3!)
+                  // 2. STICKY PINNED Search Bar + Animated Voice Button + Category Icon Bar (Images 1, 3 & 5!)
                   SliverPersistentHeader(
                     pinned: true,
                     delegate: _PinnedSearchAndCategoryHeaderDelegate(
@@ -633,6 +634,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                       tabNames: tabNames,
                       activeTab: activeTab,
                       showVoiceButton: state.isVoiceAssistantAvailable,
+                      isGlass: context.isLiquidGlass,
                       onSearchTap: () => _openSearch(null),
                       onVoiceTap: () =>
                           _openVoiceAssistant(activeStore, tabNames),
@@ -820,6 +822,20 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                         onRetry: () => state.refreshNearbyStores(),
                       ),
                     )
+                  else if (activeStore != null &&
+                      allItems.isEmpty &&
+                      state.activeStoreError != null)
+                    SliverToBoxAdapter(
+                      child: TazaErrorView.fromError(
+                        state.activeStoreError!,
+                        key: const Key('home_store_catalog_error_view'),
+                        title: 'Couldn’t load ${activeStore.name}',
+                        retryLabel: 'Try Again',
+                        onRetry: () => state.selectActiveStore(
+                          activeStore,
+                        ),
+                      ),
+                    )
                   else ...[
                     // Buy Again Shelf (safe store lookup — NEVER throws Bad state: No element!)
                     if (buyAgain.isNotEmpty)
@@ -994,7 +1010,9 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                                     crossAxisSpacing: 8,
                                     mainAxisExtent: productExtent,
                                   ),
-                                  itemCount: dealPicks.take(3).length,
+                                  itemCount: dealPicks
+                                      .take(productCols * 2)
+                                      .length,
                                   itemBuilder: (_, i) {
                                     final item = dealPicks[i];
                                     return TazaProductCard(
@@ -1004,7 +1022,7 @@ class _HomeHubScreenState extends State<HomeHubScreen> {
                                       onTap: () => _openProductDetail(
                                         item,
                                         activeStore,
-                                        dealPicks.take(6).toList(),
+                                        dealPicks.take(productCols * 2).toList(),
                                       ),
                                       onAdd: (k) =>
                                           _handleQuickAdd(item, activeStore, k),
@@ -1084,6 +1102,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
     required this.tabNames,
     required this.activeTab,
     required this.showVoiceButton,
+    required this.isGlass,
     required this.onSearchTap,
     required this.onVoiceTap,
     required this.onSelectTab,
@@ -1093,6 +1112,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
   final List<String> tabNames;
   final String activeTab;
   final bool showVoiceButton;
+  final bool isGlass;
   final VoidCallback onSearchTap;
   final VoidCallback onVoiceTap;
   final ValueChanged<String> onSelectTab;
@@ -1118,6 +1138,183 @@ class _PinnedSearchAndCategoryHeaderDelegate
     final taza = context.taza;
     final pinned = overlapsContent || shrinkOffset > 1.0;
 
+    final Widget headerBody = Column(
+      mainAxisSize: MainAxisSize.max,
+      children: [
+        // Search Bar + Animated 5-Bar Voice Waveform Button
+        SizedBox(
+          height: _searchRowHeight,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TazaGlassSurface(
+                    borderRadius: BorderRadius.circular(99),
+                    solidColor: taza.isDark
+                        ? taza.highlightTile
+                        : Colors.white.withValues(alpha: 0.96),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: taza.isDark ? 0.20 : 0.06,
+                        ),
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        key: const Key('home_search_trigger'),
+                        onTap: onSearchTap,
+                        borderRadius: BorderRadius.circular(99),
+                        child: Container(
+                          height: 48,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.search_rounded,
+                                color: taza.ink,
+                                size: 21,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  searchHint,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: AppTheme.fontFamily,
+                                    fontSize: 14,
+                                    color: taza.inkMuted,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (showVoiceButton) ...[
+                  const SizedBox(width: 10),
+                  TazaGlassSurface(
+                    borderRadius: BorderRadius.circular(99),
+                    solidColor: taza.isDark
+                        ? taza.highlightTile
+                        : Colors.white.withValues(alpha: 0.96),
+                    borderColor: Colors.transparent,
+                    child: AnimatedVoiceWaveButton(
+                      key: const Key('home_voice_agent_btn'),
+                      size: 48,
+                      backgroundColor: isGlass
+                          ? Colors.transparent
+                          : (taza.isDark
+                              ? taza.highlightTile
+                              : Colors.white.withValues(alpha: 0.96)),
+                      borderColor: pinned
+                          ? taza.border
+                          : (taza.isDark
+                              ? taza.border
+                              : Colors.white.withValues(alpha: 0.9)),
+                      barColor: taza.ink,
+                      onTap: onVoiceTap,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        // Horizontal Category Icon Strip (Image 3 exact hierarchy!)
+        if (tabNames.isNotEmpty)
+          SizedBox(
+            key: const Key('home_category_icon_bar'),
+            height: _categoryBarHeight,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              scrollDirection: Axis.horizontal,
+              itemCount: tabNames.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 20),
+              itemBuilder: (_, i) {
+                final label = tabNames[i];
+                final selected = label == activeTab;
+                return InkWell(
+                  key: Key('home_category_tab_$label'),
+                  onTap: () => onSelectTab(label),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TazaCategoryIcon(
+                          categoryName: label,
+                          bare: true,
+                          iconSize: 24,
+                          strokeColor: selected ? taza.ink : taza.inkMuted,
+                          accentColor:
+                              selected ? taza.brand : TazaColors.warmGold,
+                        ),
+                        const SizedBox(height: 5),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 88),
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AppTheme.fontFamily,
+                              fontSize: 11,
+                              fontWeight:
+                                  selected ? FontWeight.w800 : FontWeight.w500,
+                              color: selected ? taza.ink : taza.inkMuted,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          height: 2.5,
+                          width: selected ? 28 : 0,
+                          decoration: BoxDecoration(
+                            color: taza.brand,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+
+        Divider(height: 1, color: taza.border),
+      ],
+    );
+
+    if (pinned && isGlass) {
+      return TazaGlassSurface(
+        key: const Key('home_pinned_search_category_header'),
+        borderRadius: BorderRadius.zero,
+        borderColor: Colors.transparent,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: taza.isDark ? 0.28 : 0.07),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ],
+        child: headerBody,
+      );
+    }
+
     final BoxDecoration bgDecoration = pinned
         ? BoxDecoration(
             color: taza.surface,
@@ -1135,180 +1332,15 @@ class _PinnedSearchAndCategoryHeaderDelegate
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: taza.isDark
-                  ? const [Color(0xFF2B160F), Color(0xFF14100D)]
-                  : const [Color(0xFFF7DFD2), Color(0xFFFAF8F4)],
+                  ? const [Color(0xFF181212), Color(0xFF0F1115)]
+                  : const [Color(0xFFFFF5F0), Color(0xFFFFFFFF)],
             ),
           );
 
     return Container(
       key: const Key('home_pinned_search_category_header'),
       decoration: bgDecoration,
-      child: Column(
-        mainAxisSize: MainAxisSize.max,
-        children: [
-          // Search Bar + Animated 5-Bar Voice Waveform Button
-          SizedBox(
-            height: _searchRowHeight,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: InkWell(
-                      key: const Key('home_search_trigger'),
-                      onTap: onSearchTap,
-                      borderRadius: BorderRadius.circular(99),
-                      child: Container(
-                        height: 48,
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: taza.isDark
-                              ? taza.highlightTile
-                              : Colors.white.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(99),
-                          border: Border.all(
-                            color: pinned
-                                ? taza.border
-                                : (taza.isDark
-                                    ? taza.border
-                                    : Colors.white.withValues(alpha: 0.9)),
-                            width: 1.1,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(
-                                alpha: taza.isDark ? 0.20 : 0.06,
-                              ),
-                              blurRadius: 10,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.search_rounded,
-                              color: taza.ink,
-                              size: 21,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                searchHint,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: AppTheme.fontFamily,
-                                  fontSize: 14,
-                                  color: taza.inkMuted,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (showVoiceButton) ...[
-                    const SizedBox(width: 10),
-                    AnimatedVoiceWaveButton(
-                      key: const Key('home_voice_agent_btn'),
-                      size: 48,
-                      backgroundColor: taza.isDark
-                          ? taza.highlightTile
-                          : Colors.white.withValues(alpha: 0.94),
-                      borderColor: pinned
-                          ? taza.border
-                          : (taza.isDark
-                              ? taza.border
-                              : Colors.white.withValues(alpha: 0.9)),
-                      barColor: taza.ink,
-                      onTap: onVoiceTap,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-
-          // Horizontal Category Icon Strip (Image 3 exact hierarchy!)
-          if (tabNames.isNotEmpty)
-            SizedBox(
-              key: const Key('home_category_icon_bar'),
-              height: _categoryBarHeight,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                scrollDirection: Axis.horizontal,
-                itemCount: tabNames.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 20),
-                itemBuilder: (_, i) {
-                  final label = tabNames[i];
-                  final selected = label == activeTab;
-                  return InkWell(
-                    key: Key('home_category_tab_$label'),
-                    onTap: () => onSelectTab(label),
-                    borderRadius: BorderRadius.circular(10),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TazaCategoryIcon(
-                            categoryName: label,
-                            bare: true,
-                            iconSize: 24,
-                            strokeColor: selected
-                                ? taza.ink
-                                : (taza.isDark
-                                    ? taza.inkMuted
-                                    : const Color(0xFF5A4C43)),
-                            accentColor: selected
-                                ? taza.brand
-                                : TazaColors.warmGold,
-                          ),
-                          const SizedBox(height: 5),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 88),
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: AppTheme.fontFamily,
-                                fontSize: 11,
-                                fontWeight: selected
-                                    ? FontWeight.w800
-                                    : FontWeight.w500,
-                                color: selected
-                                    ? taza.ink
-                                    : (taza.isDark
-                                        ? taza.inkMuted
-                                        : const Color(0xFF5A4C43)),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            height: 2.5,
-                            width: selected ? 28 : 0,
-                            decoration: BoxDecoration(
-                              color: taza.brand,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-
-          Divider(height: 1, color: taza.border),
-        ],
-      ),
+      child: headerBody,
     );
   }
 
@@ -1319,6 +1351,7 @@ class _PinnedSearchAndCategoryHeaderDelegate
     if (oldDelegate.searchHint != searchHint ||
         oldDelegate.activeTab != activeTab ||
         oldDelegate.showVoiceButton != showVoiceButton ||
+        oldDelegate.isGlass != isGlass ||
         oldDelegate.tabNames.length != tabNames.length) {
       return true;
     }
@@ -1462,7 +1495,7 @@ class _EditorialHeroBanner extends StatelessWidget {
                       ),
                       child: Text(
                         banner.ctaText!.trim(),
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: AppTheme.fontFamily,
                           fontSize: 12,
                           fontWeight: FontWeight.w800,

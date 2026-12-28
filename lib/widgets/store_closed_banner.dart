@@ -48,8 +48,8 @@ class StoreClosedBanner extends StatelessWidget {
                 : 'Browse the catalog freely and place your order as soon as we reopen.');
 
     final surfaceColors = taza.isDark
-        ? const [Color(0xFF281F1A), Color(0xFF1E1713)]
-        : const [Color(0xFF261B16), Color(0xFF37241B)];
+        ? const [Color(0xFF1D2129), Color(0xFF14171D)]
+        : const [Color(0xFF181B20), Color(0xFF262B34)];
 
     return Container(
       width: double.infinity,
@@ -232,15 +232,15 @@ class StoreClosedBanner extends StatelessWidget {
                         color: TazaColors.brandBurntOrange,
                         borderRadius: BorderRadius.circular(99),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.calendar_today_rounded,
                             size: 12,
                             color: Colors.white,
                           ),
-                          SizedBox(width: 5),
+                          const SizedBox(width: 5),
                           Text(
                             'Schedule a delivery slot',
                             style: TextStyle(

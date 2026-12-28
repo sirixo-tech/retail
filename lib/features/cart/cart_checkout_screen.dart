@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/error_humanizer.dart';
+import '../../core/fly_to_cart.dart';
 import '../../core/formatters.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
@@ -9,10 +11,11 @@ import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/store_closed_banner.dart';
 import '../../widgets/taza_error_view.dart';
+import '../../widgets/taza_glass.dart';
 import '../../widgets/taza_product_card.dart';
 import '../address/address_book_screen.dart';
 import '../orders/order_celebration_screen.dart';
-import '../store/product_detail_screen.dart';
+import '../store/instamart_product_sheet.dart';
 import 'in_app_upi_payment_sheet.dart';
 
 /// Screen 7, 8 & 9 (Reference Images 7, 8 & 9): Clean 2-Step Taza Cart → Checkout Flow
@@ -323,7 +326,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
         );
         _quoting = false;
         _initialQuoteLoaded = true;
-        _quoteError = e.toString();
+        _quoteError = UserErrorHumanizer.humanize(e);
       });
     }
   }
@@ -410,7 +413,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       if (!mounted) return;
       setState(() {
         _lookingUpGiftCard = false;
-        _giftCardLookupError = e.toString();
+        _giftCardLookupError = UserErrorHumanizer.humanize(e);
       });
     }
   }
@@ -637,49 +640,79 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     final phoneCtrl = TextEditingController(text: initialPhone);
     final result = await showDialog<({String name, String phone})>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Recipient contact'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'Full Name *',
-                prefixIcon: Icon(Icons.person_outline_rounded),
+      builder: (ctx) {
+        final taza = ctx.taza;
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: TazaGlassSurface(
+              borderRadius: BorderRadius.circular(24),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Recipient contact',
+                    style: TazaType.sectionTitle(size: 18, color: taza.ink),
+                  ),
+                  const SizedBox(height: 14),
+                  TextField(
+                    controller: nameCtrl,
+                    textCapitalization: TextCapitalization.words,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Full Name *',
+                      prefixIcon: Icon(Icons.person_outline_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: phoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    textInputAction: TextInputAction.done,
+                    decoration: const InputDecoration(
+                      labelText: 'Mobile Number *',
+                      prefixIcon: Icon(Icons.phone_outlined),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () {
+                            final n = nameCtrl.text.trim();
+                            final p = phoneCtrl.text.trim();
+                            if (n.isEmpty || p.length < 7) {
+                              UserToast.warning(
+                                'Enter recipient name and valid mobile number',
+                              );
+                              return;
+                            }
+                            Navigator.of(ctx).pop((name: n, phone: p));
+                          },
+                          child: const Text('Continue'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: phoneCtrl,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(
-                labelText: 'Mobile Number *',
-                prefixIcon: Icon(Icons.phone_outlined),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
           ),
-          FilledButton(
-            onPressed: () {
-              final n = nameCtrl.text.trim();
-              final p = phoneCtrl.text.trim();
-              if (n.isEmpty || p.length < 7) {
-                UserToast.warning('Enter recipient name and valid mobile number');
-                return;
-              }
-              Navigator.of(ctx).pop((name: n, phone: p));
-            },
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
+        );
+      },
     );
     nameCtrl.dispose();
     phoneCtrl.dispose();
@@ -1104,9 +1137,16 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
       _scheduleClearGiftCardIfNeeded();
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-      children: [
+    return RefreshIndicator(
+      color: taza.brand,
+      onRefresh: () async {
+        await _loadStoreCheckoutData();
+        await _refreshServerQuote();
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
         if (!_effectiveIsOpen(effectiveStore)) ...[
           StoreClosedBanner(
             key: const Key('cart_store_closed_banner'),
@@ -1348,21 +1388,58 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           const SizedBox(height: 12),
         ],
 
-        // 2. Grouped Line-Item Card (Image 7)
+        // 2. Grouped Line-Item Card with smooth animated swipe-to-remove
         Container(
           decoration: BoxDecoration(
             color: taza.surface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: taza.border),
           ),
-          child: Column(
-            children: [
-              for (var i = 0; i < items.length; i++) ...[
-                if (i > 0) Divider(height: 1, color: taza.border),
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                  child: Row(
+          clipBehavior: Clip.antiAlias,
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            child: Column(
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: taza.border),
+                  Dismissible(
+                    key: ValueKey('cart_dismiss_${items[i].lineKey}'),
+                    direction: DismissDirection.endToStart,
+                    background: Container(
+                      color: taza.dealRed.withValues(alpha: 0.12),
+                      alignment: Alignment.centerRight,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.delete_outline_rounded,
+                            color: taza.dealRed,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Remove',
+                            style: TextStyle(
+                              fontFamily: AppTheme.fontFamily,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: taza.dealRed,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    onDismissed: (_) {
+                      HapticFeedback.lightImpact();
+                      state.updateCartQty(items[i].lineKey, 0);
+                      UserToast.info('Removed ${items[i].item.name}');
+                    },
+                    child: Padding(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      child: Row(
                     children: [
                       NetworkProductImage(
                         imageUrl: items[i].item.imageUrl,
@@ -1501,8 +1578,10 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                     ],
                   ),
                 ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
 
@@ -1537,13 +1616,16 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                     item: rec,
                     store: store,
                     showEta: false,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            ProductDetailScreen(item: rec, store: store),
-                      ),
+                    heroTagPrefix: 'cart_cross_sell_',
+                    onTap: () => showInstamartProductPopup(
+                      context,
+                      item: rec,
+                      siblingItems: _crossSell,
+                      store: store,
+                      returnPolicy: _storeDetail?.returnPolicy ??
+                          const ReturnPolicy(),
                     ),
-                    onAdd: (_) {
+                    onAdd: (k) {
                       if (rec.variants.length > 1) {
                         showTazaVariantPickerSheet(
                           context,
@@ -1553,6 +1635,11 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                         return;
                       }
                       state.addToCart(rec, store);
+                      FlyToCartAnimator.launch(
+                        context,
+                        sourceKey: k,
+                        accentColor: TazaColors.emeraldCart,
+                      );
                       UserToast.success('Added ${rec.name}');
                     },
                   );
@@ -1564,20 +1651,34 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
 
         const SizedBox(height: 16),
 
-        // 4. Apply Coupon Card (Images 7 & 8)
-        InkWell(
-          onTap: _openCouponsSheet,
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: taza.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: _appliedCoupon != null ? taza.mintBorder : taza.border,
+        // 4. Apply Coupon Card with spring savings celebration pop
+        TweenAnimationBuilder<double>(
+          key: ValueKey('coupon_pop_${_appliedCoupon ?? 'none'}_${quote.couponDiscountPaise}'),
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutBack,
+          tween: Tween(
+            begin: (_appliedCoupon != null && quote.couponDiscountPaise > 0)
+                ? 0.94
+                : 1.0,
+            end: 1.0,
+          ),
+          builder: (_, scale, child) =>
+              Transform.scale(scale: scale, child: child),
+          child: InkWell(
+            onTap: _openCouponsSheet,
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: (_appliedCoupon != null && quote.couponDiscountPaise > 0)
+                    ? taza.mintBg.withValues(alpha: 0.55)
+                    : taza.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: _appliedCoupon != null ? taza.mintBorder : taza.border,
+                ),
               ),
-            ),
-            child: Row(
+              child: Row(
               children: [
                 Icon(
                   Icons.confirmation_number_outlined,
@@ -1634,6 +1735,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
               ],
             ),
           ),
+        ),
         ),
 
         // 4b. "Have a Gift Card?" Card (Lookup, Verified Balance, Discount & Remove)
@@ -1722,6 +1824,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           showMrpStrike: showMrpStrike,
         ),
       ],
+      ),
     );
   }
 
@@ -1757,9 +1860,16 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
     if (!giftCardsEnabled) {
       _scheduleClearGiftCardIfNeeded();
     }
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
-      children: [
+    return RefreshIndicator(
+      color: taza.brand,
+      onRefresh: () async {
+        await _loadStoreCheckoutData();
+        await _refreshServerQuote();
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
         if (!_effectiveIsOpen(effectiveStore)) ...[
           StoreClosedBanner(
             key: const Key('checkout_store_closed_banner'),
@@ -2368,6 +2478,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
           showMrpStrike: _storeDetail?.showMrpStrike ?? state.showMrpStrike,
         ),
       ],
+      ),
     );
   }
 
@@ -2655,7 +2766,7 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                             alignment: Alignment.centerRight,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
-                              children: const [
+                              children: [
                                 Text(
                                   'Proceed to Checkout',
                                   maxLines: 1,
@@ -2666,8 +2777,8 @@ class _CartCheckoutScreenState extends State<CartCheckoutScreen> {
                                     color: Colors.white,
                                   ),
                                 ),
-                                SizedBox(width: 6),
-                                Icon(
+                                const SizedBox(width: 6),
+                                const Icon(
                                   Icons.arrow_forward_rounded,
                                   color: Colors.white,
                                   size: 18,

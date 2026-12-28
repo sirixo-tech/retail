@@ -397,15 +397,24 @@ void main() {
   });
 
   group('F-28, F-17 & F-45 — Order Statuses, Signed Invoice & Store Support Cancel', () {
-    test('maps arrived, partner_assigned, ready_for_pickup, picked_up, delivery_failed & captured accurately', () {
+    test('maps arrived, partner_assigned, ready_for_pickup, picked_up, delivery_failed, expired & captured accurately', () {
+      expect(resolveOrderStageIndex('confirmed'), 1);
       expect(resolveOrderStageIndex('out_for_delivery', deliveryStatus: 'arrived'), 3);
       expect(resolveOrderStageIndex('arrived'), 3);
       expect(resolveOrderStageIndex('partner_assigned'), 2);
-      expect(resolveOrderStageIndex('ready_for_pickup'), 1);
-      expect(resolveOrderStageIndex('picked_up'), 3);
+      expect(resolveOrderStageIndex('ready_for_pickup'), 2);
+      expect(resolveOrderStageIndex('picked_up'), 4);
+      expect(resolveOrderStageIndex('delivered'), 4);
+      expect(resolveOrderStageIndex('delivery_failed'), -1);
+      expect(resolveOrderStageIndex('out_for_delivery', deliveryStatus: 'failed'), -1);
+      expect(resolveOrderStageIndex('expired'), -1);
       expect(isOrderStatusDelivered('picked_up'), isTrue);
       expect(isOrderStatusTerminal('delivery_failed'), isTrue);
+      expect(isOrderStatusTerminal('out_for_delivery', deliveryStatus: 'failed'), isTrue);
+      expect(isOrderStatusTerminal('expired'), isTrue);
       expect(isOrderStatusCancelledOrFailed('delivery_failed'), isTrue);
+      expect(isOrderStatusCancelledOrFailed('out_for_delivery', deliveryStatus: 'failed'), isTrue);
+      expect(isOrderStatusCancelledOrFailed('expired'), isTrue);
       expect(isOrderStatusCancelledOrFailed('rejected'), isTrue);
       expect(isOrderStatusCancelledOrFailed('cancelled'), isTrue);
       expect(isPaymentStatusPaid('captured'), isTrue);

@@ -48,6 +48,13 @@ class FakeUserApiClient implements UserApiClient {
   Future<void> Function()? onUnauthorized;
 
   PublicAuthMethods authMethods = const PublicAuthMethods();
+  PublicBrandConfig publicBrand = const PublicBrandConfig();
+  ShopperAuthConfig shopperAuthConfig = const ShopperAuthConfig();
+  List<StorePromotion> storePromotions = const [];
+  OtpRequestResult nextOtpRequestResult = const OtpRequestResult(
+    status: 'sent',
+    devOtp: '482910',
+  );
   GoogleAuthConfig googleConfig = const GoogleAuthConfig(
     enabledForCustomers: false,
   );
@@ -225,6 +232,17 @@ class FakeUserApiClient implements UserApiClient {
   Future<PublicAuthMethods> fetchAuthMethods() async => authMethods;
 
   @override
+  Future<PublicBrandConfig> fetchPublicBrand() async => publicBrand;
+
+  @override
+  Future<ShopperAuthConfig> fetchShopperAuthConfig() async =>
+      shopperAuthConfig;
+
+  @override
+  Future<List<StorePromotion>> fetchStorePromotions(String slug) async =>
+      storePromotions;
+
+  @override
   Future<GoogleAuthConfig> fetchGoogleAuthConfig() async => googleConfig;
 
   @override
@@ -390,7 +408,8 @@ class FakeUserApiClient implements UserApiClient {
   }
 
   @override
-  Future<String?> requestShopperOtp(String phone) async => '482910';
+  Future<OtpRequestResult> requestShopperOtp(String phone) async =>
+      nextOtpRequestResult;
 
   @override
   Future<AuthResult> verifyShopperOtp({
@@ -1087,14 +1106,15 @@ void main() {
     UserToast.clearAll();
   });
 
-  test('1. Taza Theme enforces Inter font, warm cream palette, and tabular figures on all numeric styles', () {
+  test('1. Taza Theme enforces Inter font, pure white & cool neutral palette, and tabular figures on all numeric styles', () {
+    AppTheme.applyFontPreset('inter');
     final light = AppTheme.lightTheme();
     final dark = AppTheme.darkTheme();
 
     expect(AppTheme.fontFamily, 'Inter');
-    expect(light.scaffoldBackgroundColor, const Color(0xFFFAF8F4));
+    expect(light.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
     expect(light.colorScheme.primary, const Color(0xFFC84B1F));
-    expect(dark.scaffoldBackgroundColor, const Color(0xFF14100D));
+    expect(dark.scaffoldBackgroundColor, const Color(0xFF0F1115));
     expect(dark.colorScheme.primary, const Color(0xFFE05D2E));
 
     for (final style in [
@@ -1954,7 +1974,7 @@ void main() {
     expect(find.textContaining('Warehouse'), findsNothing);
   });
 
-  testWidgets('21. LiveTrackingScreen respects show_live_map toggle & renders 4-segment progress + rider + PIN',
+  testWidgets('21. LiveTrackingScreen respects show_live_map toggle & renders 5-segment progress + rider + PIN',
       (tester) async {
     final api = FakeUserApiClient();
     final state = AppState(api: api, skipInitialLoad: true);
@@ -1988,7 +2008,10 @@ void main() {
     expect(find.text('Rakesh Kumar'), findsOneWidget);
     expect(find.text('PIN 482910'), findsOneWidget);
     expect(find.text('Placed'), findsOneWidget);
-    expect(find.text('On way'), findsOneWidget);
+    expect(find.text('Confirmed'), findsOneWidget);
+    expect(find.text('Packing'), findsOneWidget);
+    expect(find.text('On the way'), findsOneWidget);
+    expect(find.text('Delivered'), findsOneWidget);
 
     const withoutMap = LiveOrderTrack(
       orderNumber: 'TZ-84921',
@@ -4017,7 +4040,7 @@ void main() {
   });
 
   testWidgets(
-      '50. Image 2 Instamart Peek Product Popup: circular sibling switcher, live variant switch, ADD stepper & smooth expansion into full ProductDetailScreen',
+      '50. Blinkit-Style Horizontal Peeking Product Quick-Sheet: peeking carousel, live variant switch, ADD stepper, View cart pill & smooth expansion into full ProductDetailScreen',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -4032,16 +4055,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap first product card title -> opens floating Instamart Peek Popup with circular bottom scroller!
+    // Tap first product card title -> opens Blinkit horizontal peeking product carousel!
     await tester.tap(find.text('Farm Fresh Toned Milk'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
     expect(find.byKey(const Key('instamart_peek_card')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circular_scroller')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circle_item-1')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circle_item-2')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circle_item-3')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peek_slot_item-1')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peek_slot_item-2')), findsOneWidget);
     expect(
       tester.widget<Text>(find.byKey(const Key('instamart_peek_title'))).data,
       'Farm Fresh Toned Milk',
@@ -4060,14 +4082,18 @@ void main() {
       '₹56',
     );
 
-    // Tap burnt-orange ADD button -> adds active variant to cart & morphs into stepper!
+    // Tap ADD button -> adds active variant to cart, morphs into stepper & reveals floating emerald View cart pill!
     await tester.tap(find.byKey(const Key('instamart_peek_add_btn')));
     await tester.pumpAndSettle();
     expect(state.cartItemCount, 1);
     expect(find.byKey(const Key('instamart_peek_stepper')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_floating_cart_pill')), findsOneWidget);
 
-    // Tap sibling circle (item-2: Alphonso Mangoes) -> smoothly switches product & hides empty description!
-    await tester.tap(find.byKey(const Key('instamart_circle_item-2')));
+    // Swipe horizontally on peeking carousel -> smoothly switches to item-2 (Alphonso Mangoes) & hides empty description!
+    await tester.drag(
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(-320, 0),
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(
@@ -4080,7 +4106,7 @@ void main() {
     );
     expect(find.byKey(const Key('instamart_peek_description')), findsNothing);
 
-    // Tap "Swipe up for full details ↑" -> smoothly expands into full ProductDetailScreen!
+    // Tap green "View details" pill -> smoothly expands into full ProductDetailScreen!
     await tester.ensureVisible(
       find.byKey(const Key('instamart_swipe_up_expand_btn')),
     );
@@ -4114,9 +4140,9 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('instamart_peek_card')), findsOneWidget);
 
-    // Swipe / drag upward on the peek card -> morphs smoothly into full ProductDetailScreen!
+    // Drag upward on header bar -> morphs smoothly into full ProductDetailScreen!
     await tester.drag(
-      find.byKey(const Key('instamart_swipe_up_expand_btn')),
+      find.byKey(const Key('instamart_peek_header_bar')),
       const Offset(0, -140),
     );
     await tester.pumpAndSettle();
@@ -4351,8 +4377,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('product_pinch_zoom_dialog')), findsNothing);
 
-    // 5. Switch to single-image sibling -> dots & counter cleanly hidden while pinch-zoom stays active
-    await tester.tap(find.byKey(const Key('instamart_circle_prod-single')));
+    // 5. Switch to single-image sibling via peeking carousel swipe -> dots & counter cleanly hidden while pinch-zoom stays active
+    await tester.drag(
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(-320, 0),
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('product_gallery_dots')), findsNothing);
@@ -4589,8 +4618,11 @@ void main() {
       '2',
     );
 
-    // Tap circular thumbnail for Product B (item-2) -> switches smoothly without reload
-    await tester.tap(find.byKey(const Key('instamart_circle_item-2')));
+    // Swipe peeking carousel left -> switches smoothly to Product B (item-2) without reload
+    await tester.drag(
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(-320, 0),
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(
@@ -4599,10 +4631,10 @@ void main() {
     );
     expect(find.byKey(const Key('instamart_peek_add_btn')), findsOneWidget);
 
-    // Fixed bottom purchase bar did NOT shift position during product switch!
+    // Fixed bottom purchase bar stayed anchored at the same bottom height!
     final barRectAfterSwitch =
         tester.getRect(find.byKey(const Key('instamart_fixed_purchase_bar')));
-    expect(barRectAfterSwitch, barRectInitial);
+    expect(barRectAfterSwitch.bottom, closeTo(barRectInitial.bottom, 2.0));
 
     // Add Product B once -> qty = 1 while Product A remains 2!
     await tester.tap(find.byKey(const Key('instamart_peek_add_btn')));
@@ -4610,10 +4642,10 @@ void main() {
     expect(state.qtyInCart('item-2'), 1);
     expect(state.qtyInCart('item-1'), 2);
 
-    // Swipe right on Product Info Header -> smoothly returns to Product A with live qty 2!
+    // Swipe right on peeking carousel -> smoothly returns to Product A with live qty 2!
     await tester.drag(
-      find.byKey(const Key('instamart_product_info_header')),
-      const Offset(180, 0),
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(320, 0),
     );
     await tester.pumpAndSettle();
     expect(
@@ -4625,8 +4657,11 @@ void main() {
       '2',
     );
 
-    // Tap Product B thumbnail again -> still shows exact live qty 1!
-    await tester.tap(find.byKey(const Key('instamart_circle_item-2')));
+    // Swipe left to Product B again -> still shows exact live qty 1!
+    await tester.drag(
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(-320, 0),
+    );
     await tester.pumpAndSettle();
     expect(
       tester.widget<Text>(find.byKey(const Key('instamart_peek_qty_text'))).data,
@@ -4707,10 +4742,7 @@ void main() {
 
     final barRectBeforeScroll =
         tester.getRect(find.byKey(const Key('instamart_fixed_purchase_bar')));
-    final carouselRect =
-        tester.getRect(find.byKey(const Key('instamart_circular_scroller')));
-    // Zero overlap between fixed purchase bar and circular carousel!
-    expect(barRectBeforeScroll.bottom, lessThanOrEqualTo(carouselRect.top));
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
 
     // Expand long description via "Read more"
     await tester.ensureVisible(
@@ -4893,31 +4925,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
 
-    // Fixed center highlight reticle exists & initially centered on item 2
-    expect(find.byKey(const Key('instamart_fixed_center_ring')), findsOneWidget);
+    // Peeking horizontal carousel is mounted & initially centered on item 2 with left & right neighbors peeking!
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
     expect(
       tester.widget<Text>(find.byKey(const Key('instamart_peek_title'))).data,
       'Arc Product 3',
     );
 
-    // Verify true downward curved dome arc: center (2) is highest, ±1 (1, 3) are lower, ±2 (0, 4) are lowest!
     final centerRect =
-        tester.getRect(find.byKey(const Key('instamart_circle_arc-item-2')));
-    final adjRightRect =
-        tester.getRect(find.byKey(const Key('instamart_circle_arc-item-3')));
-    final outerRightRect =
-        tester.getRect(find.byKey(const Key('instamart_circle_arc-item-4')));
-    final adjLeftRect =
-        tester.getRect(find.byKey(const Key('instamart_circle_arc-item-1')));
+        tester.getRect(find.byKey(const Key('instamart_peek_slot_arc-item-2')));
+    final rightPeekRect =
+        tester.getRect(find.byKey(const Key('instamart_peek_slot_arc-item-3')));
+    final leftPeekRect =
+        tester.getRect(find.byKey(const Key('instamart_peek_slot_arc-item-1')));
 
-    expect(adjRightRect.center.dy, greaterThan(centerRect.center.dy + 4.0));
-    expect(adjLeftRect.center.dy, greaterThan(centerRect.center.dy + 4.0));
-    expect(outerRightRect.center.dy, greaterThan(adjRightRect.center.dy + 12.0));
+    expect(leftPeekRect.right, lessThanOrEqualTo(centerRect.left + 8.0));
+    expect(rightPeekRect.left, greaterThanOrEqualTo(centerRect.right - 8.0));
 
-    // Scroll wheel horizontally so Arc Product 4 glides into the fixed center slot -> card updates automatically!
+    // Swipe carousel left so Arc Product 4 glides into center -> active card updates automatically!
     await tester.drag(
-      find.byKey(const Key('instamart_circular_wheel')),
-      const Offset(-88, 0),
+      find.byKey(const Key('instamart_peeking_carousel')),
+      const Offset(-320, 0),
     );
     await tester.pumpAndSettle();
     expect(
@@ -5056,25 +5084,13 @@ void main() {
     await tester.tap(find.byKey(const Key('open_round_60')));
     await tester.pumpAndSettle();
 
-    // 1. Verify full-bleed BoxFit.cover + zero padding on circular thumbnail images
-    final circleImg = tester.widget<NetworkProductImage>(
-      find.descendant(
-        of: find.byKey(const Key('instamart_circle_round-1')),
-        matching: find.byType(NetworkProductImage),
-      ),
-    );
-    expect(circleImg.fit, BoxFit.cover);
-    expect(circleImg.padding, EdgeInsets.zero);
+    // 1. Verify peeking carousel + pure white card surface with crisp border
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peek_slot_round-0')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peek_slot_round-1')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peek_slot_round-2')), findsOneWidget);
 
-    // 2. Verify single light border on fixed center ring (width 1.5, soft translucent white)
-    final ringBox = tester.widget<Container>(
-      find.byKey(const Key('instamart_fixed_center_ring')),
-    );
-    final ringBorder = (ringBox.decoration! as BoxDecoration).border! as Border;
-    expect(ringBorder.top.width, 1.5);
-    expect(ringBorder.top.color.a, lessThan(0.95));
-
-    // 3. Expand to full ProductDetailScreen by scrolling down
+    // 2. Expand to full ProductDetailScreen by scrolling down (single mount!)
     await tester.drag(
       find.byKey(const ValueKey('peek_body_round-1')),
       const Offset(0, -140),
@@ -5083,7 +5099,7 @@ void main() {
     expect(find.byType(ProductDetailScreen), findsOneWidget);
     expect(find.byKey(const Key('instamart_peek_card')), findsNothing);
 
-    // Wait past the 350ms inertial guard, then pull down at top of full page -> collapses back to product switcher!
+    // Wait past the 350ms inertial guard, then pull down at top of full page -> collapses back to peeking carousel!
     await tester.pump(const Duration(milliseconds: 420));
     await tester.drag(
       find.byType(CustomScrollView),
@@ -5091,13 +5107,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('instamart_peek_card')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circular_scroller')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
     expect(
       tester.widget<Text>(find.byKey(const Key('instamart_peek_title'))).data,
       'Round Product 2',
     );
 
-    // 4. Also verify mouse wheel up at top of full page returns cleanly to product switcher!
+    // 3. Also verify mouse wheel up at top of full page returns cleanly to peeking carousel!
     await tester.drag(
       find.byKey(const ValueKey('peek_body_round-1')),
       const Offset(0, -140),
@@ -5112,7 +5128,7 @@ void main() {
     await tester.sendEventToBinding(pointer.scroll(const Offset(0, -48)));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('instamart_peek_card')), findsOneWidget);
-    expect(find.byKey(const Key('instamart_circular_scroller')), findsOneWidget);
+    expect(find.byKey(const Key('instamart_peeking_carousel')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

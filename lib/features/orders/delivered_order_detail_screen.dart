@@ -113,27 +113,56 @@ class _DeliveredOrderDetailScreenState
       state.clearCart();
     }
 
+    List<ProductItem>? storeCatalog;
+    if (state.activeStore?.slug != store.slug ||
+        state.activeStoreItems.isEmpty) {
+      try {
+        final page = await state.api.fetchStoreItemsPage(
+          store.slug,
+          storeName: store.name,
+          perPage: 100,
+        );
+        storeCatalog = page.items;
+      } catch (_) {}
+    }
+
+    var addedCount = 0;
+    var skippedCount = 0;
     for (final line in order.lines) {
-      final product = ProductItem(
-        id: line.storeItemId ?? line.id,
-        storeId: store.id,
-        storeSlug: store.slug,
-        storeName: store.name,
-        name: line.name,
-        sellingPricePaise: line.unitPricePaise,
-        unitShort: line.unitShort,
-        imageUrl: line.imageUrl,
+      final resolved = state.resolveLiveProductForReorder(
+        line,
+        store,
+        storeCatalog: storeCatalog,
       );
+      if (resolved == null || resolved.isOutOfStock) {
+        skippedCount++;
+        continue;
+      }
       state.addToCart(
-        product,
+        resolved,
         store,
         qty: line.qty.ceil().clamp(1, 99),
         forceSwitch: true,
       );
+      addedCount++;
     }
 
     if (!mounted) return;
-    UserToast.success('Added ${order.lines.length} items to your cart');
+    if (addedCount == 0) {
+      UserToast.warning(
+        'None of the items from this order are currently available in ${store.name}.',
+      );
+      return;
+    }
+    if (skippedCount > 0) {
+      UserToast.info(
+        'Added $addedCount ${addedCount == 1 ? 'item' : 'items'} ($skippedCount unavailable)',
+      );
+    } else {
+      UserToast.success(
+        'Added $addedCount ${addedCount == 1 ? 'item' : 'items'} to your cart',
+      );
+    }
     Navigator.of(context).push(
       TazaPageRoute<void>(
         builder: (_) => const CartCheckoutScreen(isStandalone: true),

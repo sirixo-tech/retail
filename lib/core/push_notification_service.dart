@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../data/user_api_client.dart';
+import 'user_toast.dart';
 
 /// Parsed push notification payload used to route notification taps cleanly to
 /// Live Tracking, Orders Hub, or Offers/Home.
@@ -375,6 +376,31 @@ class PushNotificationService {
   }
 
   Future<void> _showForegroundLocalNotification(RemoteMessage message) async {
+    final payload = PushNotificationPayload.fromMap(
+      message.data,
+      title: message.notification?.title,
+      body: message.notification?.body,
+    );
+    final title = payload.title;
+    final body = payload.body;
+    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
+      return;
+    }
+
+    // Show rich in-app foreground notification banner with 1-tap View CTA
+    UserToast.show(
+      body?.isNotEmpty == true ? body! : (title ?? 'New update'),
+      title: body?.isNotEmpty == true ? title : null,
+      type: payload.isOrderRelated ? UserToastType.success : UserToastType.info,
+      duration: const Duration(seconds: 5),
+      actionLabel: payload.hasOrderTrackingTarget || payload.isOrderRelated
+          ? 'View'
+          : null,
+      onAction: payload.hasOrderTrackingTarget || payload.isOrderRelated
+          ? () => _dispatchTap(payload)
+          : null,
+    );
+
     if (kIsWeb || !_localNotificationsReady) return;
     // On iOS/macOS, APNs already displays foreground alerts when
     // setForegroundNotificationPresentationOptions(alert: true) is active and
@@ -385,17 +411,6 @@ class PushNotificationService {
     if (isApple &&
         _iosNativeForegroundAlertEnabled &&
         message.notification != null) {
-      return;
-    }
-
-    final payload = PushNotificationPayload.fromMap(
-      message.data,
-      title: message.notification?.title,
-      body: message.notification?.body,
-    );
-    final title = payload.title;
-    final body = payload.body;
-    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
       return;
     }
 

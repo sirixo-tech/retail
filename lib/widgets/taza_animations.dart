@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 bool tazaIsTestBinding() {
   final bindingName = WidgetsBinding.instance.runtimeType.toString();
@@ -301,4 +303,182 @@ class _TazaLivePulseBeaconState extends State<TazaLivePulseBeacon>
       ),
     );
   }
+}
+
+/// Delightful wishlist heart pop/burst widget: spring scale bounce + subtle
+/// radiating crimson particles when toggling a product into Wishlist!
+class TazaHeartBurstButton extends StatefulWidget {
+  const TazaHeartBurstButton({
+    super.key,
+    required this.isFavourite,
+    required this.onTap,
+    this.size = 38,
+    this.iconSize = 19,
+    this.activeColor = const Color(0xFFD93829),
+    this.inactiveColor,
+    this.backgroundColor,
+    this.borderColor,
+    this.semanticLabel,
+  });
+
+  final bool isFavourite;
+  final VoidCallback onTap;
+  final double size;
+  final double iconSize;
+  final Color activeColor;
+  final Color? inactiveColor;
+  final Color? backgroundColor;
+  final Color? borderColor;
+  final String? semanticLabel;
+
+  @override
+  State<TazaHeartBurstButton> createState() => _TazaHeartBurstButtonState();
+}
+
+class _TazaHeartBurstButtonState extends State<TazaHeartBurstButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 380),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant TazaHeartBurstButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.isFavourite && widget.isFavourite && !tazaIsTestBinding()) {
+      _ctrl.forward(from: 0.0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    HapticFeedback.lightImpact();
+    if (!widget.isFavourite && !tazaIsTestBinding()) {
+      _ctrl.forward(from: 0.0);
+    }
+    widget.onTap();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.isFavourite
+        ? widget.activeColor
+        : (widget.inactiveColor ?? Theme.of(context).colorScheme.onSurface);
+
+    final btn = SizedBox(
+      width: widget.size,
+      height: widget.size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, _) {
+              if (_ctrl.value <= 0.0 || _ctrl.value >= 1.0) {
+                return const SizedBox.shrink();
+              }
+              return IgnorePointer(
+                child: CustomPaint(
+                  size: Size.square(widget.size * 1.4),
+                  painter: _HeartBurstPainter(
+                    progress: _ctrl.value,
+                    color: widget.activeColor,
+                  ),
+                ),
+              );
+            },
+          ),
+          Material(
+            color: widget.backgroundColor ?? Colors.transparent,
+            shape: widget.borderColor != null
+                ? CircleBorder(side: BorderSide(color: widget.borderColor!))
+                : const CircleBorder(),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _handleTap,
+              customBorder: const CircleBorder(),
+              child: SizedBox(
+                width: widget.size,
+                height: widget.size,
+                child: AnimatedBuilder(
+                  animation: _ctrl,
+                  builder: (context, child) {
+                    final v = _ctrl.value;
+                    final scale = v == 0.0 || v == 1.0
+                        ? 1.0
+                        : (v < 0.45
+                            ? 1.0 + (v / 0.45) * 0.28
+                            : 1.28 - ((v - 0.45) / 0.55) * 0.28);
+                    return Transform.scale(scale: scale, child: child);
+                  },
+                  child: Icon(
+                    widget.isFavourite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    size: widget.iconSize,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (widget.semanticLabel == null) return btn;
+    return Semantics(
+      button: true,
+      label: widget.semanticLabel,
+      child: btn,
+    );
+  }
+}
+
+class _HeartBurstPainter extends CustomPainter {
+  const _HeartBurstPainter({
+    required this.progress,
+    required this.color,
+  });
+
+  final double progress;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final t = Curves.easeOutCubic.transform(progress);
+    final alpha = (1.0 - t).clamp(0.0, 1.0);
+    final paint = Paint()
+      ..color = color.withValues(alpha: alpha * 0.85)
+      ..style = PaintingStyle.fill;
+
+    const count = 6;
+    final radius = (size.width * 0.24) + (size.width * 0.26 * t);
+    final dotRadius = (2.6 * (1.0 - t * 0.65)).clamp(0.6, 2.8);
+    for (var i = 0; i < count; i++) {
+      final angle = (i * 2 * math.pi / count) - math.pi / 2;
+      final offset = Offset(
+        center.dx + math.cos(angle) * radius,
+        center.dy + math.sin(angle) * radius,
+      );
+      canvas.drawCircle(offset, dotRadius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HeartBurstPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.color != color;
 }

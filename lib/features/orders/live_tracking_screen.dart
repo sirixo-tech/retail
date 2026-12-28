@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../core/error_humanizer.dart';
 import '../../core/formatters.dart';
 import '../../core/models.dart';
 import '../../core/theme.dart';
@@ -8,6 +9,7 @@ import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/taza_error_view.dart';
+import '../../widgets/taza_glass.dart';
 import '../../widgets/taza_google_map.dart';
 import '../profile/profile_screen.dart';
 
@@ -51,7 +53,13 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
   Timer? _pollTimer;
   late final AnimationController _pulseCtrl;
 
-  static const _stageLabels = ['Placed', 'Packed', 'On way', 'Arrived'];
+  static const _stageLabels = [
+    'Placed',
+    'Confirmed',
+    'Packing',
+    'On the way',
+    'Delivered',
+  ];
 
   @override
   void initState() {
@@ -179,7 +187,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
         _syncLivePollingAndPulse();
       } else {
         setState(() {
-          _error = e.toString();
+          _error = UserErrorHumanizer.humanize(e);
           _loading = false;
         });
       }
@@ -432,8 +440,25 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
 
     if (_loading && track == null) {
       return Scaffold(
+        key: const Key('live_tracking_loading_skeleton'),
         backgroundColor: taza.canvas,
-        body: const Center(child: CircularProgressIndicator()),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: const [
+                TazaShimmerBox(height: 220, borderRadius: 18),
+                SizedBox(height: 14),
+                TazaShimmerBox(height: 118, borderRadius: 16),
+                SizedBox(height: 12),
+                TazaShimmerBox(height: 86, borderRadius: 16),
+                SizedBox(height: 12),
+                TazaShimmerBox(height: 132, borderRadius: 16),
+              ],
+            ),
+          ),
+        ),
       );
     }
 
@@ -523,38 +548,45 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                             onTap: () => Navigator.of(context).pop(),
                           ),
                           const Spacer(),
-                          Material(
-                            color: taza.surface,
+                          TazaGlassSurface(
                             borderRadius: BorderRadius.circular(99),
-                            elevation: 2,
-                            shadowColor: Colors.black.withValues(alpha: 0.12),
-                            child: InkWell(
-                              onTap: () => _openChatDrawer(),
-                              borderRadius: BorderRadius.circular(99),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 9,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.help_outline_rounded,
-                                      size: 17,
-                                      color: taza.ink,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      'Help',
-                                      style: TextStyle(
-                                        fontFamily: AppTheme.fontFamily,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.12),
+                                blurRadius: 10,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () => _openChatDrawer(),
+                                borderRadius: BorderRadius.circular(99),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 9,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.help_outline_rounded,
+                                        size: 17,
                                         color: taza.ink,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'Help',
+                                        style: TextStyle(
+                                          fontFamily: AppTheme.fontFamily,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: taza.ink,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -722,40 +754,84 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                           Container(
                             key: const Key('live_tracking_cancelled_notice'),
                             width: double.infinity,
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.all(14),
                             decoration: BoxDecoration(
                               color: taza.dealRed.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(12),
+                              borderRadius: BorderRadius.circular(14),
                               border: Border.all(
-                                color: taza.dealRed.withValues(alpha: 0.28),
+                                color: taza.dealRed.withValues(alpha: 0.30),
                               ),
                             ),
-                            child: Row(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Icon(
-                                  Icons.info_outline_rounded,
-                                  color: taza.dealRed,
-                                  size: 18,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'This order was ${track.displayStatus.toLowerCase()}. Need assistance? Reach out to store support.',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: taza.ink,
-                                      fontWeight: FontWeight.w600,
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.error_outline_rounded,
+                                      color: taza.dealRed,
+                                      size: 20,
                                     ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        track.status.toLowerCase() ==
+                                                    'delivery_failed' ||
+                                                track.deliveryStatus
+                                                        ?.toLowerCase() ==
+                                                    'failed'
+                                            ? 'Delivery could not be completed. Please contact store support for redelivery or a refund.'
+                                            : track.status.toLowerCase() ==
+                                                    'expired'
+                                                ? 'This order expired before payment was completed. You can place a fresh order anytime.'
+                                                : 'This order was ${track.displayStatus.toLowerCase()}. Need assistance? Reach out to store support.',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          height: 1.4,
+                                          color: taza.ink,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                    key: const Key(
+                                      'live_tracking_failed_support_btn',
+                                    ),
+                                    onPressed: () => showStoreSupportSheet(
+                                      context,
+                                      storeSlug: track.storeSlug,
+                                      initialOrderNumber: track.orderNumber,
+                                      initialSubject:
+                                          '${track.displayStatus} — Order #${track.orderNumber}',
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: taza.dealRed,
+                                      side: BorderSide(
+                                        color: taza.dealRed.withValues(alpha: 0.5),
+                                      ),
+                                      minimumSize: const Size.fromHeight(40),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.support_agent_rounded,
+                                      size: 17,
+                                    ),
+                                    label: const Text('Contact Store Support'),
                                   ),
                                 ),
                               ],
                             ),
                           )
                         else
-                          // 4-Segment Progress Bar (Placed emerald, Packed emerald, On way burnt-orange, Arrived emerald/burnt-orange)
+                          // Unified 5-Segment Progress Bar (`Placed → Confirmed → Packing → On the way → Delivered`)
                           Row(
                             key: const Key('live_tracking_progress_bar'),
-                            children: List.generate(4, (i) {
+                            children: List.generate(5, (i) {
                               final completed =
                                   i < track.stageIndex || track.isDelivered;
                               final current =
@@ -765,7 +841,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                                   : (current ? taza.brand : taza.border);
                               return Expanded(
                                 child: Padding(
-                                  padding: EdgeInsets.only(right: i == 3 ? 0 : 6),
+                                  padding: EdgeInsets.only(right: i == 4 ? 0 : 5),
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
@@ -786,7 +862,7 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(
                                           fontFamily: AppTheme.fontFamily,
-                                          fontSize: 11.5,
+                                          fontSize: 10.5,
                                           fontWeight: current || completed
                                               ? FontWeight.w700
                                               : FontWeight.w500,
@@ -1099,18 +1175,26 @@ class _FloatingWhiteCircle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final taza = context.taza;
-    return Material(
-      color: taza.surface,
-      shape: const CircleBorder(),
-      elevation: 2,
-      shadowColor: Colors.black.withValues(alpha: 0.14),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 40,
-          height: 40,
-          child: Icon(icon, color: taza.ink, size: 20),
+    return TazaGlassSurface(
+      borderRadius: BorderRadius.circular(99),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.14),
+          blurRadius: 10,
+          offset: const Offset(0, 3),
+        ),
+      ],
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(icon, color: taza.ink, size: 20),
+          ),
         ),
       ),
     );
@@ -1132,9 +1216,14 @@ class _TazaStatusOnlyHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final taza = context.taza;
+    final isFailed = track.isCancelledOrFailed;
+    final headerTint = isFailed
+        ? taza.dealRed.withValues(alpha: taza.isDark ? 0.16 : 0.08)
+        : taza.highlightTile;
+    final accent = isFailed ? taza.dealRed : taza.brand;
     return Container(
       decoration: BoxDecoration(
-        color: taza.peachSoft,
+        color: headerTint,
         border: Border(bottom: BorderSide(color: taza.border)),
       ),
       child: Center(
@@ -1144,18 +1233,22 @@ class _TazaStatusOnlyHeader extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               ScaleTransition(
-                scale: Tween(begin: 0.95, end: 1.05).animate(pulse),
+                scale: isFailed
+                    ? const AlwaysStoppedAnimation<double>(1.0)
+                    : Tween(begin: 0.95, end: 1.05).animate(pulse),
                 child: Container(
                   width: 64,
                   height: 64,
                   decoration: BoxDecoration(
                     color: taza.surface,
                     shape: BoxShape.circle,
-                    border: Border.all(color: taza.brand, width: 1.8),
+                    border: Border.all(color: accent, width: 1.8),
                   ),
                   child: Icon(
-                    Icons.two_wheeler_rounded,
-                    color: taza.brand,
+                    isFailed
+                        ? Icons.error_outline_rounded
+                        : Icons.two_wheeler_rounded,
+                    color: accent,
                     size: 30,
                   ),
                 ),
@@ -1163,13 +1256,18 @@ class _TazaStatusOnlyHeader extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 track.displayStatus,
-                style: TazaType.sectionTitle(size: 20, color: taza.ink),
+                style: TazaType.sectionTitle(
+                  size: 20,
+                  color: isFailed ? taza.dealRed : taza.ink,
+                ),
               ),
               const SizedBox(height: 3),
               Text(
-                etaText != null
-                    ? 'Live status updates · $etaText'
-                    : 'Live status updates',
+                isFailed
+                    ? 'Order #${track.orderNumber}'
+                    : (etaText != null
+                        ? 'Live status updates · $etaText'
+                        : 'Live status updates'),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TazaType.eta(

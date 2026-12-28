@@ -40,6 +40,67 @@ void main() {
     return true;
   };
 
+  // Global user-friendly fallback UI if any subtree throws a build error (never raw red screen!)
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return Material(
+      color: TazaColors.canvasLight,
+      child: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 340),
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: TazaColors.surfaceLight,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: TazaColors.borderLight),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: const BoxDecoration(
+                      color: TazaColors.dealRedSoft,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.refresh_rounded,
+                      color: TazaColors.dealRed,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Something went wrong',
+                    textAlign: TextAlign.center,
+                    style: TazaType.sectionTitle(
+                      size: 16.5,
+                      color: TazaColors.inkEspresso,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'This view ran into a brief hiccup. Go back or refresh to continue shopping.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontFamily: AppTheme.fontFamily,
+                      fontSize: 13,
+                      height: 1.4,
+                      color: TazaColors.inkMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  };
+
   unawaited(PushNotificationService.instance.initialize());
   final state = AppState(api: DioUserApiClient());
   runApp(SelfXShopApp(state: state));
@@ -60,18 +121,23 @@ class SelfXShopApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Scope MaterialApp rebuilds strictly to ThemeMode changes instead of
-    // listening to the entire AppState (F-39).
+    // Scope MaterialApp rebuilds strictly to ThemeMode & Appearance changes
+    // (dynamic font preset + Liquid Glass toggle), never on cart/poll ticks (F-39).
     return AppStateScope(
       state: state,
-      child: ValueListenableBuilder<ThemeMode>(
-        valueListenable: state.themeModeNotifier,
-        builder: (context, themeMode, _) {
+      child: AnimatedBuilder(
+        animation: Listenable.merge([
+          state.themeModeNotifier,
+          state.appearanceNotifier,
+        ]),
+        builder: (context, _) {
+          final themeMode = state.themeModeNotifier.value;
+          final fontPreset = state.appearanceNotifier.value.fontPreset;
           return MaterialApp(
             title: 'SelfX Shop',
             debugShowCheckedModeBanner: false,
-            theme: AppTheme.lightTheme(),
-            darkTheme: AppTheme.darkTheme(),
+            theme: AppTheme.lightTheme(fontPreset: fontPreset),
+            darkTheme: AppTheme.darkTheme(fontPreset: fontPreset),
             themeMode: themeMode,
             builder: (context, child) {
               return UserToastHost(

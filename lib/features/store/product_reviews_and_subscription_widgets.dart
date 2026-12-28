@@ -154,9 +154,11 @@ class _ProductReviewsSectionState extends State<ProductReviewsSection> {
                               children: [
                                 Text(
                                   'Ratings & Reviews',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontFamily: AppTheme.fontFamily,
-                                    fontSize: widget.compact ? 13.5 : 15,
+                                    fontSize: widget.compact ? 13 : 15,
                                     fontWeight: FontWeight.w800,
                                     color: taza.ink,
                                   ),
@@ -166,8 +168,10 @@ class _ProductReviewsSectionState extends State<ProductReviewsSection> {
                                   count > 0
                                       ? '★ ${avgRating.toStringAsFixed(1)} · $count verified review${count == 1 ? '' : 's'}'
                                       : 'No reviews yet · Be the first to rate',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                     color: taza.inkMuted,
                                   ),
@@ -180,6 +184,7 @@ class _ProductReviewsSectionState extends State<ProductReviewsSection> {
                                 ? Icons.keyboard_arrow_up_rounded
                                 : Icons.keyboard_arrow_down_rounded,
                             color: taza.inkMuted,
+                            size: 20,
                           ),
                         ],
                       ),
@@ -190,9 +195,17 @@ class _ProductReviewsSectionState extends State<ProductReviewsSection> {
                 TextButton.icon(
                   key: const Key('write_review_btn'),
                   onPressed: _openWriteReview,
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: widget.compact ? 6 : 10,
+                      vertical: 4,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   icon: Icon(
                     Icons.rate_review_outlined,
-                    size: 15,
+                    size: 14,
                     color: taza.brand,
                   ),
                   label: Text(
@@ -202,14 +215,6 @@ class _ProductReviewsSectionState extends State<ProductReviewsSection> {
                       fontWeight: FontWeight.w700,
                       color: taza.brand,
                     ),
-                  ),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                 ),
               ],

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/fly_to_cart.dart';
 import '../core/formatters.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
@@ -118,7 +119,7 @@ class _TazaProductCardState extends State<TazaProductCard> {
       children: [
         Positioned.fill(
           child: Hero(
-            tag: '${widget.heroTagPrefix}${item.id}_${identityHashCode(this)}',
+            tag: '${widget.heroTagPrefix}${item.id}',
             child: Container(
               decoration: BoxDecoration(
                 color: taza.pedestal,
@@ -149,7 +150,7 @@ class _TazaProductCardState extends State<TazaProductCard> {
                           horizontal: 4,
                           vertical: 4,
                         ),
-                        color: const Color(0xCC1F1712),
+                        color: const Color(0xCC181B20),
                         alignment: Alignment.center,
                         child: Text(
                           'OUT OF STOCK',
@@ -203,6 +204,11 @@ class _TazaProductCardState extends State<TazaProductCard> {
                     return;
                   }
                   state.addToCart(item, widget.store);
+                  FlyToCartAnimator.launch(
+                    context,
+                    sourceKey: _addKey,
+                    accentColor: TazaColors.emeraldCart,
+                  );
                 }
               },
               onDecrement: () {

@@ -157,7 +157,7 @@ class _TazaSplashScreenState extends State<TazaSplashScreen>
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           textAlign: TextAlign.center,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontFamily: AppTheme.fontFamily,
                                             fontSize: 20,
                                             fontWeight: FontWeight.w800,

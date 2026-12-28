@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_to_text.dart';
+import '../core/error_humanizer.dart';
 import '../core/formatters.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
@@ -637,7 +638,7 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = UserErrorHumanizer.humanize(e);
         _loading = false;
       });
     }
@@ -900,7 +901,7 @@ class _TazaVoiceAssistantSheetState extends State<_TazaVoiceAssistantSheet>
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      const Text(
+                                      Text(
                                         'Voice Shopping Assistant',
                                         style: TextStyle(
                                           fontFamily: AppTheme.fontFamily,
@@ -1433,7 +1434,7 @@ class _VoiceMatchedProductRow extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
-                textStyle: const TextStyle(
+                textStyle: TextStyle(
                   fontFamily: AppTheme.fontFamily,
                   fontSize: 12,
                   fontWeight: FontWeight.w800,

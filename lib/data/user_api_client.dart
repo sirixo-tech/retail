@@ -1,8 +1,17 @@
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
+import '../core/error_humanizer.dart';
 import '../core/models.dart';
 export '../core/models.dart'
-    show CheckoutPaymentInfo, CheckoutResult, PaymentStatusResult;
+    show
+        AppAppearanceConfig,
+        CheckoutPaymentInfo,
+        CheckoutResult,
+        OtpRequestResult,
+        PaymentStatusResult,
+        PublicBrandConfig,
+        ShopperAuthConfig,
+        StorePromotion;
 
 class ApiException implements Exception {
   const ApiException(this.message, {this.statusCode, this.code});
@@ -57,7 +66,7 @@ abstract class UserApiClient {
   });
 
   // Global Shopper Auth
-  Future<String?> requestShopperOtp(String phone);
+  Future<OtpRequestResult> requestShopperOtp(String phone);
   Future<AuthResult> verifyShopperOtp({
     required String phone,
     required String otp,
@@ -154,6 +163,7 @@ abstract class UserApiClient {
     String? paymentMethod,
   });
   Future<List<CouponItem>> fetchCoupons(String slug);
+  Future<List<StorePromotion>> fetchStorePromotions(String slug);
   Future<List<DeliverySlot>> fetchDeliverySlots(String slug, {String? date});
   Future<List<PaymentGatewayOption>> fetchGateways(String slug);
   Future<CheckoutResult> checkout(
@@ -214,7 +224,9 @@ abstract class UserApiClient {
     String? token,
   });
 
-  // Platform Config, Super Admin Auth Methods / Google Auth / Maps Proxy & AI Voice Agent
+  // Platform Config, Super Admin Auth Methods / Brand / Google Auth / Maps Proxy & AI Voice Agent
+  Future<PublicBrandConfig> fetchPublicBrand();
+  Future<ShopperAuthConfig> fetchShopperAuthConfig();
   Future<PublicAuthMethods> fetchAuthMethods();
   Future<GoogleAuthConfig> fetchGoogleAuthConfig();
   Future<MapsConfig> fetchMapsConfig();
@@ -433,38 +445,30 @@ class DioUserApiClient implements UserApiClient {
   }
 
   Never _rethrow(Object err) {
-    if (err is ApiException) throw err;
+    if (err is ApiException) {
+      throw ApiException(
+        UserErrorHumanizer.humanize(err.message),
+        statusCode: err.statusCode,
+        code: err.code,
+      );
+    }
     if (err is DioException) {
       final status = err.response?.statusCode;
       final data = err.response?.data;
-      String msg = 'Something went wrong. Please try again.';
       String? code;
       if (data is Map) {
-        final m = Map<String, dynamic>.from(data);
-        final errObj = m['error'];
+        final errObj = data['error'];
         if (errObj is Map) {
-          msg = errObj['message']?.toString() ?? msg;
           code = errObj['code']?.toString();
-        } else if (m['message'] != null) {
-          msg = m['message'].toString();
         }
-        final errors = m['errors'];
-        if (errors is Map && errors.isNotEmpty) {
-          final first = errors.values.first;
-          if (first is List && first.isNotEmpty) {
-            msg = first.first.toString();
-          }
-        }
-      } else if (err.type == DioExceptionType.connectionTimeout ||
-          err.type == DioExceptionType.receiveTimeout ||
-          err.type == DioExceptionType.sendTimeout) {
-        msg = 'Request timed out. Please check your connection and try again.';
-      } else if (err.type == DioExceptionType.connectionError) {
-        msg = 'Cannot reach server at $_baseUrl. Check your internet connection.';
       }
-      throw ApiException(msg, statusCode: status, code: code);
+      throw ApiException(
+        UserErrorHumanizer.humanize(err),
+        statusCode: status,
+        code: code,
+      );
     }
-    throw ApiException(err.toString());
+    throw ApiException(UserErrorHumanizer.humanize(err));
   }
 
   Options _idempotentOptions([String? idempotencyKey]) {
@@ -544,14 +548,13 @@ class DioUserApiClient implements UserApiClient {
   }
 
   @override
-  Future<String?> requestShopperOtp(String phone) async {
+  Future<OtpRequestResult> requestShopperOtp(String phone) async {
     try {
       final res = await _dio.post(
         '/api/v1/public/shopper/otp/request',
         data: {'phone': phone},
       );
-      final map = _extractMap(res.data);
-      return map['debug_otp']?.toString() ?? map['otp']?.toString();
+      return OtpRequestResult.fromJson(_extractMap(res.data));
     } catch (e) {
       _rethrow(e);
     }
@@ -1583,7 +1586,7 @@ class DioUserApiClient implements UserApiClient {
                 'id': _uuid.v4(),
                 'sender_role': 'customer',
                 'message': message.trim(),
-                'created_at': DateTime.now().toIso8601String(),
+                'created_at': DateTime.now().toUtc().toIso8601String(),
               }
             : map,
       );
@@ -1625,14 +1628,18 @@ class DioUserApiClient implements UserApiClient {
         '/api/v1/public/stores/$slug/favourites',
         data: {'store_item_id': storeItemId},
       );
-    } catch (_) {}
+    } catch (e) {
+      _rethrow(e);
+    }
   }
 
   @override
   Future<void> removeFavourite(String slug, String storeItemId) async {
     try {
       await _dio.delete('/api/v1/public/stores/$slug/favourites/$storeItemId');
-    } catch (_) {}
+    } catch (e) {
+      _rethrow(e);
+    }
   }
 
   @override
@@ -1751,6 +1758,43 @@ class DioUserApiClient implements UserApiClient {
       return SupportTicket.fromJson(_extractMap(res.data));
     } catch (e) {
       _rethrow(e);
+    }
+  }
+
+  @override
+  Future<List<StorePromotion>> fetchStorePromotions(String slug) async {
+    if (slug.trim().isEmpty) return const [];
+    try {
+      final res = await _dio.get('/api/v1/public/stores/$slug/promotions');
+      return _extractList(
+        res.data,
+        keys: const ['promotions', 'items', 'data'],
+      ).map(StorePromotion.fromJson).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<PublicBrandConfig> fetchPublicBrand() async {
+    try {
+      final res = await _dio.get('/api/v1/public/brand');
+      return PublicBrandConfig.fromJson(
+        _extractMap(res.data),
+        baseUrl: _baseUrl,
+      );
+    } catch (_) {
+      return const PublicBrandConfig();
+    }
+  }
+
+  @override
+  Future<ShopperAuthConfig> fetchShopperAuthConfig() async {
+    try {
+      final res = await _dio.get('/api/v1/public/shopper/auth/config');
+      return ShopperAuthConfig.fromJson(_extractMap(res.data));
+    } catch (_) {
+      return const ShopperAuthConfig();
     }
   }
 

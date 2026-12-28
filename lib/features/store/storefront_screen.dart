@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../core/error_humanizer.dart';
 import '../../core/fly_to_cart.dart';
 import '../../core/formatters.dart';
 import '../../core/models.dart';
@@ -8,12 +9,11 @@ import '../../core/theme.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
 import '../../widgets/store_closed_banner.dart';
-import '../../widgets/taza_animations.dart';
 import '../../widgets/taza_category_icon.dart';
 import '../../widgets/taza_error_view.dart';
 import '../../widgets/taza_filter_sort_sheet.dart';
+import '../../widgets/taza_floating_cart_bar.dart';
 import '../../widgets/taza_product_card.dart';
-import '../cart/cart_checkout_screen.dart';
 import 'instamart_product_sheet.dart';
 
 /// Screen 4: Taza Split-Pane Category Browse Storefront.
@@ -114,7 +114,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = UserErrorHumanizer.humanize(e);
         _loading = false;
       });
     }
@@ -655,7 +655,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                                       maxLines: 2,
                                                       overflow:
                                                           TextOverflow.ellipsis,
-                                                      style: const TextStyle(
+                                                      style: TextStyle(
                                                         fontFamily: AppTheme
                                                             .fontFamily,
                                                         fontSize: 15,
@@ -691,7 +691,7 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
                                                   borderRadius:
                                                       BorderRadius.circular(99),
                                                 ),
-                                                child: const Text(
+                                                child: Text(
                                                   'Bundle',
                                                   style: TextStyle(
                                                     fontFamily:
@@ -772,136 +772,16 @@ class _StorefrontScreenState extends State<StorefrontScreen> {
             ],
           ),
 
-          // Floating Burnt-Orange Cart Pill (Image 4 bottom)
+          // Unified Floating Emerald Green `View cart` Pill
           if (hasCartItems)
-            Positioned(
+            const Positioned(
               left: 16,
               right: 16,
               bottom: 14,
               child: SafeArea(
                 top: false,
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    key: const Key('storefront_mini_cart_bar'),
-                    onTap: () => Navigator.of(context).push(
-                      TazaPageRoute<void>(
-                        builder: (_) =>
-                            const CartCheckoutScreen(isStandalone: true),
-                      ),
-                    ),
-                    borderRadius: BorderRadius.circular(99),
-                    child: Container(
-                      height: 56,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: taza.brand,
-                        borderRadius: BorderRadius.circular(99),
-                        boxShadow: [
-                          BoxShadow(
-                            color: taza.brand.withValues(alpha: 0.35),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 32 +
-                                (state.cartItems.take(3).length - 1)
-                                        .clamp(0, 2) *
-                                    18.0,
-                            height: 32,
-                            child: Stack(
-                              children: [
-                                for (var i = 0;
-                                    i < state.cartItems.take(3).length;
-                                    i++)
-                                  Positioned(
-                                    left: i * 18.0,
-                                    child: Container(
-                                      width: 32,
-                                      height: 32,
-                                      decoration: BoxDecoration(
-                                        color: taza.pedestal,
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: Colors.white,
-                                          width: 1.6,
-                                        ),
-                                      ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: NetworkProductImage(
-                                        imageUrl: state.cartItems[i].item.imageUrl,
-                                        padding: const EdgeInsets.all(3),
-                                        borderRadius: BorderRadius.circular(99),
-                                        backgroundColor: taza.pedestal,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TazaAnimatedCountFlip(
-                              valueKey: ValueKey('sf_count_${state.cartItemCount}'),
-                              child: Text(
-                                '${state.cartItemCount} ${state.cartItemCount == 1 ? 'item' : 'items'}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TazaType.price(
-                                  size: 13,
-                                  color: Colors.white,
-                                  weight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            flex: 0,
-                            child: TazaAnimatedCountFlip(
-                              valueKey: ValueKey('sf_total_${state.cartSubtotalPaise}'),
-                              alignment: Alignment.centerRight,
-                              child: Text(
-                                formatPaise(state.cartSubtotalPaise),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TazaType.price(
-                                  size: 14,
-                                  color: Colors.white,
-                                  weight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ),
-                          Container(
-                            width: 1,
-                            height: 16,
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                            color: Colors.white.withValues(alpha: 0.35),
-                          ),
-                          const Text(
-                            'View cart',
-                            maxLines: 1,
-                            style: TextStyle(
-                              fontFamily: AppTheme.fontFamily,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Colors.white,
-                            size: 17,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                child: TazaFloatingCartBar(
+                  pillKey: Key('storefront_mini_cart_bar'),
                 ),
               ),
             ),

@@ -9,7 +9,10 @@ import '../../core/theme.dart';
 import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
 import '../../widgets/common_widgets.dart';
+import '../../widgets/taza_animations.dart';
+import '../../widgets/taza_floating_cart_bar.dart';
 import '../../widgets/taza_product_card.dart';
+import 'instamart_product_sheet.dart';
 import 'product_reviews_and_subscription_widgets.dart';
 import 'product_viewer_widgets.dart';
 
@@ -52,6 +55,7 @@ class ProductDetailScreen extends StatefulWidget {
 
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   final ScrollController _scrollCtrl = ScrollController();
+  final GlobalKey _addSourceKey = GlobalKey(debugLabel: 'pdp_add_source');
   late ProductItem _activeItem;
   String? _selectedSize;
   String? _selectedColor;
@@ -166,6 +170,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       return;
     }
 
+    FlyToCartAnimator.launch(
+      context,
+      sourceKey: _addSourceKey,
+      accentColor: TazaColors.emeraldCart,
+    );
     HapticFeedback.mediumImpact();
     UserToast.success(
       'Added ${_activeItem.name} to your cart',
@@ -192,6 +201,11 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       _showMaxStockToast(maxCap);
       return;
     }
+    FlyToCartAnimator.launch(
+      context,
+      sourceKey: _addSourceKey,
+      accentColor: TazaColors.emeraldCart,
+    );
     HapticFeedback.lightImpact();
     state.addToCart(
       _activeItem,
@@ -330,14 +344,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
               onPressed: () => Navigator.of(context).pop(),
             ),
             actions: [
-              ProductViewerIconBtn(
+              TazaHeartBurstButton(
                 key: const Key('product_detail_wishlist_btn'),
-                icon: isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                iconColor: isFav ? taza.dealRed : taza.ink,
-                semanticLabel:
-                    isFav ? 'Remove from wishlist' : 'Save to wishlist',
+                isFavourite: isFav,
+                size: 38,
+                iconSize: 19,
+                backgroundColor: stageBg,
+                borderColor: taza.border.withValues(alpha: 0.9),
                 onTap: () async {
-                  HapticFeedback.lightImpact();
                   final added = await state.toggleFavourite(
                     widget.store.slug,
                     _activeItem,
@@ -360,32 +374,34 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
           ),
         ),
       ),
-      body: Listener(
-        onPointerSignal: (event) {
-          final onCollapse = widget.onCollapseToSwitcher;
-          if (onCollapse == null || event is! PointerScrollEvent) return;
-          final atTop = !_scrollCtrl.hasClients || _scrollCtrl.offset <= 2.0;
-          if (atTop && event.scrollDelta.dy < -10.0) {
-            onCollapse();
-          }
-        },
-        child: NotificationListener<ScrollNotification>(
-          onNotification: _handleBodyScrollNotification,
-          child: ScrollConfiguration(
-            behavior: ScrollConfiguration.of(context).copyWith(
-              dragDevices: const {
-                PointerDeviceKind.touch,
-                PointerDeviceKind.mouse,
-                PointerDeviceKind.trackpad,
-                PointerDeviceKind.stylus,
-              },
-            ),
-            child: CustomScrollView(
-              controller: _scrollCtrl,
-              physics: const AlwaysScrollableScrollPhysics(
-                parent: BouncingScrollPhysics(),
-              ),
-              slivers: [
+      body: Stack(
+        children: [
+          Listener(
+            onPointerSignal: (event) {
+              final onCollapse = widget.onCollapseToSwitcher;
+              if (onCollapse == null || event is! PointerScrollEvent) return;
+              final atTop = !_scrollCtrl.hasClients || _scrollCtrl.offset <= 2.0;
+              if (atTop && event.scrollDelta.dy < -10.0) {
+                onCollapse();
+              }
+            },
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _handleBodyScrollNotification,
+              child: ScrollConfiguration(
+                behavior: ScrollConfiguration.of(context).copyWith(
+                  dragDevices: const {
+                    PointerDeviceKind.touch,
+                    PointerDeviceKind.mouse,
+                    PointerDeviceKind.trackpad,
+                    PointerDeviceKind.stylus,
+                  },
+                ),
+                child: CustomScrollView(
+                  controller: _scrollCtrl,
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics(),
+                  ),
+                  slivers: [
           // 1. Large Uncropped Multi-Image Gallery (`BoxFit.contain`, `#F7F6F3` stage)
           SliverToBoxAdapter(
             child: Container(
@@ -709,18 +725,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                               item: rel,
                               store: widget.store,
                               showEta: false,
-                              onTap: () =>
-                                  Navigator.of(context).pushReplacement(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => ProductDetailScreen(
-                                    item: rel,
-                                    store: widget.store,
-                                    relatedItems: widget.relatedItems
-                                        .where((e) => e.id != rel.id)
-                                        .toList(),
-                                    returnPolicy: widget.returnPolicy,
-                                  ),
-                                ),
+                              heroTagPrefix: 'pdp_related_',
+                              onTap: () => showInstamartProductPopup(
+                                context,
+                                item: rel,
+                                siblingItems: widget.relatedItems,
+                                store: widget.store,
+                                returnPolicy: widget.returnPolicy,
+                                accentColor: widget.accentColor,
                               ),
                               onAdd: (k) async {
                                 if (rel.variants.length > 1) {
@@ -741,7 +753,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                                   FlyToCartAnimator.launch(
                                     context,
                                     sourceKey: k,
-                                    accentColor: taza.brand,
+                                    accentColor: TazaColors.emeraldCart,
                                   );
                                 }
                               },
@@ -754,15 +766,32 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                 ),
               ),
             ),
+            const SliverToBoxAdapter(child: SizedBox(height: 72)),
         ],
             ),
           ),
         ),
       ),
+          if (state.cartItemCount > 0)
+            const Positioned(
+              left: 16,
+              right: 16,
+              bottom: 10,
+              child: Center(
+                child: TazaFloatingCartBar(
+                  pillKey: Key('pdp_floating_cart_pill'),
+                  compact: true,
+                  showSubtotal: false,
+                ),
+              ),
+            ),
+        ],
+      ),
 
       // 5. Permanently Fixed SafeArea-Aware Rounded-12px Bottom Purchase Bar
       bottomNavigationBar: ProductFixedPurchaseBar(
         barKey: const Key('product_detail_fixed_bar'),
+        addSourceKey: _addSourceKey,
         item: _activeItem,
         cartQty: cartQty,
         showMrpStrike: showMrp,

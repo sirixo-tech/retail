@@ -1,52 +1,62 @@
 import 'package:flutter/material.dart';
 
-/// Taza Quick-Commerce Design Token System (Light + Warm Espresso Dark Pair).
+/// Taza Quick-Commerce Design Token System (Pure `#FFFFFF` Light + Crisp Neutral Dark).
 /// Strict 4px/8px rhythm: 4, 8, 12, 16, 20, 24, 32.
 class TazaColors {
   TazaColors._();
 
-  // Light palette
-  static const Color canvasCream = Color(0xFFFAF8F4);
-  static const Color surfaceWhite = Color(0xFFFFFFFF);
-  static const Color borderWarm = Color(0xFFEAE3D8);
-  static const Color pedestalStone = Color(0xFFEAE6DF);
-  static const Color highlightTile = Color(0xFFF5F1EB);
-  static const Color inkEspresso = Color(0xFF1F1712);
-  static const Color inkMuted = Color(0xFF78675B);
-  static const Color inkSubtle = Color(0xFF9E8D80);
+  // Light palette — Pure White `#FFFFFF` canvas & cool neutral `#F5F6F8` surfaces
+  static const Color canvasLight = Color(0xFFFFFFFF);
+  static const Color surfaceLight = Color(0xFFFFFFFF);
+  static const Color borderLight = Color(0xFFE8EAED);
+  static const Color pedestalLight = Color(0xFFF5F6F8);
+  static const Color highlightTileLight = Color(0xFFF5F6F8);
+
+  // Backwards-compatible aliases pointing to Pure White & Cool Neutral tokens
+  static const Color canvasCream = canvasLight;
+  static const Color surfaceWhite = surfaceLight;
+  static const Color borderWarm = borderLight;
+  static const Color pedestalStone = pedestalLight;
+  static const Color highlightTile = highlightTileLight;
+  static const Color inkEspresso = Color(0xFF111418);
+  static const Color inkMuted = Color(0xFF5F6875);
+  static const Color inkSubtle = Color(0xFF8B94A3);
 
   static const Color brandBurntOrange = Color(0xFFC84B1F);
   static const Color brandPressed = Color(0xFFA83C16);
   static const Color brandGlow = Color(0xFFE05D2E);
-  static const Color cocoaDeep = Color(0xFF4A2212);
-  static const Color peachSoft = Color(0xFFFFF1EA);
+  static const Color cocoaDeep = Color(0xFF1E242D);
+  static const Color peachSoft = Color(0xFFFFF4EE);
 
+  // Emerald cart & mint offer tokens
+  static const Color emeraldCart = Color(0xFF16803C);
+  static const Color emeraldCartPressed = Color(0xFF126931);
   static const Color mintBg = Color(0xFFEBF9F1);
-  static const Color mintBorder = Color(0xFF2F9E66);
+  static const Color mintBorder = Color(0xFF16803C);
   static const Color mintText = Color(0xFF146C43);
 
   static const Color dealRed = Color(0xFFD93829);
   static const Color dealRedSoft = Color(0xFFFDECEB);
   static const Color warmGold = Color(0xFFE09F3E);
 
-  // Category 4-pastel rounded-square tokens (Light)
-  static const Color pastelButter = Color(0xFFFEF7DB);
-  static const Color pastelMint = Color(0xFFE6F6EE);
-  static const Color pastelBlush = Color(0xFFFDECE4);
-  static const Color pastelLinen = Color(0xFFEFECE6);
+  // Category 4-pastel rounded-square tokens (Light — clean crisp neutrals & soft tints)
+  static const Color pastelButter = Color(0xFFFEF8E4);
+  static const Color pastelMint = Color(0xFFE9F8EF);
+  static const Color pastelBlush = Color(0xFFFDF0EB);
+  static const Color pastelLinen = Color(0xFFF5F6F8);
 
-  // Dark palette (Warm Espresso Pair)
-  static const Color canvasDark = Color(0xFF14100D);
-  static const Color surfaceDark = Color(0xFF1E1814);
-  static const Color borderDark = Color(0xFF302620);
-  static const Color pedestalDark = Color(0xFF28211C);
-  static const Color highlightTileDark = Color(0xFF251E19);
-  static const Color inkDark = Color(0xFFF5EFE8);
-  static const Color inkMutedDark = Color(0xFFB0A296);
+  // Dark palette — Crisp neutral charcoal (`0xFF0F1115` / `0xFF181B20`)
+  static const Color canvasDark = Color(0xFF0F1115);
+  static const Color surfaceDark = Color(0xFF181B20);
+  static const Color borderDark = Color(0xFF282D37);
+  static const Color pedestalDark = Color(0xFF1F232B);
+  static const Color highlightTileDark = Color(0xFF1E222A);
+  static const Color inkDark = Color(0xFFF3F5F8);
+  static const Color inkMutedDark = Color(0xFF9AA3B2);
 
   static const Color brandDark = Color(0xFFE05D2E);
-  static const Color cocoaDark = Color(0xFF3B1D12);
-  static const Color peachDark = Color(0xFF321E16);
+  static const Color cocoaDark = Color(0xFF222731);
+  static const Color peachDark = Color(0xFF2C1F1A);
 
   static const Color mintBgDark = Color(0xFF102B1E);
   static const Color mintBorderDark = Color(0xFF2F9E66);
@@ -105,11 +115,11 @@ class TazaColorPalette {
 
   static const light = TazaColorPalette(
     isDark: false,
-    canvas: TazaColors.canvasCream,
-    surface: TazaColors.surfaceWhite,
-    border: TazaColors.borderWarm,
-    pedestal: TazaColors.pedestalStone,
-    highlightTile: TazaColors.highlightTile,
+    canvas: TazaColors.canvasLight,
+    surface: TazaColors.surfaceLight,
+    border: TazaColors.borderLight,
+    pedestal: TazaColors.pedestalLight,
+    highlightTile: TazaColors.highlightTileLight,
     ink: TazaColors.inkEspresso,
     inkMuted: TazaColors.inkMuted,
     brand: TazaColors.brandBurntOrange,
@@ -143,10 +153,10 @@ class TazaColorPalette {
     mintBorder: TazaColors.mintBorderDark,
     mintText: TazaColors.mintTextDark,
     dealRed: Color(0xFFE04839),
-    pastelButter: Color(0xFF332D1B),
-    pastelMint: Color(0xFF182E24),
-    pastelBlush: Color(0xFF34211A),
-    pastelLinen: Color(0xFF28221D),
+    pastelButter: Color(0xFF2B271A),
+    pastelMint: Color(0xFF142920),
+    pastelBlush: Color(0xFF2D201B),
+    pastelLinen: Color(0xFF1F232B),
   );
 }
 
@@ -169,16 +179,16 @@ class AppColors {
   static const Color inkMuted = TazaColors.inkMuted;
   static const Color inkSubtle = TazaColors.inkSubtle;
 
-  static const Color snow = TazaColors.surfaceWhite;
-  static const Color surfaceLight = TazaColors.canvasCream;
-  static const Color borderLight = TazaColors.borderWarm;
+  static const Color snow = TazaColors.surfaceLight;
+  static const Color surfaceLight = TazaColors.canvasLight;
+  static const Color borderLight = TazaColors.borderLight;
 
   static const Color bgDark = TazaColors.canvasDark;
   static const Color surfaceDark = TazaColors.surfaceDark;
   static const Color cardDark = TazaColors.surfaceDark;
   static const Color borderDark = TazaColors.borderDark;
 
-  static const Color emerald = TazaColors.mintBorder;
+  static const Color emerald = TazaColors.emeraldCart;
   static const Color emeraldTint = TazaColors.mintBg;
   static const Color emeraldDarkTint = TazaColors.mintBgDark;
 
@@ -188,7 +198,7 @@ class AppColors {
   static const Color info = Color(0xFF2563EB);
 }
 
-/// Tabular-numeral & Inter typography helpers used across every Taza screen.
+/// Tabular-numeral & dynamic typography helpers used across every Taza screen.
 class TazaType {
   TazaType._();
 
@@ -202,6 +212,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
         letterSpacing: letterSpacing ?? -0.2,
@@ -215,6 +226,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: FontWeight.w500,
         color: color ?? TazaColors.inkMuted,
@@ -230,6 +242,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
         color: color,
@@ -243,6 +256,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
         letterSpacing: 0.2,
@@ -257,6 +271,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
         letterSpacing: 0.1,
@@ -270,6 +285,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.35,
@@ -283,6 +299,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: weight,
         height: 1.25,
@@ -295,6 +312,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: FontWeight.w500,
         color: color ?? TazaColors.inkMuted,
@@ -307,6 +325,7 @@ class TazaType {
   }) =>
       TextStyle(
         fontFamily: AppTheme.fontFamily,
+        fontFamilyFallback: AppTheme.fontFamilyFallback,
         fontSize: size,
         fontWeight: FontWeight.w800,
         letterSpacing: 1.2,
@@ -327,12 +346,59 @@ Color parseHexColor(String? hex, {Color fallback = TazaColors.brandBurntOrange})
 class AppTheme {
   AppTheme._();
 
-  static const String fontFamily = 'Inter';
+  static String _activeFontPreset = 'inter';
+  static String? _activeFontFamily = 'Inter';
 
-  static TextTheme _buildTextTheme(Color primary, Color secondary) {
+  /// Dynamic active font family resolved from Super Admin `font_preset`:
+  /// - `inter` -> `'Inter'` (default)
+  /// - `plus_jakarta` -> `'PlusJakartaSans'`
+  /// - `dm_sans` -> `'PlusJakartaSans'` (geometric fallback with `'DMSans'` fallback chain)
+  /// - `sf_pro_system` -> `null` (native iOS SF Pro / Android Roboto)
+  static String? get fontFamily => _activeFontFamily;
+
+  static String get activeFontPreset => _activeFontPreset;
+
+  static List<String>? get fontFamilyFallback {
+    if (_activeFontPreset == 'dm_sans') {
+      return const ['DMSans', 'PlusJakartaSans', 'Inter'];
+    }
+    return null;
+  }
+
+  static String? resolveFontFamily(String preset) {
+    return switch (preset.trim().toLowerCase()) {
+      'plus_jakarta' => 'PlusJakartaSans',
+      'dm_sans' => 'PlusJakartaSans',
+      'sf_pro_system' => null,
+      _ => 'Inter',
+    };
+  }
+
+  static String fontPresetDisplayName(String preset) {
+    return switch (preset.trim().toLowerCase()) {
+      'plus_jakarta' => 'Plus Jakarta Sans',
+      'dm_sans' => 'DM Sans',
+      'sf_pro_system' => 'System Native',
+      _ => 'Inter',
+    };
+  }
+
+  static void applyFontPreset(String preset) {
+    final normalized = preset.trim().toLowerCase();
+    _activeFontPreset = normalized.isEmpty ? 'inter' : normalized;
+    _activeFontFamily = resolveFontFamily(_activeFontPreset);
+  }
+
+  static TextTheme _buildTextTheme(
+    Color primary,
+    Color secondary,
+    String? family,
+    List<String>? fallback,
+  ) {
     return TextTheme(
       displayLarge: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 32,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.8,
@@ -340,58 +406,67 @@ class AppTheme {
         fontFeatures: TazaType.tabular,
       ),
       headlineMedium: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 22,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.45,
         color: primary,
       ),
       titleLarge: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 18,
         fontWeight: FontWeight.w800,
         letterSpacing: -0.3,
         color: primary,
       ),
       titleMedium: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 15,
         fontWeight: FontWeight.w700,
         letterSpacing: -0.15,
         color: primary,
       ),
       titleSmall: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 13,
         fontWeight: FontWeight.w600,
         color: primary,
       ),
       bodyLarge: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 15,
         fontWeight: FontWeight.w500,
         color: primary,
       ),
       bodyMedium: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 13.5,
         fontWeight: FontWeight.w400,
         color: secondary,
       ),
       bodySmall: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 12,
         fontWeight: FontWeight.w500,
         color: secondary,
       ),
       labelLarge: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 14,
         fontWeight: FontWeight.w700,
         color: primary,
       ),
       labelSmall: TextStyle(
-        fontFamily: fontFamily,
+        fontFamily: family,
+        fontFamilyFallback: fallback,
         fontSize: 11,
         fontWeight: FontWeight.w700,
         color: secondary,
@@ -399,7 +474,13 @@ class AppTheme {
     );
   }
 
-  static ThemeData lightTheme() {
+  static ThemeData lightTheme({String? fontPreset}) {
+    if (fontPreset != null) {
+      applyFontPreset(fontPreset);
+    }
+    final family = _activeFontFamily;
+    final fallback = fontFamilyFallback;
+
     final scheme = ColorScheme.fromSeed(
       seedColor: TazaColors.brandBurntOrange,
       brightness: Brightness.light,
@@ -407,7 +488,7 @@ class AppTheme {
       onPrimary: Colors.white,
       secondary: TazaColors.cocoaDeep,
       onSecondary: Colors.white,
-      surface: TazaColors.surfaceWhite,
+      surface: TazaColors.surfaceLight,
       onSurface: TazaColors.inkEspresso,
       error: TazaColors.dealRed,
     );
@@ -415,19 +496,26 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
-      fontFamily: fontFamily,
+      fontFamily: family,
+      fontFamilyFallback: fallback,
       colorScheme: scheme,
-      scaffoldBackgroundColor: TazaColors.canvasCream,
-      textTheme: _buildTextTheme(TazaColors.inkEspresso, TazaColors.inkMuted),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: TazaColors.surfaceWhite,
+      scaffoldBackgroundColor: TazaColors.canvasLight,
+      textTheme: _buildTextTheme(
+        TazaColors.inkEspresso,
+        TazaColors.inkMuted,
+        family,
+        fallback,
+      ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: TazaColors.surfaceLight,
         foregroundColor: TazaColors.inkEspresso,
         elevation: 0,
         scrolledUnderElevation: 0.5,
         surfaceTintColor: Colors.transparent,
         centerTitle: false,
         titleTextStyle: TextStyle(
-          fontFamily: fontFamily,
+          fontFamily: family,
+          fontFamilyFallback: fallback,
           fontSize: 18,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.3,
@@ -435,32 +523,34 @@ class AppTheme {
         ),
       ),
       cardTheme: CardThemeData(
-        color: TazaColors.surfaceWhite,
+        color: TazaColors.surfaceLight,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: TazaColors.borderWarm),
+          side: const BorderSide(color: TazaColors.borderLight),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: TazaColors.surfaceWhite,
+        fillColor: TazaColors.surfaceLight,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: TazaColors.borderWarm),
+          borderSide: const BorderSide(color: TazaColors.borderLight),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: TazaColors.borderWarm),
+          borderSide: const BorderSide(color: TazaColors.borderLight),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: const BorderSide(color: TazaColors.brandBurntOrange, width: 1.6),
+          borderSide:
+              const BorderSide(color: TazaColors.brandBurntOrange, width: 1.6),
         ),
-        hintStyle: const TextStyle(
-          fontFamily: fontFamily,
+        hintStyle: TextStyle(
+          fontFamily: family,
+          fontFamilyFallback: fallback,
           color: TazaColors.inkMuted,
           fontSize: 14,
         ),
@@ -472,8 +562,9 @@ class AppTheme {
           elevation: 0,
           minimumSize: const Size(0, 50),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(
-            fontFamily: fontFamily,
+          textStyle: TextStyle(
+            fontFamily: family,
+            fontFamilyFallback: fallback,
             fontSize: 15,
             fontWeight: FontWeight.w700,
           ),
@@ -483,24 +574,31 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: TazaColors.inkEspresso,
           minimumSize: const Size(0, 48),
-          side: const BorderSide(color: TazaColors.borderWarm),
+          side: const BorderSide(color: TazaColors.borderLight),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(
-            fontFamily: fontFamily,
+          textStyle: TextStyle(
+            fontFamily: family,
+            fontFamilyFallback: fallback,
             fontSize: 14,
             fontWeight: FontWeight.w700,
           ),
         ),
       ),
       dividerTheme: const DividerThemeData(
-        color: TazaColors.borderWarm,
+        color: TazaColors.borderLight,
         thickness: 1,
         space: 1,
       ),
     );
   }
 
-  static ThemeData darkTheme() {
+  static ThemeData darkTheme({String? fontPreset}) {
+    if (fontPreset != null) {
+      applyFontPreset(fontPreset);
+    }
+    final family = _activeFontFamily;
+    final fallback = fontFamilyFallback;
+
     final scheme = ColorScheme.fromSeed(
       seedColor: TazaColors.brandDark,
       brightness: Brightness.dark,
@@ -516,11 +614,17 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      fontFamily: fontFamily,
+      fontFamily: family,
+      fontFamilyFallback: fallback,
       colorScheme: scheme,
       scaffoldBackgroundColor: TazaColors.canvasDark,
-      textTheme: _buildTextTheme(TazaColors.inkDark, TazaColors.inkMutedDark),
-      appBarTheme: const AppBarTheme(
+      textTheme: _buildTextTheme(
+        TazaColors.inkDark,
+        TazaColors.inkMutedDark,
+        family,
+        fallback,
+      ),
+      appBarTheme: AppBarTheme(
         backgroundColor: TazaColors.surfaceDark,
         foregroundColor: TazaColors.inkDark,
         elevation: 0,
@@ -528,7 +632,8 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         centerTitle: false,
         titleTextStyle: TextStyle(
-          fontFamily: fontFamily,
+          fontFamily: family,
+          fontFamilyFallback: fallback,
           fontSize: 18,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.3,
@@ -560,8 +665,9 @@ class AppTheme {
           borderRadius: BorderRadius.circular(14),
           borderSide: const BorderSide(color: TazaColors.brandDark, width: 1.6),
         ),
-        hintStyle: const TextStyle(
-          fontFamily: fontFamily,
+        hintStyle: TextStyle(
+          fontFamily: family,
+          fontFamilyFallback: fallback,
           color: TazaColors.inkMutedDark,
           fontSize: 14,
         ),
@@ -573,8 +679,9 @@ class AppTheme {
           elevation: 0,
           minimumSize: const Size(0, 50),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(
-            fontFamily: fontFamily,
+          textStyle: TextStyle(
+            fontFamily: family,
+            fontFamilyFallback: fallback,
             fontSize: 15,
             fontWeight: FontWeight.w700,
           ),
@@ -586,8 +693,9 @@ class AppTheme {
           minimumSize: const Size(0, 48),
           side: const BorderSide(color: TazaColors.borderDark),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(
-            fontFamily: fontFamily,
+          textStyle: TextStyle(
+            fontFamily: family,
+            fontFamilyFallback: fallback,
             fontSize: 14,
             fontWeight: FontWeight.w700,
           ),

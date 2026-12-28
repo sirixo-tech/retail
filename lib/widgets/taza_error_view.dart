@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/error_humanizer.dart';
 import '../core/theme.dart';
 
 enum TazaErrorKind {
@@ -53,7 +54,7 @@ class TazaErrorView extends StatelessWidget {
       key: key,
       kind: detected,
       title: title,
-      message: raw,
+      message: UserErrorHumanizer.humanize(error),
       retryLabel: retryLabel,
       onRetry: onRetry,
       secondaryLabel: secondaryLabel,
@@ -151,7 +152,7 @@ class TazaErrorView extends StatelessWidget {
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          textStyle: const TextStyle(
+                          textStyle: TextStyle(
                             fontFamily: AppTheme.fontFamily,
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,

@@ -3,6 +3,7 @@ import '../../core/formatters.dart';
 import '../../core/theme.dart';
 import '../../core/user_toast.dart';
 import '../../state/app_state.dart';
+import '../../widgets/taza_glass.dart';
 import '../auth/auth_screen.dart';
 
 /// Dedicated `Account privacy` screen featuring clear privacy summary cards
@@ -41,29 +42,18 @@ class _AccountPrivacyScreenState extends State<AccountPrivacyScreen> {
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showTazaModalDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Request Account Deletion?',
-          style: TextStyle(fontWeight: FontWeight.w800),
-        ),
-        content: const Text(
+      icon: Icons.delete_forever_rounded,
+      iconColor: TazaColors.dealRed,
+      title: 'Request Account Deletion?',
+      subtitle:
           'Your SelfX Shop account, saved addresses, and preferences will be scheduled for permanent deletion. You can cancel anytime before completion.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Keep Account'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: TazaColors.dealRed),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Request Deletion'),
-          ),
-        ],
-      ),
+      cancelLabel: 'Keep Account',
+      confirmLabel: 'Request Deletion',
+      isDestructive: true,
+      cancelResult: false,
+      confirmResult: true,
     );
     if (confirmed != true || !mounted) return;
 

@@ -319,7 +319,7 @@ class _OrderCelebrationScreenState extends State<OrderCelebrationScreen>
                                         vertical: 10,
                                       ),
                                     ),
-                                    child: const Text(
+                                    child: Text(
                                       'Continue Shopping',
                                       style: TextStyle(
                                         fontFamily: AppTheme.fontFamily,

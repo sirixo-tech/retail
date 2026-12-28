@@ -9,6 +9,7 @@ import '../../core/user_toast.dart';
 import '../../data/user_api_client.dart';
 import '../../state/app_state.dart';
 import '../../widgets/taza_animations.dart';
+import '../../widgets/taza_glass.dart';
 import '../address/address_book_screen.dart';
 import '../auth/auth_screen.dart';
 import '../orders/orders_hub_screen.dart';
@@ -153,9 +154,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
           style: TazaType.sectionTitle(size: 20, color: taza.ink),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 150),
-        children: [
+      body: RefreshIndicator(
+        color: taza.brand,
+        onRefresh: () async {
+          await Future.wait([
+            state.refreshPlatformConfigs(),
+            if (state.isSignedIn) state.refreshShopperMe(),
+            if (state.isSignedIn) state.refreshRewards(),
+            if (state.isSignedIn) state.refreshAddresses(),
+          ]);
+        },
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 150),
+          children: [
           // 1. Compact Shopper Identity Header
           Container(
             padding: const EdgeInsets.all(14),
@@ -180,7 +192,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             ? shopper!.name.trim()[0]
                             : 'G')
                         .toUpperCase(),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: AppTheme.fontFamily,
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
@@ -257,14 +269,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(
+                    const Icon(
                       Icons.stars_rounded,
                       color: Color(0xFFFDE2B8),
                       size: 17,
                     ),
-                    SizedBox(width: 7),
+                    const SizedBox(width: 7),
                     Expanded(
                       child: Text(
                         'LOYALTY REWARDS',
@@ -275,7 +287,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           fontSize: 10.5,
                           fontWeight: FontWeight.w800,
                           letterSpacing: 0.8,
-                          color: Color(0xFFFDE2B8),
+                          color: const Color(0xFFFDE2B8),
                         ),
                       ),
                     ),
@@ -513,6 +525,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           selected: state.themeMode == ThemeMode.system,
                           onTap: () => state.setThemeMode(ThemeMode.system),
                         ),
+                        const SizedBox(height: 8),
+                        Divider(height: 1, color: taza.border),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: taza.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: taza.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.blur_on_rounded,
+                                size: 20,
+                                color: state.isLiquidGlassEnabled
+                                    ? taza.brand
+                                    : taza.inkMuted,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Liquid Glass Effect',
+                                      style: TextStyle(
+                                        fontFamily: AppTheme.fontFamily,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: taza.ink,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      state.allowAppearanceUserOverride
+                                          ? 'Frosted translucent bars & overlays'
+                                          : 'Managed by platform',
+                                      key: state.allowAppearanceUserOverride
+                                          ? null
+                                          : const Key(
+                                              'profile_appearance_managed_hint',
+                                            ),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: taza.inkMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (state.allowAppearanceUserOverride)
+                                Switch.adaptive(
+                                  key: const Key('profile_liquid_glass_toggle'),
+                                  value: state.isLiquidGlassEnabled,
+                                  activeThumbColor: taza.brand,
+                                  onChanged: (enabled) {
+                                    HapticFeedback.selectionClick();
+                                    state.setLocalGlassOverride(enabled);
+                                  },
+                                )
+                              else
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: taza.highlightTile,
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.all(color: taza.border),
+                                  ),
+                                  child: Text(
+                                    state.isLiquidGlassEnabled
+                                        ? 'Glass'
+                                        : 'Classic',
+                                    style: TextStyle(
+                                      fontFamily: AppTheme.fontFamily,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: taza.inkMuted,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -690,6 +792,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           ],
         ],
+      ),
       ),
     );
   }
@@ -1348,42 +1451,69 @@ class _ServerSettingsDialogState extends State<_ServerSettingsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: const Text(
-        'Server Settings',
-        style: TextStyle(fontWeight: FontWeight.w800),
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text(
-            'Configure the SelfX backend API base URL for local or staging testing. Switching hosts signs out the active session.',
-            style: TextStyle(fontSize: 13),
+    final taza = context.taza;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: TazaGlassSurface(
+          borderRadius: BorderRadius.circular(24),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Server Settings',
+                style: TazaType.sectionTitle(size: 18, color: taza.ink),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Configure the SelfX backend API base URL for local or staging testing. Switching hosts signs out the active session.',
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.4,
+                  color: taza.inkMuted,
+                ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _urlCtrl,
+                enabled: !_saving,
+                decoration: const InputDecoration(
+                  labelText: 'API Base URL',
+                  hintText: DioUserApiClient.defaultBaseUrl,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _saving
+                          ? null
+                          : () => _applyUrl(
+                                DioUserApiClient.defaultBaseUrl,
+                                isReset: true,
+                              ),
+                      child: const Text('Reset Default'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _saving ? null : () => _applyUrl(_urlCtrl.text),
+                      child: const Text('Save'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _urlCtrl,
-            enabled: !_saving,
-            decoration: const InputDecoration(
-              labelText: 'API Base URL',
-              hintText: DioUserApiClient.defaultBaseUrl,
-            ),
-          ),
-        ],
+        ),
       ),
-      actions: [
-        TextButton(
-          onPressed: _saving
-              ? null
-              : () => _applyUrl(DioUserApiClient.defaultBaseUrl, isReset: true),
-          child: const Text('Reset Default'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : () => _applyUrl(_urlCtrl.text),
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }
