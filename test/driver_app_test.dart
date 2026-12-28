@@ -144,6 +144,10 @@ class FakeDriverApiClient implements DriverApiClient {
   int? lastCodCollectedPaise;
   int locationPostCount = 0;
   int statusPostCount = 0;
+  int getMeCallCount = 0;
+  String? lastLedgerTypeFilter;
+  String? lastFleetStopOtp;
+  String? lastFleetStopPodUrl;
   DriverSettingsPayload? lastSavedSettings;
   String? lastMaskedCallOrderId;
   MaskedCallResult nextMaskedCallResult = const MaskedCallResult(
@@ -265,7 +269,10 @@ class FakeDriverApiClient implements DriverApiClient {
   }
 
   @override
-  Future<DriverProfile> getMe() async => driver;
+  Future<DriverProfile> getMe() async {
+    getMeCallCount += 1;
+    return driver;
+  }
 
   @override
   Future<String?> refreshToken() async => _token;
@@ -510,6 +517,7 @@ class FakeDriverApiClient implements DriverApiClient {
     int perPage = 25,
     String? type,
   }) async {
+    lastLedgerTypeFilter = type;
     final filtered = ledgerEntries.where((e) {
       if (type == null || type.isEmpty || type == 'all') return true;
       if (type == 'cod') {
@@ -520,6 +528,10 @@ class FakeDriverApiClient implements DriverApiClient {
     final codCollected = ledgerEntries
         .where((e) => e.entryType == 'cod_collected')
         .fold<int>(0, (s, e) => s + e.amountPaise);
+    final codRemitted = ledgerEntries
+        .where((e) => e.entryType == 'cod_remitted')
+        .fold<int>(0, (s, e) => s + e.amountPaise);
+    final codInHand = (codCollected - codRemitted).clamp(0, 1 << 31);
     final fees = ledgerEntries
         .where((e) => e.entryType == 'delivery_fee')
         .fold<int>(0, (s, e) => s + e.amountPaise);
@@ -529,7 +541,8 @@ class FakeDriverApiClient implements DriverApiClient {
         totalEarnedPaise: fees + 63000,
         deliveryFeesPaise: fees,
         codCollectedPaise: codCollected,
-        codCashInHandPaise: codCollected,
+        codRemittedPaise: codRemitted,
+        codCashInHandPaise: codInHand,
         entriesCount: filtered.length,
       ),
       page: page,
@@ -550,9 +563,12 @@ class FakeDriverApiClient implements DriverApiClient {
     required String status,
     String? podPhotoUrl,
     String? notes,
+    String? otp,
     String? idempotencyKey,
   }) async {
     _checkOnline();
+    lastFleetStopOtp = otp;
+    lastFleetStopPodUrl = podPhotoUrl;
     final tIdx = fleetTrips.indexWhere((t) => t.id == tripId);
     final trip = fleetTrips[tIdx];
     final nextStops = trip.stops.map((s) {
@@ -827,10 +843,7 @@ void main() {
       await tester.tap(find.byKey(const Key('autofill_dev_otp_btn')));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.byKey(const Key('verify_otp_btn')));
-      await tester.tap(find.byKey(const Key('verify_otp_btn')));
-      await tester.pumpAndSettle();
-
+      // Dev Fill fills the 6 boxes and auto-triggers onCompleted verification.
       expect(state.isAuthenticated, isTrue);
       expect(find.byKey(const Key('duty_toggle_pill')), findsOneWidget);
       expect(find.text('Arjun Verma'), findsOneWidget);
@@ -1401,12 +1414,13 @@ void main() {
           )
           .first;
       await tester.scrollUntilVisible(
-        find.byKey(const Key('ledger_filter_cod_collected')),
+        find.byKey(const Key('ledger_filter_cod')),
         250,
         scrollable: earningsScroll,
       );
-      await tester.tap(find.byKey(const Key('ledger_filter_cod_collected')));
+      await tester.tap(find.byKey(const Key('ledger_filter_cod')));
       await tester.pumpAndSettle();
+      expect(api.lastLedgerTypeFilter, 'cod');
       expect(find.byKey(const Key('ledger_entry_led-2')), findsOneWidget);
       expect(find.byKey(const Key('ledger_entry_led-3')), findsNothing);
     });
@@ -1494,17 +1508,31 @@ void main() {
       await tester.pumpWidget(DriverApp(initialState: state, autoInitialize: false));
       await tester.pump(const Duration(milliseconds: 100));
 
+      // Before pickup (assigned), navigation targets the Store pickup coords.
+      expect(find.text('Navigate to Store'), findsOneWidget);
       await tester.tap(find.byKey(const Key('dispatch_nav_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('dispatch_call_btn')));
       await tester.pumpAndSettle();
 
       expect(
-        launched.any((u) => u.toString().contains('12.9742,77.6481')),
+        launched.any((u) => u.toString().contains('12.9784,77.6408')),
         isTrue,
       );
       expect(
         launched.any((u) => u.scheme == 'tel' && u.path == '+919900112233'),
+        isTrue,
+      );
+
+      // Once picked up (out_for_delivery), navigation switches to Customer dropoff.
+      launched.clear();
+      await state.updateOrderStatus(order.id, status: 'out_for_delivery');
+      await tester.pumpAndSettle();
+      expect(find.text('Navigate to Customer'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('dispatch_nav_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        launched.any((u) => u.toString().contains('12.9742,77.6481')),
         isTrue,
       );
     });

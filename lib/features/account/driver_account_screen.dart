@@ -30,10 +30,9 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
   late TextEditingController _plateCtrl;
   late TextEditingController _licenseCtrl;
   late TextEditingController _noteCtrl;
-  late bool _sharePhone;
-  late bool _notifyNewOrder;
-  late bool _notifyChat;
   String? _hydratedDriverId;
+  String? _hydratedVehicleSignature;
+  bool _vehicleFormDirty = false;
 
   @override
   void initState() {
@@ -42,31 +41,61 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
     _licenseCtrl = TextEditingController();
     _noteCtrl = TextEditingController();
     _hydrateFromDriver(force: true);
+    widget.state.addListener(_onStateChanged);
   }
 
   @override
   void didUpdateWidget(covariant DriverAccountScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
     _hydrateFromDriver();
   }
 
-  void _hydrateFromDriver({bool force = false}) {
+  void _onStateChanged() {
+    final changed = _hydrateFromDriver();
+    if (mounted) {
+      setState(() {
+        if (changed) {
+          // Reactive rebuild with hydrated driver profile values
+        }
+      });
+    }
+  }
+
+  bool _hydrateFromDriver({bool force = false}) {
     final d = widget.state.driver;
-    if (!force && d != null && d.id == _hydratedDriverId) return;
+    final signature = d == null
+        ? null
+        : '${d.id}|${d.vehicleType}|${d.vehicleNumber ?? ''}|${d.licenseNumber ?? ''}|${d.note}';
+    if (!force &&
+        d != null &&
+        d.id == _hydratedDriverId &&
+        signature == _hydratedVehicleSignature) {
+      return false;
+    }
+    final isNewDriver = d?.id != _hydratedDriverId;
+    if (!force && !isNewDriver && _vehicleFormDirty) {
+      return false;
+    }
     _hydratedDriverId = d?.id;
-    final rawType = d?.vehicleType ?? 'Motorcycle';
-    _vehicleType =
-        _vehicleTypes.contains(rawType) ? rawType : _vehicleTypes.first;
+    _hydratedVehicleSignature = signature;
+    if (isNewDriver || force) {
+      _vehicleFormDirty = false;
+    }
+    final rawType = (d?.vehicleType ?? 'Motorcycle').trim();
+    _vehicleType = rawType.isEmpty ? _vehicleTypes.first : rawType;
     _plateCtrl.text = d?.vehicleNumber ?? '';
     _licenseCtrl.text = d?.licenseNumber ?? '';
     _noteCtrl.text = d?.note ?? '';
-    _sharePhone = d?.sharePhone ?? true;
-    _notifyNewOrder = d?.notifyNewOrder ?? true;
-    _notifyChat = d?.notifyChat ?? true;
+    return true;
   }
 
   @override
   void dispose() {
+    widget.state.removeListener(_onStateChanged);
     _plateCtrl.dispose();
     _licenseCtrl.dispose();
     _noteCtrl.dispose();
@@ -74,11 +103,12 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
   }
 
   Future<void> _saveSettings() async {
-    await widget.state.updatePartnerSettings(
+    final d = widget.state.driver;
+    final ok = await widget.state.updatePartnerSettings(
       DriverSettingsPayload(
-        sharePhone: _sharePhone,
-        notifyNewOrder: _notifyNewOrder,
-        notifyChat: _notifyChat,
+        sharePhone: d?.sharePhone ?? true,
+        notifyNewOrder: d?.notifyNewOrder ?? true,
+        notifyChat: d?.notifyChat ?? true,
         vehicleType: _vehicleType,
         vehicleNumber: _plateCtrl.text.trim().isEmpty
             ? null
@@ -89,6 +119,14 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
         note: _noteCtrl.text.trim(),
       ),
     );
+    if (ok && mounted) {
+      _vehicleFormDirty = false;
+      final updated = widget.state.driver;
+      if (updated != null) {
+        _hydratedVehicleSignature =
+            '${updated.id}|${updated.vehicleType}|${updated.vehicleNumber ?? ''}|${updated.licenseNumber ?? ''}|${updated.note}';
+      }
+    }
   }
 
   void _openServerSheet() {
@@ -107,11 +145,17 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
     final state = widget.state;
     final driver = state.driver;
     final fix = state.lastLocationFix;
+    final vehicleOptions = _vehicleTypes.contains(_vehicleType)
+        ? _vehicleTypes
+        : <String>[_vehicleType, ..._vehicleTypes];
+    final sharePhone = driver?.sharePhone ?? true;
+    final notifyNewOrder = driver?.notifyNewOrder ?? true;
+    final notifyChat = driver?.notifyChat ?? true;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
       children: [
-        // Profile Header Card
+        // Profile Header Card (theme-aware avatar container)
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -121,16 +165,26 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 26,
-                backgroundColor: DriverColors.inkLight,
+              Container(
+                width: 52,
+                height: 52,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: p.isDark ? p.brandSoft : DriverColors.inkLight,
+                  border: p.isDark
+                      ? Border.all(
+                          color: DriverColors.brand.withValues(alpha: 0.45),
+                        )
+                      : null,
+                ),
                 child: Text(
                   DriverType.initials(driver?.name ?? 'Driver'),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontFamily: DriverType.fontFamily,
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: p.isDark ? DriverColors.brandGlow : Colors.white,
                   ),
                 ),
               ),
@@ -185,24 +239,34 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 14),
-              DropdownButtonFormField<String>(
+              KeyedSubtree(
                 key: const Key('vehicle_type_dropdown'),
-                initialValue: _vehicleType,
-                decoration: const InputDecoration(
-                  labelText: 'Vehicle Type',
-                  prefixIcon: Icon(Icons.two_wheeler_rounded, size: 19),
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey('vehicle_type_field_$_vehicleType'),
+                  initialValue: _vehicleType,
+                  dropdownColor: p.surface,
+                  decoration: const InputDecoration(
+                    labelText: 'Vehicle Type',
+                    prefixIcon: Icon(Icons.two_wheeler_rounded, size: 19),
+                  ),
+                  items: vehicleOptions
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) {
+                      setState(() {
+                        _vehicleType = v;
+                        _vehicleFormDirty = true;
+                      });
+                    }
+                  },
                 ),
-                items: _vehicleTypes
-                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                    .toList(),
-                onChanged: (v) {
-                  if (v != null) setState(() => _vehicleType = v);
-                },
               ),
               const SizedBox(height: 12),
               TextField(
                 key: const Key('vehicle_plate_input'),
                 controller: _plateCtrl,
+                onChanged: (_) => _vehicleFormDirty = true,
                 textCapitalization: TextCapitalization.characters,
                 decoration: const InputDecoration(
                   labelText: 'Plate / Registration Number',
@@ -214,6 +278,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
               TextField(
                 key: const Key('license_number_input'),
                 controller: _licenseCtrl,
+                onChanged: (_) => _vehicleFormDirty = true,
                 decoration: const InputDecoration(
                   labelText: 'Driving License Number',
                   hintText: 'DL-0420110149646',
@@ -224,6 +289,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
               TextField(
                 key: const Key('dispatch_note_input'),
                 controller: _noteCtrl,
+                onChanged: (_) => _vehicleFormDirty = true,
                 maxLines: 2,
                 decoration: const InputDecoration(
                   labelText: 'Dispatch Note',
@@ -266,11 +332,8 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
               children: [
                 SwitchListTile(
                   key: const Key('toggle_share_phone'),
-                  value: _sharePhone,
-                  onChanged: (v) {
-                    setState(() => _sharePhone = v);
-                    state.setLocalAlertPreferences(sharePhone: v);
-                  },
+                  value: sharePhone,
+                  onChanged: (v) => state.updateAlertPreference(sharePhone: v),
                   title: const Text('Share Phone with Customer'),
                   subtitle: const Text(
                     'Allow customer call button during live delivery',
@@ -279,11 +342,9 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                 const Divider(height: 1),
                 SwitchListTile(
                   key: const Key('toggle_notify_order'),
-                  value: _notifyNewOrder,
-                  onChanged: (v) {
-                    setState(() => _notifyNewOrder = v);
-                    state.setLocalAlertPreferences(notifyNewOrder: v);
-                  },
+                  value: notifyNewOrder,
+                  onChanged: (v) =>
+                      state.updateAlertPreference(notifyNewOrder: v),
                   title: const Text('New Order Offer Alerts'),
                   subtitle: const Text(
                     'Pop 30-second countdown overlay when offers arrive',
@@ -292,11 +353,8 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                 const Divider(height: 1),
                 SwitchListTile(
                   key: const Key('toggle_notify_chat'),
-                  value: _notifyChat,
-                  onChanged: (v) {
-                    setState(() => _notifyChat = v);
-                    state.setLocalAlertPreferences(notifyChat: v);
-                  },
+                  value: notifyChat,
+                  onChanged: (v) => state.updateAlertPreference(notifyChat: v),
                   title: const Text('Customer Chat Alerts'),
                   subtitle: const Text(
                     'Alert when customer sends delivery instructions',
@@ -304,15 +362,22 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
-                  key: const Key('toggle_sound_vibration'),
-                  value: state.soundEnabled && state.vibrationEnabled,
-                  onChanged: (v) {
-                    state.setSoundEnabled(v);
-                    state.setVibrationEnabled(v);
-                  },
-                  title: const Text('Sound & Vibration'),
+                  key: const Key('toggle_sound'),
+                  value: state.soundEnabled,
+                  onChanged: state.setSoundEnabled,
+                  title: const Text('Alert Sound'),
                   subtitle: const Text(
-                    'Alert sound & haptic feedback on new offers and slide confirm',
+                    'Play audio chime when new delivery offers arrive',
+                  ),
+                ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  key: const Key('toggle_vibration'),
+                  value: state.vibrationEnabled,
+                  onChanged: state.setVibrationEnabled,
+                  title: const Text('Vibration & Haptics'),
+                  subtitle: const Text(
+                    'Tactile vibration on incoming offers and slide confirmations',
                   ),
                 ),
                 const Divider(height: 1),
@@ -321,7 +386,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                   value: state.darkMode,
                   onChanged: state.setDarkMode,
                   title: const Text('Dark Mode (Night Riding)'),
-                  subtitle: const Text('Warm espresso low-glare interface'),
+                  subtitle: const Text('Low-glare dark interface for night shifts'),
                 ),
               ],
             ),

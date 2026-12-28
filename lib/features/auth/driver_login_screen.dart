@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,13 +16,45 @@ class DriverLoginScreen extends StatefulWidget {
 
   final DriverState state;
 
+  /// Normalizes Indian mobile numbers cleanly by stripping repeated `+91` / `91`
+  /// prefixes, leading trunk `0`, spaces, and punctuation, returning at most 10 digits.
+  static String normalizeIndianMobile(String raw) {
+    var digits = raw.replaceAll(RegExp(r'\D'), '');
+    while (digits.length > 10 && digits.startsWith('91')) {
+      digits = digits.substring(2);
+    }
+    while (digits.length > 10 && digits.startsWith('0')) {
+      digits = digits.substring(1);
+    }
+    if (digits.length > 10) {
+      digits = digits.substring(digits.length - 10);
+    }
+    return digits;
+  }
+
   @override
   State<DriverLoginScreen> createState() => _DriverLoginScreenState();
+}
+
+class _IndianMobileInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final normalized = DriverLoginScreen.normalizeIndianMobile(newValue.text);
+    return TextEditingValue(
+      text: normalized,
+      selection: TextSelection.collapsed(offset: normalized.length),
+    );
+  }
 }
 
 enum _LoginTab { mobileOtp, emailPassword }
 
 class _DriverLoginScreenState extends State<DriverLoginScreen> {
+  static const int _resendCooldownSeconds = 30;
+
   _LoginTab _selectedTab = _LoginTab.mobileOtp;
 
   // Mobile OTP fields
@@ -29,6 +62,8 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
   final TextEditingController _otpCtrl = TextEditingController();
   bool _otpRequested = false;
   OtpRequestResult? _otpResult;
+  int _resendSecondsRemaining = 0;
+  Timer? _resendTimer;
 
   // Email + Password fields
   final TextEditingController _emailCtrl = TextEditingController();
@@ -43,11 +78,40 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
 
   @override
   void dispose() {
+    _resendTimer?.cancel();
     _phoneCtrl.dispose();
     _otpCtrl.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
     super.dispose();
+  }
+
+  void _startResendCooldown() {
+    _resendTimer?.cancel();
+    setState(() => _resendSecondsRemaining = _resendCooldownSeconds);
+    _resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendSecondsRemaining <= 1) {
+        timer.cancel();
+        setState(() => _resendSecondsRemaining = 0);
+      } else {
+        setState(() => _resendSecondsRemaining -= 1);
+      }
+    });
+  }
+
+  void _resetOtpFlow() {
+    _resendTimer?.cancel();
+    _resendTimer = null;
+    setState(() {
+      _otpRequested = false;
+      _otpResult = null;
+      _resendSecondsRemaining = 0;
+      _otpCtrl.clear();
+    });
   }
 
   void _syncTabWithPolicy() {
@@ -60,8 +124,14 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
   }
 
   Future<void> _handleRequestOtp() async {
-    final phone = _phoneCtrl.text.replaceAll(RegExp(r'\D'), '');
-    if (phone.length < 10) {
+    final phone = DriverLoginScreen.normalizeIndianMobile(_phoneCtrl.text);
+    if (_phoneCtrl.text != phone) {
+      _phoneCtrl.value = TextEditingValue(
+        text: phone,
+        selection: TextSelection.collapsed(offset: phone.length),
+      );
+    }
+    if (phone.length != 10) {
       DriverToast.warning('Enter a valid 10-digit registered mobile number');
       return;
     }
@@ -71,18 +141,36 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
       setState(() {
         _otpRequested = true;
         _otpResult = res;
+        _otpCtrl.clear();
       });
+      _startResendCooldown();
     }
   }
 
   Future<void> _handleVerifyOtp() async {
-    final phone = _phoneCtrl.text.replaceAll(RegExp(r'\D'), '');
-    final otp = _otpCtrl.text.trim();
+    if (widget.state.isBusy) return;
+    final phone = DriverLoginScreen.normalizeIndianMobile(_phoneCtrl.text);
+    final otp = _otpCtrl.text.replaceAll(RegExp(r'\D'), '');
+    if (phone.length != 10) {
+      DriverToast.warning('Enter a valid 10-digit registered mobile number');
+      return;
+    }
     if (otp.length != 6) {
       DriverToast.warning('Enter the 6-digit verification code');
       return;
     }
     await widget.state.verifyOtp(mobile: phone, otp: otp);
+  }
+
+  void _handleDevFillOtp() {
+    final raw = _otpResult?.devOtp ?? '';
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty) return;
+    final code = digits.length > 6 ? digits.substring(0, 6) : digits;
+    _otpCtrl.value = TextEditingValue(
+      text: code,
+      selection: TextSelection.collapsed(offset: code.length),
+    );
   }
 
   Future<void> _handleEmailLogin() async {
@@ -227,25 +315,20 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
                   ),
                   const SizedBox(height: 24),
 
-                  // Warm Taza Brand Header
+                  // Modern Compact Theme-Aware Brand Hero Card
                   Container(
-                    padding: const EdgeInsets.all(20),
+                    key: const Key('driver_login_hero_card'),
+                    padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
-                      color: DriverColors.inkLight,
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: DriverColors.inkLight.withValues(alpha: 0.16),
-                          blurRadius: 20,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
+                      color: p.surfaceSoft,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: p.border),
                     ),
                     child: Row(
                       children: [
                         Container(
-                          width: 52,
-                          height: 52,
+                          width: 48,
+                          height: 48,
                           decoration: BoxDecoration(
                             color: DriverColors.brand,
                             borderRadius: BorderRadius.circular(14),
@@ -253,32 +336,22 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
                           child: const Icon(
                             Icons.two_wheeler_rounded,
                             color: Colors.white,
-                            size: 28,
+                            size: 26,
                           ),
                         ),
                         const SizedBox(width: 14),
-                        const Expanded(
+                        Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
                                 'Ready to Roll',
-                                style: TextStyle(
-                                  fontFamily: DriverType.fontFamily,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w800,
-                                  color: Colors.white,
-                                ),
+                                style: Theme.of(context).textTheme.titleLarge,
                               ),
-                              SizedBox(height: 4),
+                              const SizedBox(height: 3),
                               Text(
                                 'Sign in with your store-provisioned delivery credentials.',
-                                style: TextStyle(
-                                  fontFamily: DriverType.fontFamily,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: Color(0xFFD6C7BA),
-                                ),
+                                style: Theme.of(context).textTheme.bodyMedium,
                               ),
                             ],
                           ),
@@ -393,21 +466,24 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
         TextField(
           key: const Key('driver_mobile_input'),
           controller: _phoneCtrl,
-          enabled: !busy,
+          enabled: !busy && !_otpRequested,
           keyboardType: TextInputType.phone,
+          autofillHints: const [AutofillHints.telephoneNumberNational],
           style: DriverType.tabular(
             fontSize: 15.5,
             fontWeight: FontWeight.w600,
-            color: p.ink,
+            color: _otpRequested ? p.muted : p.ink,
           ),
           inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s-]')),
-            LengthLimitingTextInputFormatter(15),
+            _IndianMobileInputFormatter(),
           ],
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: '10-digit mobile number',
-            prefixIcon: Icon(Icons.phone_android_rounded, size: 19),
+            prefixIcon: const Icon(Icons.phone_android_rounded, size: 19),
             prefixText: '+91 ',
+            suffixIcon: _otpRequested
+                ? Icon(Icons.lock_outline_rounded, size: 17, color: p.subtle)
+                : null,
           ),
         ),
         const SizedBox(height: 14),
@@ -456,9 +532,7 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
                   ),
                   TextButton(
                     key: const Key('autofill_dev_otp_btn'),
-                    onPressed: () {
-                      _otpCtrl.text = _otpResult!.devOtp!;
-                    },
+                    onPressed: busy ? null : _handleDevFillOtp,
                     child: const Text('Fill'),
                   ),
                 ],
@@ -468,10 +542,13 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
             'Enter 6-Digit Verification Code',
             style: Theme.of(context).textTheme.titleSmall,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           SixDigitOtpField(
             controller: _otpCtrl,
             inputKey: const Key('driver_otp_input'),
+            enabled: !busy,
+            autofocus: true,
+            onCompleted: (_) => _handleVerifyOtp(),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -491,20 +568,47 @@ class _DriverLoginScreenState extends State<DriverLoginScreen> {
           ),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                          _otpRequested = false;
-                          _otpCtrl.clear();
-                        }),
-                child: const Text('Change Number'),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    key: const Key('change_number_btn'),
+                    onPressed: busy ? null : _resetOtpFlow,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text(
+                      'Change Number',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
               ),
-              TextButton(
-                onPressed: busy ? null : _handleRequestOtp,
-                child: const Text('Resend OTP'),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const Key('resend_otp_btn'),
+                    onPressed: (busy || _resendSecondsRemaining > 0)
+                        ? null
+                        : _handleRequestOtp,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: Text(
+                      _resendSecondsRemaining > 0
+                          ? 'Resend (${_resendSecondsRemaining}s)'
+                          : 'Resend OTP',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),

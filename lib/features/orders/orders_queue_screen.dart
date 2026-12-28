@@ -3,10 +3,42 @@ import '../../core/models.dart';
 import '../../core/theme.dart';
 import '../../state/driver_state.dart';
 import '../../widgets/driver_badges.dart';
+import '../../widgets/driver_states.dart';
 import '../fleet/fleet_trip_runner_screen.dart';
 import 'order_execution_screen.dart';
 
 enum OrdersQueueFilter { offers, active, fleetTrips, history }
+
+enum HistoryStatusFilter { all, delivered, failed }
+
+/// Deduplicates completed + failed deliveries by `order.id`, preferring canonical
+/// failed records if an older server returned the same ID in both arrays.
+List<DeliveryOrder> deduplicateHistoryOrders({
+  required List<DeliveryOrder> completedOrders,
+  required List<DeliveryOrder> failedOrders,
+}) {
+  final byId = <String, DeliveryOrder>{};
+  for (final order in failedOrders) {
+    byId[order.id] = order;
+  }
+  for (final order in completedOrders) {
+    if (order.isFailed) {
+      byId.putIfAbsent(order.id, () => order);
+    } else if (!byId.containsKey(order.id)) {
+      byId[order.id] = order;
+    }
+  }
+  final merged = byId.values.toList();
+  merged.sort((a, b) {
+    final aDt = a.updatedAtDate ?? a.createdAtDate;
+    final bDt = b.updatedAtDate ?? b.createdAtDate;
+    if (aDt != null && bDt != null) return bDt.compareTo(aDt);
+    if (bDt != null) return 1;
+    if (aDt != null) return -1;
+    return 0;
+  });
+  return merged;
+}
 
 /// Tab 2: 4-Pill Filterable Queue (`Offers | Active | Fleet Trips | History`).
 class OrdersQueueScreen extends StatefulWidget {
@@ -29,6 +61,7 @@ class OrdersQueueScreen extends StatefulWidget {
 
 class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
   OrdersQueueFilter _filter = OrdersQueueFilter.active;
+  HistoryStatusFilter _historySubFilter = HistoryStatusFilter.all;
 
   @override
   void initState() {
@@ -54,10 +87,10 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
   Widget build(BuildContext context) {
     final state = widget.state;
     final p = DriverPalette.of(context);
-    final historyOrders = <DeliveryOrder>[
-      ...state.completedOrders,
-      ...state.failedOrders,
-    ];
+    final historyOrders = deduplicateHistoryOrders(
+      completedOrders: state.completedOrders,
+      failedOrders: state.failedOrders,
+    );
 
     return Column(
       children: [
@@ -138,10 +171,11 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
 
   Widget _buildOffersList(BuildContext context, DriverState state) {
     if (state.incomingOffers.isEmpty) {
-      return _EmptyQueueState(
+      return const DriverEmptyState(
         icon: Icons.local_offer_outlined,
         title: 'No incoming offers right now',
         subtitle: 'Ready-for-dispatch orders from your store appear here instantly.',
+        scrollable: true,
       );
     }
     return ListView.separated(
@@ -152,6 +186,7 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
         final order = state.incomingOffers[idx];
         return _OrderCard(
           order: order,
+          pendingOfflineSync: state.hasPendingOfflineSync(order.id),
           trailingAction: Row(
             children: [
               Expanded(
@@ -189,10 +224,11 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
 
   Widget _buildActiveList(BuildContext context, DriverState state) {
     if (state.activeOrders.isEmpty) {
-      return _EmptyQueueState(
+      return const DriverEmptyState(
         icon: Icons.two_wheeler_outlined,
         title: 'No active deliveries',
         subtitle: 'Accepted orders appear here until doorstep handover is verified.',
+        scrollable: true,
       );
     }
     return ListView.separated(
@@ -203,6 +239,7 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
         final order = state.activeOrders[idx];
         return _OrderCard(
           order: order,
+          pendingOfflineSync: state.hasPendingOfflineSync(order.id),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => OrderExecutionScreen(
@@ -225,11 +262,12 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
       );
     }
     if (state.fleetTrips.isEmpty) {
-      return _EmptyQueueState(
+      return const DriverEmptyState(
         icon: Icons.local_shipping_outlined,
         title: 'No assigned fleet trips',
         subtitle:
             'Multi-stop warehouse replenishment and mixed fleet routes appear here.',
+        scrollable: true,
       );
     }
     return ListView.separated(
@@ -245,6 +283,7 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
               builder: (_) => FleetTripRunnerScreen(
                 state: state,
                 tripId: trip.id,
+                imagePickerHook: widget.imagePickerHook,
               ),
             ),
           ),
@@ -349,32 +388,100 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
     DriverState state,
     List<DeliveryOrder> history,
   ) {
+    final deliveredCount = history.where((o) => !o.isFailed).length;
+    final failedCount = history.where((o) => o.isFailed).length;
+    final filtered = switch (_historySubFilter) {
+      HistoryStatusFilter.all => history,
+      HistoryStatusFilter.delivered =>
+        history.where((o) => !o.isFailed).toList(),
+      HistoryStatusFilter.failed => history.where((o) => o.isFailed).toList(),
+    };
+
     if (history.isEmpty) {
-      return _EmptyQueueState(
+      return const DriverEmptyState(
         icon: Icons.history_rounded,
         title: 'No delivery history yet',
         subtitle: 'Completed and failed deliveries will be logged here.',
+        scrollable: true,
       );
     }
-    return ListView.separated(
-      padding: const EdgeInsets.all(16),
-      itemCount: history.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 12),
-      itemBuilder: (context, idx) {
-        final order = history[idx];
-        return _OrderCard(
-          order: order,
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => OrderExecutionScreen(
-                state: state,
-                orderId: order.id,
-                imagePickerHook: widget.imagePickerHook,
-              ),
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _FilterPill(
+                  key: const Key('history_subfilter_all'),
+                  label: 'All',
+                  count: history.length,
+                  selected: _historySubFilter == HistoryStatusFilter.all,
+                  onTap: () => setState(
+                    () => _historySubFilter = HistoryStatusFilter.all,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _FilterPill(
+                  key: const Key('history_subfilter_delivered'),
+                  label: 'Delivered',
+                  count: deliveredCount,
+                  selected: _historySubFilter == HistoryStatusFilter.delivered,
+                  onTap: () => setState(
+                    () => _historySubFilter = HistoryStatusFilter.delivered,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _FilterPill(
+                  key: const Key('history_subfilter_failed'),
+                  label: 'Failed',
+                  count: failedCount,
+                  selected: _historySubFilter == HistoryStatusFilter.failed,
+                  onTap: () => setState(
+                    () => _historySubFilter = HistoryStatusFilter.failed,
+                  ),
+                ),
+              ],
             ),
           ),
-        );
-      },
+        ),
+        Expanded(
+          child: filtered.isEmpty
+              ? DriverEmptyState(
+                  icon: Icons.history_rounded,
+                  title: _historySubFilter == HistoryStatusFilter.failed
+                      ? 'No failed deliveries'
+                      : 'No delivered orders yet',
+                  subtitle: _historySubFilter == HistoryStatusFilter.failed
+                      ? 'Great work — zero delivery failures logged.'
+                      : 'Completed deliveries will appear here.',
+                  scrollable: true,
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.all(16),
+                  itemCount: filtered.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (context, idx) {
+                    final order = filtered[idx];
+                    return _OrderCard(
+                      order: order,
+                      pendingOfflineSync: state.hasPendingOfflineSync(order.id),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => OrderExecutionScreen(
+                            state: state,
+                            orderId: order.id,
+                            imagePickerHook: widget.imagePickerHook,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }
@@ -449,15 +556,24 @@ class _OrderCard extends StatelessWidget {
     required this.order,
     required this.onTap,
     this.trailingAction,
+    this.pendingOfflineSync = false,
   });
 
   final DeliveryOrder order;
   final VoidCallback onTap;
   final Widget? trailingAction;
+  final bool pendingOfflineSync;
 
   @override
   Widget build(BuildContext context) {
     final p = DriverPalette.of(context);
+    final showPackingPill = order.isAssignedStage &&
+        !order.isOutForDelivery &&
+        !order.isArrived &&
+        !order.isDelivered &&
+        !order.isFailed &&
+        !order.packingReady;
+
     return InkWell(
       key: Key('order_card_${order.id}'),
       onTap: onTap,
@@ -490,6 +606,14 @@ class _OrderCard extends StatelessWidget {
                         ),
                       ),
                       OrderStatusPill(order: order),
+                      if (pendingOfflineSync)
+                        OfflinePendingSyncBadge(
+                          key: Key('offline_pending_sync_badge_${order.id}'),
+                        ),
+                      if (showPackingPill)
+                        PackingWaitingPill(
+                          key: Key('packing_not_ready_pill_${order.id}'),
+                        ),
                       if (order.deliverByTime != null &&
                           order.deliverByTime!.isNotEmpty)
                         DeliverByPill(
@@ -525,14 +649,36 @@ class _OrderCard extends StatelessWidget {
             if (order.isFailed &&
                 order.failureNote != null &&
                 order.failureNote!.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Reason: ${order.failureNote}',
-                style: TextStyle(
-                  fontFamily: DriverType.fontFamily,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: p.dangerInk,
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: p.dangerBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: DriverColors.danger.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline_rounded,
+                        size: 14, color: p.dangerInk),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Reason: ${order.failureNote}',
+                        style: TextStyle(
+                          fontFamily: DriverType.fontFamily,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: p.dangerInk,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -576,42 +722,6 @@ class _OrderCard extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _EmptyQueueState extends StatelessWidget {
-  const _EmptyQueueState({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = DriverPalette.of(context);
-    return ListView(
-      padding: const EdgeInsets.all(32),
-      children: [
-        const SizedBox(height: 40),
-        Icon(icon, size: 44, color: p.subtle),
-        const SizedBox(height: 12),
-        Text(
-          title,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 6),
-        Text(
-          subtitle,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-      ],
     );
   }
 }

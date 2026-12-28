@@ -6,7 +6,6 @@ import '../account/driver_account_screen.dart';
 import '../dispatch/dispatch_map_screen.dart';
 import '../earnings/earnings_cod_screen.dart';
 import '../fleet/fleet_trip_runner_screen.dart';
-import '../offers/incoming_offer_overlay.dart';
 import '../orders/order_execution_screen.dart';
 import '../orders/orders_queue_screen.dart';
 
@@ -80,6 +79,7 @@ class _DriverMainShellState extends State<DriverMainShell> {
           builder: (_) => FleetTripRunnerScreen(
             state: widget.state,
             tripId: targetTripId,
+            imagePickerHook: widget.imagePickerHook,
           ),
         ),
       );
@@ -125,11 +125,8 @@ class _DriverMainShellState extends State<DriverMainShell> {
       animation: state,
       builder: (context, _) {
         final driver = state.driver;
-        final offerAlert = state.activeOfferAlert;
 
-        return Stack(
-      children: [
-        Scaffold(
+        return Scaffold(
           backgroundColor: p.canvas,
           appBar: PreferredSize(
             preferredSize: const Size.fromHeight(96),
@@ -148,22 +145,32 @@ class _DriverMainShellState extends State<DriverMainShell> {
                     children: [
                       Row(
                         children: [
-                          // Driver Monogram Avatar
+                          // Driver Monogram Avatar (theme-aware container)
                           Container(
                             width: 40,
                             height: 40,
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
-                              color: DriverColors.inkLight,
+                              color: p.isDark
+                                  ? p.brandSoft
+                                  : DriverColors.inkLight,
                               borderRadius: BorderRadius.circular(12),
+                              border: p.isDark
+                                  ? Border.all(
+                                      color: DriverColors.brand
+                                          .withValues(alpha: 0.45),
+                                    )
+                                  : null,
                             ),
                             child: Text(
                               DriverType.initials(driver?.name ?? 'DP'),
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontFamily: DriverType.fontFamily,
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                                color: p.isDark
+                                    ? DriverColors.brandGlow
+                                    : Colors.white,
                               ),
                             ),
                           ),
@@ -397,20 +404,7 @@ class _DriverMainShellState extends State<DriverMainShell> {
               ),
             ),
           ),
-        ),
-
-        // Automatic Full-Screen 30s Incoming Offer Overlay
-        if (offerAlert != null)
-          Positioned.fill(
-            child: IncomingOfferOverlay(
-              order: offerAlert,
-              isBusy: state.isBusy,
-              onAccept: () => state.acceptOffer(offerAlert),
-              onDecline: () => state.declineOffer(offerAlert),
-            ),
-          ),
-      ],
-    );
+        );
       },
     );
   }

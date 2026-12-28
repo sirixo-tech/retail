@@ -211,6 +211,13 @@ class DriverAuthResult {
   }
 }
 
+/// Returns true when the server reports hardware GPS tracker telemetry as primary.
+/// Supports both `hardware_primary` and backend `FleetTelemetryProcessor` value `hardware_gps`.
+bool isHardwareGpsSource(String source) {
+  final normalized = source.trim().toLowerCase();
+  return normalized == 'hardware_primary' || normalized == 'hardware_gps';
+}
+
 class DriverProfile {
   const DriverProfile({
     required this.id,
@@ -238,6 +245,7 @@ class DriverProfile {
     this.gpsSource = 'phone_primary',
     this.hardwareDeviceActive = false,
     this.hardwareLastPingAt,
+    this.hasGpsTelemetry = false,
   });
 
   final String id;
@@ -265,9 +273,10 @@ class DriverProfile {
   final String gpsSource;
   final bool hardwareDeviceActive;
   final DateTime? hardwareLastPingAt;
+  final bool hasGpsTelemetry;
 
   bool get isHardwareGpsPrimary =>
-      hardwareDeviceActive && gpsSource == 'hardware_primary';
+      hardwareDeviceActive && isHardwareGpsSource(gpsSource);
 
   DriverProfile copyWith({
     String? name,
@@ -293,6 +302,7 @@ class DriverProfile {
     String? gpsSource,
     bool? hardwareDeviceActive,
     DateTime? hardwareLastPingAt,
+    bool? hasGpsTelemetry,
   }) {
     return DriverProfile(
       id: id,
@@ -320,6 +330,11 @@ class DriverProfile {
       gpsSource: gpsSource ?? this.gpsSource,
       hardwareDeviceActive: hardwareDeviceActive ?? this.hardwareDeviceActive,
       hardwareLastPingAt: hardwareLastPingAt ?? this.hardwareLastPingAt,
+      hasGpsTelemetry: hasGpsTelemetry ??
+          (this.hasGpsTelemetry ||
+              gpsSource != null ||
+              hardwareDeviceActive != null ||
+              hardwareLastPingAt != null),
     );
   }
 
@@ -328,6 +343,10 @@ class DriverProfile {
     final sLat = _asDouble(json['store_lat']);
     final sLng = _asDouble(json['store_lng']);
     final gpsMap = _asMap(json['gps']);
+    final hasGps = json.containsKey('gps_source') ||
+        json.containsKey('hardware_device_active') ||
+        json.containsKey('hardware_last_ping_at') ||
+        gpsMap.isNotEmpty;
     return DriverProfile(
       id: _asString(json['id']),
       userId: _asString(json['user_id']),
@@ -360,6 +379,7 @@ class DriverProfile {
       hardwareLastPingAt: parseServerDateTime(
         json['hardware_last_ping_at'] ?? gpsMap['hardware_last_ping_at'],
       ),
+      hasGpsTelemetry: hasGps,
     );
   }
 }
@@ -470,6 +490,7 @@ class DeliveryOrder {
     this.distanceKm,
     this.etaMinutes,
     this.deliverByTime,
+    this.packingReady = true,
     this.otpRequired = true,
     this.maskedCallingEnabled = false,
     bool? canCallCustomer,
@@ -515,6 +536,7 @@ class DeliveryOrder {
   final double? distanceKm;
   final int? etaMinutes;
   final String? deliverByTime;
+  final bool packingReady;
   final bool otpRequired;
   final bool maskedCallingEnabled;
   final bool canCallCustomer;
@@ -573,6 +595,31 @@ class DeliveryOrder {
 
   bool get isArrived => deliveryStatus == 'arrived' || status == 'arrived';
 
+  /// True while the order has not yet been picked up from the store so
+  /// Turn-by-Turn navigation routes the rider to the Store Pickup first.
+  bool get shouldNavigateToStore =>
+      isAssignedStage &&
+      !isOutForDelivery &&
+      !isArrived &&
+      !isDelivered &&
+      !isFailed;
+
+  double? get navigationTargetLat =>
+      shouldNavigateToStore ? (storeLat ?? latitude) : latitude;
+
+  double? get navigationTargetLng =>
+      shouldNavigateToStore ? (storeLng ?? longitude) : longitude;
+
+  String get navigationTargetAddress => shouldNavigateToStore
+      ? (storeAddress.isNotEmpty ? storeAddress : storeName)
+      : fullAddress;
+
+  String? get navigationTargetExplicitUrl =>
+      shouldNavigateToStore ? null : liveLocationUrl;
+
+  String get navigationButtonLabel =>
+      shouldNavigateToStore ? 'Navigate to Store' : 'Navigate to Customer';
+
   int get stageIndex {
     if (isDelivered) return 3;
     if (isArrived) return 2;
@@ -613,6 +660,7 @@ class DeliveryOrder {
     String? deliveryStaffId,
     String? deliveryStaffName,
     String? paymentStatus,
+    bool? packingReady,
     String? proofPhotoUrl,
     String? failureNote,
   }) {
@@ -650,6 +698,7 @@ class DeliveryOrder {
       distanceKm: distanceKm,
       etaMinutes: etaMinutes,
       deliverByTime: deliverByTime,
+      packingReady: packingReady ?? this.packingReady,
       otpRequired: otpRequired,
       maskedCallingEnabled: maskedCallingEnabled,
       canCallCustomer: canCallCustomer,
@@ -688,6 +737,10 @@ class DeliveryOrder {
         : defaultMaskedCallingEnabled;
     final rawStatus = _asString(json['status'], 'placed');
     final rawDeliveryStatus = _asString(json['delivery_status'], 'unassigned');
+    final packingReady = json.containsKey('packing_ready')
+        ? _asBool(json['packing_ready'], true)
+        : !const {'placed', 'confirmed', 'accepted', 'packing'}
+            .contains(rawStatus.toLowerCase());
     final isCallEligibleStage = rawStatus != 'delivered' &&
         rawDeliveryStatus != 'delivered' &&
         rawStatus != 'delivery_failed' &&
@@ -730,6 +783,7 @@ class DeliveryOrder {
       distanceKm: _asDouble(json['distance_km']),
       etaMinutes: json['eta_minutes'] != null ? _asInt(json['eta_minutes']) : null,
       deliverByTime: _asNullableString(json['deliver_by_time']),
+      packingReady: packingReady,
       otpRequired: otpReq,
       maskedCallingEnabled: maskedCalling,
       canCallCustomer: canCall,
@@ -840,6 +894,7 @@ class DriverStatistics {
   const DriverStatistics({
     this.avgEtaMinutes = 0,
     this.totalDeliveries = 0,
+    this.failedCount = 0,
     this.deliveredTodayCount = 0,
     this.assignedCount = 0,
     this.onRoadCount = 0,
@@ -857,6 +912,7 @@ class DriverStatistics {
 
   final int avgEtaMinutes;
   final int totalDeliveries;
+  final int failedCount;
   final int deliveredTodayCount;
   final int assignedCount;
   final int onRoadCount;
@@ -883,6 +939,7 @@ class DriverStatistics {
     return DriverStatistics(
       avgEtaMinutes: _asInt(json['avg_eta_minutes']),
       totalDeliveries: total,
+      failedCount: failedCount,
       deliveredTodayCount: _asInt(json['delivered_today_count']),
       assignedCount: _asInt(json['assigned_count']),
       onRoadCount: _asInt(json['on_road_count']),
@@ -939,7 +996,7 @@ class DriverFeed {
           ),
         )
         .toList();
-    final completed = _asList(json['completed_orders'])
+    final rawCompleted = _asList(json['completed_orders'])
         .map(
           (e) => DeliveryOrder.fromJson(
             _asMap(e),
@@ -956,7 +1013,8 @@ class DriverFeed {
         )
         .toList();
 
-    // Separate any failed deliveries returned inside active_orders cleanly.
+    // Separate failed deliveries cleanly and deduplicate across completed/failed buckets
+    // (defends against both newer and legacy servers!).
     final active = <DeliveryOrder>[];
     final failedById = <String, DeliveryOrder>{
       for (final f in explicitFailed) f.id: f,
@@ -969,12 +1027,21 @@ class DriverFeed {
       }
     }
 
+    final completedById = <String, DeliveryOrder>{};
+    for (final order in rawCompleted) {
+      if (order.isFailed) {
+        failedById.putIfAbsent(order.id, () => order);
+      } else if (!failedById.containsKey(order.id)) {
+        completedById[order.id] = order;
+      }
+    }
+
     return DriverFeed(
       authenticated: _asBool(json['authenticated'], true),
       driver: DriverProfile.fromJson(_asMap(json['driver'])),
       incomingOffers: offers,
       activeOrders: active,
-      completedOrders: completed,
+      completedOrders: completedById.values.toList(),
       failedOrders: failedById.values.toList(),
       statistics: DriverStatistics.fromJson(_asMap(json['statistics'])),
     );
@@ -1149,9 +1216,9 @@ class FleetTripStop {
     this.completedAt,
     this.delayReason,
     this.podPhotoUrl,
-    this.otpRequired = true,
+    bool? otpRequired,
     this.deliverByTime,
-  });
+  }) : otpRequired = otpRequired ?? (stopType == 'customer_order');
 
   final String id;
   final String tripId;
@@ -1227,9 +1294,10 @@ class FleetTripStop {
 
   factory FleetTripStop.fromJson(Map<String, dynamic> json) {
     final stopType = _asString(json['stop_type'], 'customer_order');
+    final defaultOtp = stopType == 'customer_order';
     final otpReq = json.containsKey('otp_required')
-        ? _asBool(json['otp_required'], true)
-        : true;
+        ? _asBool(json['otp_required'], defaultOtp)
+        : defaultOtp;
     return FleetTripStop(
       id: _asString(json['id']),
       tripId: _asString(json['trip_id']),
@@ -1308,7 +1376,7 @@ class FleetTrip {
       status == 'on_hold';
 
   bool get isHardwareGpsPrimary =>
-      hardwareDeviceActive && gpsSource == 'hardware_primary';
+      hardwareDeviceActive && isHardwareGpsSource(gpsSource);
 
   String? get effectiveDeliverByTime {
     if (deliverByTime != null && deliverByTime!.trim().isNotEmpty) {

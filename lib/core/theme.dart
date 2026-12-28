@@ -2,19 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'models.dart';
 
-/// Taza / SelfX warm delivery partner design tokens.
-/// Strict 4px / 8px spacing scale, high-legibility tabular numerals.
+/// SelfX Delivery Partner design tokens.
+/// Pure white light canvas (`#FFFFFF`), cool neutral surfaces (`#F5F6F8`),
+/// crisp `#E8EAED` borders, dark-espresso night riding theme, and tabular numerals.
 class DriverColors {
   DriverColors._();
 
-  // Light canvas & surfaces (Warm Taza Cream)
-  static const Color canvasLight = Color(0xFFFAF8F4);
+  // Light canvas & surfaces (Pure White + Cool Neutral)
+  static const Color canvasLight = Color(0xFFFFFFFF);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color surfaceSoftLight = Color(0xFFF3EFE8);
-  static const Color borderLight = Color(0xFFEAE3D8);
-  static const Color inkLight = Color(0xFF1F1712);
-  static const Color mutedLight = Color(0xFF78675B);
-  static const Color subtleLight = Color(0xFF9E8D80);
+  static const Color surfaceSoftLight = Color(0xFFF5F6F8);
+  static const Color borderLight = Color(0xFFE8EAED);
+  static const Color inkLight = Color(0xFF18181B);
+  static const Color mutedLight = Color(0xFF5F6672);
+  static const Color subtleLight = Color(0xFF8B929E);
 
   // Dark canvas & surfaces (Warm Deep Espresso)
   static const Color canvasDark = Color(0xFF14100D);
@@ -363,11 +364,39 @@ class DriverTheme {
       surfaceContainerHighest: DriverColors.surfaceSoftLight,
     );
 
+    final lightInputTheme = InputDecorationTheme(
+      filled: true,
+      fillColor: DriverColors.surfaceSoftLight,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderLight),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderLight),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.brand, width: 1.6),
+      ),
+      disabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderLight),
+      ),
+      hintStyle: const TextStyle(
+        fontFamily: fontFamily,
+        color: DriverColors.subtleLight,
+        fontSize: 14,
+      ),
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
       fontFamily: fontFamily,
       colorScheme: scheme,
+      canvasColor: DriverColors.surfaceLight,
       scaffoldBackgroundColor: DriverColors.canvasLight,
       textTheme: _textTheme(DriverColors.inkLight, DriverColors.mutedLight),
       appBarTheme: const AppBarTheme(
@@ -386,6 +415,7 @@ class DriverTheme {
       ),
       cardTheme: CardThemeData(
         color: DriverColors.surfaceLight,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
@@ -393,27 +423,83 @@ class DriverTheme {
           side: const BorderSide(color: DriverColors.borderLight, width: 1),
         ),
       ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: DriverColors.surfaceLight,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.borderLight),
+      inputDecorationTheme: lightInputTheme,
+      dialogTheme: DialogThemeData(
+        backgroundColor: DriverColors.surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: DriverColors.borderLight),
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.borderLight),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.brand, width: 1.6),
-        ),
-        hintStyle: const TextStyle(
+        titleTextStyle: const TextStyle(
           fontFamily: fontFamily,
-          color: DriverColors.subtleLight,
-          fontSize: 14,
+          fontSize: 18,
+          fontWeight: FontWeight.w800,
+          color: DriverColors.inkLight,
         ),
+        contentTextStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14,
+          fontWeight: FontWeight.w400,
+          color: DriverColors.mutedLight,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: DriverColors.surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: DriverColors.borderLight),
+        ),
+        textStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: DriverColors.inkLight,
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: DriverColors.inkLight,
+        ),
+        inputDecorationTheme: lightInputTheme,
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll(
+            DriverColors.surfaceLight,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(6),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: DriverColors.borderLight),
+            ),
+          ),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: DriverColors.surfaceLight,
+        modalBackgroundColor: DriverColors.surfaceLight,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: DriverColors.inkLight,
+        contentTextStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
+        ),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
@@ -477,11 +563,39 @@ class DriverTheme {
       surfaceContainerHighest: DriverColors.surfaceSoftDark,
     );
 
+    final darkInputTheme = InputDecorationTheme(
+      filled: true,
+      fillColor: DriverColors.surfaceSoftDark,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderDark),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderDark),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.brandGlow, width: 1.6),
+      ),
+      disabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: DriverColors.borderDark),
+      ),
+      hintStyle: const TextStyle(
+        fontFamily: fontFamily,
+        color: DriverColors.subtleDark,
+        fontSize: 14,
+      ),
+    );
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       fontFamily: fontFamily,
       colorScheme: scheme,
+      canvasColor: DriverColors.surfaceDark,
       scaffoldBackgroundColor: DriverColors.canvasDark,
       textTheme: _textTheme(DriverColors.inkDark, DriverColors.mutedDark),
       appBarTheme: const AppBarTheme(
@@ -500,6 +614,7 @@ class DriverTheme {
       ),
       cardTheme: CardThemeData(
         color: DriverColors.surfaceDark,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
@@ -507,26 +622,85 @@ class DriverTheme {
           side: const BorderSide(color: DriverColors.borderDark, width: 1),
         ),
       ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: DriverColors.surfaceSoftDark,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.borderDark),
+      inputDecorationTheme: darkInputTheme,
+      dialogTheme: DialogThemeData(
+        backgroundColor: DriverColors.surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        elevation: 8,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: DriverColors.borderDark),
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.borderDark),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: DriverColors.brandGlow, width: 1.6),
-        ),
-        hintStyle: const TextStyle(
+        titleTextStyle: const TextStyle(
           fontFamily: fontFamily,
-          color: DriverColors.subtleDark,
+          fontSize: 18,
+          fontWeight: FontWeight.w800,
+          color: DriverColors.inkDark,
+        ),
+        contentTextStyle: const TextStyle(
+          fontFamily: fontFamily,
           fontSize: 14,
+          fontWeight: FontWeight.w400,
+          color: DriverColors.mutedDark,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: DriverColors.surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: DriverColors.borderDark),
+        ),
+        textStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: DriverColors.inkDark,
+        ),
+      ),
+      dropdownMenuTheme: DropdownMenuThemeData(
+        textStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: DriverColors.inkDark,
+        ),
+        inputDecorationTheme: darkInputTheme,
+        menuStyle: MenuStyle(
+          backgroundColor: const WidgetStatePropertyAll(
+            DriverColors.surfaceDark,
+          ),
+          surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(6),
+          shape: WidgetStatePropertyAll(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: DriverColors.borderDark),
+            ),
+          ),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: DriverColors.surfaceDark,
+        modalBackgroundColor: DriverColors.surfaceDark,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: DriverColors.surfaceSoftDark,
+        contentTextStyle: const TextStyle(
+          fontFamily: fontFamily,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: DriverColors.inkDark,
+        ),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: DriverColors.borderDark),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(

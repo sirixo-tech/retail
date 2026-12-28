@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api_client.dart';
+import '../core/driver_error_humanizer.dart';
 import '../core/driver_observability.dart';
 import '../core/driver_push_service.dart';
 import '../core/location_service.dart';
@@ -128,6 +129,7 @@ class DriverState extends ChangeNotifier {
   );
 
   static const Duration _streamPingThrottle = Duration(seconds: 10);
+  static const Duration _stationaryKeepAliveInterval = Duration(seconds: 30);
 
   final DriverApiClient apiClient;
   final DriverLocationService _locationService;
@@ -158,6 +160,8 @@ class DriverState extends ChangeNotifier {
   bool _isSavingSettings = false;
   bool _isFlushingQueue = false;
   bool _sendingLocation = false;
+  bool _initiatingCall = false;
+  String? _callingOrderId;
   Future<void>? _refreshInFlight;
   String? _token;
   DateTime? _tokenIssuedAt;
@@ -196,9 +200,11 @@ class DriverState extends ChangeNotifier {
   List<FleetTrip> _fleetTrips = const [];
   bool _loadingFleetTrips = false;
   LedgerPage _ledgerPage = const LedgerPage();
+  bool _ledgerLoaded = false;
   String _ledgerFilter = 'all';
   bool _loadingLedger = false;
   bool _loadingMoreLedger = false;
+  final Set<String> _pendingSyncOrderIds = <String>{};
 
   // GPS & Offline Queue diagnostics
   DriverLocationFix? _lastLocationFix;
@@ -215,6 +221,7 @@ class DriverState extends ChangeNotifier {
   // Background timers & GPS stream
   Timer? _feedTimer;
   Timer? _gpsTimer;
+  Timer? _gpsKeepAliveTimer;
   Timer? _tokenRefreshTimer;
   StreamSubscription<DriverLocationFix>? _locationSub;
   bool _disposed = false;
@@ -260,7 +267,18 @@ class DriverState extends ChangeNotifier {
   bool get isTogglingDuty => _isTogglingDuty;
   bool get isSavingSettings => _isSavingSettings;
   bool get isFlushingQueue => _isFlushingQueue;
+  bool get isInitiatingCall => _initiatingCall;
+  bool isCallingOrder(String orderId) =>
+      _initiatingCall && _callingOrderId == orderId;
   bool get isLocationStreamActive => _locationSub != null;
+  bool get ledgerLoaded => _ledgerLoaded;
+  bool hasPendingOfflineSync(String orderId) =>
+      _pendingSyncOrderIds.contains(orderId) ||
+      _offlineQueue.items.any(
+        (a) =>
+            a.kind == 'order_status' &&
+            a.payload['order_id']?.toString() == orderId,
+      );
   String get serverBaseUrl => _serverBaseUrl;
   String get storeSlug => _storeSlug;
   bool get darkMode => _darkMode;
@@ -320,7 +338,7 @@ class DriverState extends ChangeNotifier {
   bool get hardwareDeviceActive => _hardwareDeviceActive;
   DateTime? get hardwareLastPingAt => _hardwareLastPingAt;
   bool get isHardwareGpsPrimary =>
-      _hardwareDeviceActive && _gpsSource == 'hardware_primary';
+      _hardwareDeviceActive && isHardwareGpsSource(_gpsSource);
   String get gpsSourceLabel {
     if (isHardwareGpsPrimary) return 'Vehicle GPS Active (Hardware)';
     if (_gpsSource == 'phone_fallback') return 'Phone GPS Fallback';
@@ -447,17 +465,29 @@ class DriverState extends ChangeNotifier {
     apiClient.configure(baseUrl: _serverBaseUrl, token: _token);
 
     await _offlineQueue.load();
+    _syncPendingOrderIdsFromQueue();
     await _pushService.initialize();
     await Future.wait([
       loadPortalAuthConfig(),
       loadMapsConfig(),
     ]);
 
-    if (isAuthenticated) {
+    if (isAuthenticated && !_isLoggingOut) {
       await _maybeRefreshToken();
-      await refreshFeed(silent: true);
+    }
+    if (isAuthenticated && !_isLoggingOut) {
+      final sessionOk = await verifySession();
+      if (sessionOk && isAuthenticated && !_isLoggingOut) {
+        await refreshFeed(silent: true);
+      }
+    }
+    if (isAuthenticated && !_isLoggingOut) {
       await loadFleetTrips(silent: true);
+    }
+    if (isAuthenticated && !_isLoggingOut) {
       await loadLedger(silent: true);
+    }
+    if (isAuthenticated && !_isLoggingOut) {
       _startBackgroundLoops();
       unawaited(_pushService.registerForAuthenticatedDriver(apiClient));
       unawaited(_pushService.flushPendingTapIfReady());
@@ -468,6 +498,56 @@ class DriverState extends ChangeNotifier {
 
     _initialized = true;
     _safeNotify();
+  }
+
+  /// Verifies the active driver session via `GET /driver-pwa/me`.
+  /// Logs out cleanly on 401 while keeping offline sessions alive on network errors.
+  Future<bool> verifySession() async {
+    if (!isAuthenticated || _isLoggingOut) return false;
+    try {
+      final me = await apiClient.getMe();
+      if (!isAuthenticated || _isLoggingOut) return false;
+      _driver = me;
+      _syncGpsSourceFromDriver(me);
+      _lastSyncOnline = true;
+      _safeNotify();
+      return true;
+    } on DriverApiException catch (e) {
+      if (e.statusCode == 401) {
+        await logout(showToast: false, revokeRemote: false);
+        return false;
+      }
+      if (e.isNetworkError) {
+        _lastSyncOnline = false;
+        _safeNotify();
+        return true;
+      }
+      return isAuthenticated && !_isLoggingOut;
+    } catch (_) {
+      return isAuthenticated && !_isLoggingOut;
+    }
+  }
+
+  /// Called when the app returns to foreground (`AppLifecycleState.resumed`).
+  Future<void> onAppResumed() async {
+    if (!isAuthenticated || _isLoggingOut) return;
+    final ok = await verifySession();
+    if (!ok || !isAuthenticated || _isLoggingOut) return;
+    await refreshFeed(silent: true);
+    if (isAuthenticated && !_isLoggingOut) {
+      _syncLocationTracking();
+    }
+  }
+
+  void _syncPendingOrderIdsFromQueue() {
+    _pendingSyncOrderIds
+      ..clear()
+      ..addAll(
+        _offlineQueue.items
+            .where((a) => a.kind == 'order_status')
+            .map((a) => a.payload['order_id']?.toString() ?? '')
+            .where((id) => id.isNotEmpty),
+      );
   }
 
   /// Updates server host/slug (F-07): gated to debug/flag, enforces HTTPS in release,
@@ -582,8 +662,9 @@ class DriverState extends ChangeNotifier {
       }
       return result;
     } on DriverApiException catch (e) {
-      _lastError = e.message;
-      DriverToast.error(e.message, title: 'OTP Request Failed');
+      final msg = DriverErrorHumanizer.humanize(e);
+      _lastError = msg;
+      DriverToast.error(msg, title: 'OTP Request Failed');
       return null;
     } finally {
       _isBusy = false;
@@ -607,8 +688,9 @@ class DriverState extends ChangeNotifier {
       await _completeSignIn(auth);
       return true;
     } on DriverApiException catch (e) {
-      _lastError = e.message;
-      DriverToast.error(e.message, title: 'Verification Failed');
+      final msg = DriverErrorHumanizer.humanize(e);
+      _lastError = msg;
+      DriverToast.error(msg, title: 'Verification Failed');
       return false;
     } finally {
       _isBusy = false;
@@ -632,8 +714,9 @@ class DriverState extends ChangeNotifier {
       await _completeSignIn(auth);
       return true;
     } on DriverApiException catch (e) {
-      _lastError = e.message;
-      DriverToast.error(e.message, title: 'Sign In Failed');
+      final msg = DriverErrorHumanizer.humanize(e);
+      _lastError = msg;
+      DriverToast.error(msg, title: 'Sign In Failed');
       return false;
     } finally {
       _isBusy = false;
@@ -703,9 +786,13 @@ class DriverState extends ChangeNotifier {
       _statistics = const DriverStatistics();
       _fleetTrips = const [];
       _ledgerPage = const LedgerPage();
+      _ledgerLoaded = false;
       _ledgerFilter = 'all';
       _loadingLedger = false;
       _loadingMoreLedger = false;
+      _pendingSyncOrderIds.clear();
+      _initiatingCall = false;
+      _callingOrderId = null;
       _selectedOrderId = null;
       _activeOfferAlert = null;
       _pendingNavigationOrderId = null;
@@ -811,21 +898,78 @@ class DriverState extends ChangeNotifier {
     }
     if (_locationSub != null || _gpsTimer != null) return;
 
-    final stream = _locationService.watchPositionStream();
-    if (stream != null) {
-      _locationSub = stream.listen(
-        _onLocationStreamFix,
-        onError: (Object _) {
-          // If OS stream fails (e.g. permission revoked or platform unsupported), fall back safely.
-          _locationSub?.cancel();
-          _locationSub = null;
-          _startFallbackGpsTimer();
-        },
-        cancelOnError: false,
-      );
-    } else {
+    if (!_tryAttachLocationStream()) {
       _startFallbackGpsTimer();
     }
+  }
+
+  bool _tryAttachLocationStream() {
+    final stream = _locationService.watchPositionStream();
+    if (stream == null) return false;
+    _gpsTimer?.cancel();
+    _gpsTimer = null;
+    _locationSub = stream.listen(
+      _onLocationStreamFix,
+      onError: (Object _) {
+        // If OS stream fails (e.g. permission denied or platform unsupported), fall back safely.
+        _locationSub?.cancel();
+        _locationSub = null;
+        _gpsKeepAliveTimer?.cancel();
+        _gpsKeepAliveTimer = null;
+        _startFallbackGpsTimer();
+      },
+      onDone: () {
+        _locationSub = null;
+        _gpsKeepAliveTimer?.cancel();
+        _gpsKeepAliveTimer = null;
+        if (enableTimers && isAuthenticated && !_isLoggingOut) {
+          final shouldTrack = isOnline ||
+              _activeOrders.isNotEmpty ||
+              activeFleetTrips.isNotEmpty;
+          if (shouldTrack) {
+            _startFallbackGpsTimer();
+          }
+        }
+      },
+      cancelOnError: false,
+    );
+    _startStationaryKeepAliveTimer();
+    return true;
+  }
+
+  void _startStationaryKeepAliveTimer() {
+    if (!enableTimers || _gpsKeepAliveTimer != null) return;
+    _gpsKeepAliveTimer = Timer.periodic(_stationaryKeepAliveInterval, (_) {
+      if (!isAuthenticated || _isLoggingOut || _locationSub == null) return;
+      final shouldTrack =
+          isOnline || _activeOrders.isNotEmpty || activeFleetTrips.isNotEmpty;
+      if (!shouldTrack) return;
+      final lastSent = _lastLocationSendAt;
+      final isStale = lastSent == null ||
+          DateTime.now().difference(lastSent) >= _stationaryKeepAliveInterval;
+      if (isStale) {
+        unawaited(_sendStationaryKeepAlive());
+      }
+    });
+  }
+
+  Future<void> _sendStationaryKeepAlive() async {
+    if (_sendingLocation || !isAuthenticated || _isLoggingOut) return;
+    final fresh = await _locationService.getCurrentFix();
+    final fix = fresh ?? _lastLocationFix;
+    if (fix == null) return;
+    await _transmitLocationFix(
+      DriverLocationFix(
+        lat: fix.lat,
+        lng: fix.lng,
+        heading: fix.heading,
+        speedKmh: fresh?.speedKmh ?? 0,
+        accuracyM: fix.accuracyM,
+        batteryPct: fix.batteryPct,
+        recordedAt: DateTime.now(),
+      ),
+      silent: true,
+    );
   }
 
   void _startFallbackGpsTimer() {
@@ -837,9 +981,23 @@ class DriverState extends ChangeNotifier {
       final shouldTrack =
           isOnline || _activeOrders.isNotEmpty || activeFleetTrips.isNotEmpty;
       if (shouldTrack) {
-        unawaited(sendLocationHeartbeatNow(silent: true));
+        unawaited(_fallbackHeartbeatAndMaybeUpgrade());
       }
     });
+  }
+
+  Future<void> _fallbackHeartbeatAndMaybeUpgrade() async {
+    final fix = await _locationService.getCurrentFix();
+    if (fix == null || !isAuthenticated || _isLoggingOut) return;
+    await _transmitLocationFix(fix, silent: true);
+    // Permission is now granted — upgrade back from fallback polling to real FGS/background stream!
+    if (_locationSub == null &&
+        _gpsTimer != null &&
+        enableTimers &&
+        isAuthenticated &&
+        !_isLoggingOut) {
+      _tryAttachLocationStream();
+    }
   }
 
   void _onLocationStreamFix(DriverLocationFix fix) {
@@ -860,6 +1018,8 @@ class DriverState extends ChangeNotifier {
     _locationSub = null;
     _gpsTimer?.cancel();
     _gpsTimer = null;
+    _gpsKeepAliveTimer?.cancel();
+    _gpsKeepAliveTimer = null;
   }
 
   void _stopBackgroundLoops() {
@@ -960,7 +1120,7 @@ class DriverState extends ChangeNotifier {
       _driver = feed.driver;
       _syncGpsSourceFromDriver(feed.driver);
       _incomingOffers = feed.incomingOffers;
-      _activeOrders = feed.activeOrders;
+      _activeOrders = _mergeOptimisticOfflineActiveOrders(feed.activeOrders);
       _completedOrders = feed.completedOrders;
       _failedOrders = feed.failedOrders;
       _statistics = feed.statistics;
@@ -993,16 +1153,77 @@ class DriverState extends ChangeNotifier {
         unawaited(flushOfflineQueue(silent: true));
       }
     } on DriverApiException catch (e) {
+      if (e.statusCode == 401) {
+        await logout(showToast: false, revokeRemote: false);
+        return;
+      }
       if (e.isNetworkError) {
         _lastSyncOnline = false;
       }
-      _lastError = e.message;
+      final friendly = DriverErrorHumanizer.humanize(e);
+      _lastError = friendly;
       if (!silent) {
-        DriverToast.error(e.message, title: 'Sync Error');
+        DriverToast.error(friendly, title: 'Sync Error');
       }
     } finally {
       _isRefreshingFeed = false;
       _safeNotify();
+    }
+  }
+
+  List<DeliveryOrder> _mergeOptimisticOfflineActiveOrders(
+    List<DeliveryOrder> serverActive,
+  ) {
+    final pendingByOrderId = <String, String>{};
+    for (final action in _offlineQueue.items) {
+      if (action.kind == 'order_status') {
+        final oid = action.payload['order_id']?.toString() ?? '';
+        final st = action.payload['status']?.toString() ?? '';
+        if (oid.isNotEmpty && st.isNotEmpty) {
+          pendingByOrderId[oid] = st;
+        }
+      }
+    }
+    if (pendingByOrderId.isEmpty) return serverActive;
+    final merged = <DeliveryOrder>[];
+    for (final order in serverActive) {
+      final pending = pendingByOrderId[order.id];
+      if (pending == null) {
+        merged.add(order);
+        continue;
+      }
+      if (pending == 'declined' || pending == 'failed') {
+        continue;
+      }
+      merged.add(_applyOptimisticStageToOrder(order, pending));
+    }
+    return merged;
+  }
+
+  DeliveryOrder _applyOptimisticStageToOrder(
+    DeliveryOrder order,
+    String status, {
+    String? note,
+  }) {
+    switch (status) {
+      case 'out_for_delivery':
+        return order.copyWith(
+          status: 'out_for_delivery',
+          deliveryStatus: 'out_for_delivery',
+        );
+      case 'arrived':
+        return order.copyWith(
+          status: 'arrived',
+          deliveryStatus: 'arrived',
+        );
+      case 'failed':
+        return order.copyWith(
+          status: 'delivery_failed',
+          deliveryStatus: 'failed',
+          failureNote: note ?? order.failureNote,
+        );
+      default:
+        return order;
     }
   }
 
@@ -1047,6 +1268,12 @@ class DriverState extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Auto-timeout local dismiss (snooze/hide popup) WITHOUT permanently calling
+  /// `POST /status` `'declined'`. Drivers can still claim the offer from Orders -> Offers.
+  void snoozeOfferOverlay(String orderId) {
+    dismissOfferOverlay(orderId);
+  }
+
   void previewOfferOverlay(DeliveryOrder order) {
     _dismissedOfferIds.remove(order.id);
     _activeOfferAlert = order;
@@ -1089,7 +1316,10 @@ class DriverState extends ChangeNotifier {
       }
       return true;
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Duty Update Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Duty Update Failed',
+      );
       return false;
     } finally {
       _isTogglingDuty = false;
@@ -1117,7 +1347,10 @@ class DriverState extends ChangeNotifier {
       await refreshFeed(silent: true);
       return true;
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Could Not Accept');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Could Not Accept',
+      );
       return false;
     } finally {
       _isBusy = false;
@@ -1145,7 +1378,7 @@ class DriverState extends ChangeNotifier {
         );
         await refreshFeed(silent: true);
       } on DriverApiException catch (e) {
-        DriverToast.error(e.message);
+        DriverToast.error(DriverErrorHumanizer.humanize(e));
         return false;
       }
     }
@@ -1219,6 +1452,39 @@ class DriverState extends ChangeNotifier {
             createdAt: DateTime.now().toUtc().toIso8601String(),
           ),
         );
+        _pendingSyncOrderIds.add(orderId);
+        // Optimistically update local order stage so rider cannot double-slide duplicate transitions.
+        if (status == 'declined') {
+          _activeOrders = _activeOrders.where((o) => o.id != orderId).toList();
+          if (_selectedOrderId == orderId) {
+            _selectedOrderId =
+                _activeOrders.isNotEmpty ? _activeOrders.first.id : null;
+          }
+        } else if (status == 'failed') {
+          DeliveryOrder? target;
+          _activeOrders = _activeOrders.where((o) {
+            if (o.id == orderId) {
+              target = _applyOptimisticStageToOrder(o, 'failed', note: note);
+              return false;
+            }
+            return true;
+          }).toList();
+          if (target != null) {
+            _failedOrders = [
+              target!,
+              ..._failedOrders.where((o) => o.id != orderId),
+            ];
+          }
+          if (_selectedOrderId == orderId) {
+            _selectedOrderId =
+                _activeOrders.isNotEmpty ? _activeOrders.first.id : null;
+          }
+        } else {
+          _activeOrders = _activeOrders.map((o) {
+            if (o.id != orderId) return o;
+            return _applyOptimisticStageToOrder(o, status, note: note);
+          }).toList();
+        }
         _lastSyncOnline = false;
         DriverToast.warning(
           'Offline — status update queued and will sync automatically',
@@ -1227,7 +1493,10 @@ class DriverState extends ChangeNotifier {
         _safeNotify();
         return true;
       }
-      DriverToast.error(e.message, title: 'Update Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Update Failed',
+      );
       return false;
     } finally {
       _isBusy = false;
@@ -1249,7 +1518,10 @@ class DriverState extends ChangeNotifier {
       DriverToast.success('Proof of delivery photo uploaded');
       return url;
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Photo Upload Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Photo Upload Failed',
+      );
       return null;
     }
   }
@@ -1264,7 +1536,12 @@ class DriverState extends ChangeNotifier {
       _safeNotify();
       return messages;
     } on DriverApiException catch (e) {
-      if (!silent) DriverToast.error(e.message, title: 'Chat Error');
+      if (!silent) {
+        DriverToast.error(
+          DriverErrorHumanizer.humanize(e),
+          title: 'Chat Error',
+        );
+      }
       return _messagesByOrder[orderId] ?? const [];
     }
   }
@@ -1278,18 +1555,33 @@ class DriverState extends ChangeNotifier {
       _safeNotify();
       return true;
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Message Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Message Failed',
+      );
       return false;
     }
   }
 
   /// Requests a masked branded call bridge/virtual number to call the customer.
+  /// Guarded with `_initiatingCall` to prevent duplicate Exotel/Twilio bridge calls on double-tap.
   Future<MaskedCallResult?> initiateMaskedCustomerCall(String orderId) async {
+    if (_initiatingCall) return null;
+    _initiatingCall = true;
+    _callingOrderId = orderId;
+    _safeNotify();
     try {
       return await apiClient.initiateMaskedCustomerCall(orderId);
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Call Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Call Failed',
+      );
       return null;
+    } finally {
+      _initiatingCall = false;
+      _callingOrderId = null;
+      _safeNotify();
     }
   }
 
@@ -1335,8 +1627,14 @@ class DriverState extends ChangeNotifier {
       } else {
         _ledgerPage = fetched;
       }
+      _ledgerLoaded = true;
     } on DriverApiException catch (e) {
-      if (!silent) DriverToast.error(e.message, title: 'Ledger Error');
+      if (!silent) {
+        DriverToast.error(
+          DriverErrorHumanizer.humanize(e),
+          title: 'Ledger Error',
+        );
+      }
     } finally {
       _loadingLedger = false;
       _loadingMoreLedger = false;
@@ -1358,7 +1656,12 @@ class DriverState extends ChangeNotifier {
       _syncGpsSourceFromFleetTrips(_fleetTrips);
       _syncLocationTracking();
     } on DriverApiException catch (e) {
-      if (!silent) DriverToast.error(e.message, title: 'Fleet Trips Error');
+      if (!silent) {
+        DriverToast.error(
+          DriverErrorHumanizer.humanize(e),
+          title: 'Fleet Trips Error',
+        );
+      }
     } finally {
       _loadingFleetTrips = false;
       _safeNotify();
@@ -1373,6 +1676,7 @@ class DriverState extends ChangeNotifier {
     required String status,
     String? podPhotoUrl,
     String? notes,
+    String? otp,
   }) async {
     _isBusy = true;
     _safeNotify();
@@ -1384,6 +1688,7 @@ class DriverState extends ChangeNotifier {
         status: status,
         podPhotoUrl: podPhotoUrl,
         notes: notes,
+        otp: otp,
         idempotencyKey: actionId,
       );
       _applyFleetStopUpdate(tripId, stopId, result);
@@ -1404,6 +1709,7 @@ class DriverState extends ChangeNotifier {
               'status': status,
               'pod_photo_url': podPhotoUrl,
               'notes': notes,
+              'otp': otp,
             },
             createdAt: DateTime.now().toUtc().toIso8601String(),
           ),
@@ -1416,7 +1722,10 @@ class DriverState extends ChangeNotifier {
         _safeNotify();
         return true;
       }
-      DriverToast.error(e.message, title: 'Fleet Stop Error');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Fleet Stop Error',
+      );
       return false;
     } finally {
       _isBusy = false;
@@ -1483,7 +1792,10 @@ class DriverState extends ChangeNotifier {
       );
       return true;
     } on DriverApiException catch (e) {
-      DriverToast.error(e.message, title: 'Save Failed');
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Save Failed',
+      );
       return false;
     } finally {
       _isSavingSettings = false;
@@ -1509,6 +1821,64 @@ class DriverState extends ChangeNotifier {
       _activeOfferAlert = null;
     }
     _safeNotify();
+  }
+
+  /// Persists `share_phone`, `notify_new_order`, or `notify_chat` immediately via
+  /// `PUT /driver-pwa/settings` using optimistic state + automatic rollback on error
+  /// so the next 10-second feed poll never reverts the driver's toggle.
+  Future<bool> updateAlertPreference({
+    bool? sharePhone,
+    bool? notifyNewOrder,
+    bool? notifyChat,
+  }) async {
+    final prev = _driver;
+    if (prev == null) return false;
+    final nextSharePhone = sharePhone ?? prev.sharePhone;
+    final nextNotifyNewOrder = notifyNewOrder ?? prev.notifyNewOrder;
+    final nextNotifyChat = notifyChat ?? prev.notifyChat;
+
+    // Optimistic update
+    _driver = prev.copyWith(
+      sharePhone: nextSharePhone,
+      notifyNewOrder: nextNotifyNewOrder,
+      notifyChat: nextNotifyChat,
+    );
+    if (!nextNotifyNewOrder) {
+      _activeOfferAlert = null;
+    }
+    _safeNotify();
+
+    try {
+      final saved = await apiClient.updateSettings(
+        DriverSettingsPayload(
+          sharePhone: nextSharePhone,
+          notifyNewOrder: nextNotifyNewOrder,
+          notifyChat: nextNotifyChat,
+          vehicleType: prev.vehicleType,
+          vehicleNumber: prev.vehicleNumber,
+          licenseNumber: prev.licenseNumber,
+          note: prev.note,
+        ),
+      );
+      if (_driver != null && !_isLoggingOut) {
+        _driver = _driver!.copyWith(
+          sharePhone: saved.sharePhone,
+          notifyNewOrder: saved.notifyNewOrder,
+          notifyChat: saved.notifyChat,
+        );
+      }
+      _safeNotify();
+      return true;
+    } on DriverApiException catch (e) {
+      // Rollback cleanly on failure
+      _driver = prev;
+      DriverToast.error(
+        DriverErrorHumanizer.humanize(e),
+        title: 'Preference Not Saved',
+      );
+      _safeNotify();
+      return false;
+    }
   }
 
   Future<DirectionsResult?> loadRouteDirections(DeliveryOrder order) async {
@@ -1560,6 +1930,12 @@ class DriverState extends ChangeNotifier {
   }
 
   void _syncGpsSourceFromDriver(DriverProfile profile) {
+    // Only overwrite GPS telemetry when the backend explicitly supplied GPS
+    // arbitration metadata on /feed (or hardware GPS is active) so older servers
+    // omitting driver.gps_source never flicker the badge every 10s.
+    if (!profile.hasGpsTelemetry && !profile.isHardwareGpsPrimary) {
+      return;
+    }
     _gpsSource = profile.gpsSource;
     _hardwareDeviceActive = profile.hardwareDeviceActive;
     if (profile.hardwareLastPingAt != null) {
@@ -1574,7 +1950,7 @@ class DriverState extends ChangeNotifier {
       if (!trip.isActive) continue;
       if (trip.isHardwareGpsPrimary ||
           trip.hardwareDeviceActive ||
-          trip.gpsSource != 'phone_primary' ||
+          (trip.gpsSource != 'phone_primary' && trip.gpsSource != 'driver_app') ||
           trip.hardwareLastPingAt != null) {
         _gpsSource = trip.gpsSource;
         _hardwareDeviceActive = trip.hardwareDeviceActive;
@@ -1586,6 +1962,7 @@ class DriverState extends ChangeNotifier {
             gpsSource: _gpsSource,
             hardwareDeviceActive: _hardwareDeviceActive,
             hardwareLastPingAt: _hardwareLastPingAt,
+            hasGpsTelemetry: true,
           );
         }
         return;
@@ -1689,7 +2066,10 @@ class DriverState extends ChangeNotifier {
         }
         _safeNotify();
       } else if (!silent) {
-        DriverToast.error(e.message, title: 'GPS Error');
+        DriverToast.error(
+          DriverErrorHumanizer.humanize(e),
+          title: 'GPS Error',
+        );
       }
       return false;
     } finally {
@@ -1711,6 +2091,7 @@ class DriverState extends ChangeNotifier {
     _safeNotify();
 
     var flushed = 0;
+    var flushedOrderStatuses = 0;
     final snapshot = List<QueuedAction>.from(_offlineQueue.items);
 
     try {
@@ -1742,6 +2123,7 @@ class DriverState extends ChangeNotifier {
                   (action.payload['cod_collected_paise'] as num?)?.toInt(),
               idempotencyKey: action.id,
             );
+            flushedOrderStatuses += 1;
           } else if (action.kind == 'fleet_stop_status') {
             final tripId = action.payload['trip_id'].toString();
             final stopId = action.payload['stop_id'].toString();
@@ -1751,6 +2133,7 @@ class DriverState extends ChangeNotifier {
               status: action.payload['status'].toString(),
               podPhotoUrl: action.payload['pod_photo_url']?.toString(),
               notes: action.payload['notes']?.toString(),
+              otp: action.payload['otp']?.toString(),
               idempotencyKey: action.id,
             );
             _applyFleetStopUpdate(tripId, stopId, res);
@@ -1758,6 +2141,7 @@ class DriverState extends ChangeNotifier {
 
           // Remove ONLY this specific succeeded action ID immediately.
           await _offlineQueue.remove(action.id);
+          _syncPendingOrderIdsFromQueue();
           flushed += 1;
           _lastSyncOnline = true;
         } on DriverApiException catch (e) {
@@ -1775,11 +2159,16 @@ class DriverState extends ChangeNotifier {
           } else {
             // Drop permanent non-retryable 4xx errors so queue never deadlocks.
             await _offlineQueue.remove(action.id);
+            _syncPendingOrderIdsFromQueue();
           }
         }
       }
     } finally {
       _isFlushingQueue = false;
+      _syncPendingOrderIdsFromQueue();
+      if (flushedOrderStatuses > 0 && isAuthenticated && !_isLoggingOut) {
+        unawaited(refreshFeed(silent: true));
+      }
       if (flushed > 0 && !silent) {
         DriverToast.success(
           'Synced $flushed queued ${flushed == 1 ? 'update' : 'updates'}',

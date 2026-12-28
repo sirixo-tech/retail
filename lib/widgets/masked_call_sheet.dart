@@ -18,6 +18,7 @@ Future<void> triggerMaskedCustomerCall(
   required DeliveryOrder order,
 }) async {
   if (!order.canCallCustomer) return;
+  if (state.isInitiatingCall) return;
 
   if (!order.shouldUseMaskedCalling) {
     if (order.customerPhone.isNotEmpty) {

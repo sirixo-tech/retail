@@ -126,12 +126,16 @@ class GeolocatorLocationService implements DriverLocationService {
         defaultTargetPlatform != TargetPlatform.iOS) {
       return null;
     }
-    try {
-      return Geolocator.getPositionStream(
-        locationSettings: buildBackgroundLocationSettings(),
-      ).map(_fromPosition);
-    } catch (_) {
-      return null;
+    return _permissionGatedPositionStream();
+  }
+
+  Stream<DriverLocationFix> _permissionGatedPositionStream() async* {
+    final ok = await ensurePermission();
+    if (!ok) {
+      throw StateError('location.permission_denied');
     }
+    yield* Geolocator.getPositionStream(
+      locationSettings: buildBackgroundLocationSettings(),
+    ).map(_fromPosition);
   }
 }

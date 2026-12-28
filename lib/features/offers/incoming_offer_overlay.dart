@@ -14,6 +14,7 @@ class IncomingOfferOverlay extends StatefulWidget {
     required this.order,
     required this.onAccept,
     required this.onDecline,
+    this.onTimeout,
     this.isBusy = false,
     this.durationSeconds = 30,
   });
@@ -21,6 +22,10 @@ class IncomingOfferOverlay extends StatefulWidget {
   final DeliveryOrder order;
   final VoidCallback onAccept;
   final VoidCallback onDecline;
+
+  /// Fired when the countdown hits 0s so auto-timeout dismisses locally (snooze)
+  /// without permanently sending `POST /status` `'declined'`.
+  final VoidCallback? onTimeout;
   final bool isBusy;
   final int durationSeconds;
 
@@ -59,7 +64,7 @@ class _IncomingOfferOverlayState extends State<IncomingOfferOverlay> {
       if (widget.isBusy) return;
       if (_remaining <= 1) {
         timer.cancel();
-        widget.onDecline();
+        (widget.onTimeout ?? widget.onDecline)();
       } else {
         setState(() => _remaining -= 1);
       }
@@ -81,7 +86,7 @@ class _IncomingOfferOverlayState extends State<IncomingOfferOverlay> {
 
     return Material(
       key: const Key('incoming_offer_overlay'),
-      color: DriverColors.inkLight.withValues(alpha: 0.86),
+      color: Colors.black.withValues(alpha: p.isDark ? 0.8 : 0.72),
       child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -215,7 +220,7 @@ class _IncomingOfferOverlayState extends State<IncomingOfferOverlay> {
                       child: Column(
                         children: [
                           _TimelinePoint(
-                            dotColor: DriverColors.inkLight,
+                            dotColor: p.ink,
                             tag: 'PICKUP',
                             title: widget.order.storeName,
                             subtitle: widget.order.storeAddress.isNotEmpty
@@ -272,7 +277,11 @@ class _IncomingOfferOverlayState extends State<IncomingOfferOverlay> {
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size.fromHeight(48),
                       ),
-                      child: const Text('Skip Order'),
+                      child: Text(
+                        widget.order.deliveryStaffId != null
+                            ? 'Decline'
+                            : 'Skip Order',
+                      ),
                     ),
                   ],
                 ),

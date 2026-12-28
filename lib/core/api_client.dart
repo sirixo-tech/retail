@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'driver_error_humanizer.dart';
 import 'models.dart';
 
 class DriverApiException implements Exception {
@@ -112,6 +113,7 @@ abstract class DriverApiClient {
     required String status,
     String? podPhotoUrl,
     String? notes,
+    String? otp,
     String? idempotencyKey,
   });
 
@@ -309,18 +311,23 @@ class DioDriverApiClient implements DriverApiClient {
       }
       if (isNet) {
         return const DriverApiException(
-          message: 'Unable to reach server. Check your internet connection.',
+          message: 'No internet connection. Check your signal and try again.',
           code: 'network.offline',
           isNetworkError: true,
         );
       }
       return DriverApiException(
-        message: error.message ?? 'Request failed.',
+        message: DriverErrorHumanizer.humanize(
+          error,
+          fallback: 'Request failed. Please try again.',
+        ),
         code: 'api.http_error',
         statusCode: status,
       );
     }
-    return DriverApiException(message: error.toString());
+    return DriverApiException(
+      message: DriverErrorHumanizer.humanize(error),
+    );
   }
 
   String? _extractFirstDetailMessage(dynamic details) {
@@ -760,6 +767,7 @@ class DioDriverApiClient implements DriverApiClient {
     required String status,
     String? podPhotoUrl,
     String? notes,
+    String? otp,
     String? idempotencyKey,
   }) {
     return _guard(() async {
@@ -770,6 +778,7 @@ class DioDriverApiClient implements DriverApiClient {
           if (podPhotoUrl != null && podPhotoUrl.trim().isNotEmpty)
             'pod_photo_url': podPhotoUrl.trim(),
           if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+          if (otp != null && otp.trim().isNotEmpty) 'otp': otp.trim(),
         },
         options: idempotencyKey != null && idempotencyKey.isNotEmpty
             ? Options(headers: {'Idempotency-Key': idempotencyKey})

@@ -210,6 +210,8 @@ class _FocusedOrderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = DriverPalette.of(context);
+    final isCalling = state.isCallingOrder(order.id);
+    final pendingSync = state.hasPendingOfflineSync(order.id);
 
     return Container(
       key: Key('dispatch_focused_card_${order.id}'),
@@ -239,6 +241,10 @@ class _FocusedOrderCard extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleLarge,
                         ),
                         OrderStatusPill(order: order),
+                        if (pendingSync)
+                          OfflinePendingSyncBadge(
+                            key: Key('offline_pending_sync_badge_${order.id}'),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -311,8 +317,8 @@ class _FocusedOrderCard extends StatelessWidget {
                     Container(
                       width: 8,
                       height: 8,
-                      decoration: const BoxDecoration(
-                        color: DriverColors.inkLight,
+                      decoration: BoxDecoration(
+                        color: p.ink,
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -354,30 +360,43 @@ class _FocusedOrderCard extends StatelessWidget {
           ),
           const SizedBox(height: 12),
 
-          // Quick action strip: Navigate, Call, Chat, Details
+          // Stage-aware Turn-by-Turn Navigation CTA (Store Pickup vs Customer Dropoff)
+          OutlinedButton.icon(
+            key: const Key('dispatch_nav_btn'),
+            onPressed: () => DriverNavigationLauncher.launchTurnByTurn(
+              lat: order.navigationTargetLat,
+              lng: order.navigationTargetLng,
+              addressFallback: order.navigationTargetAddress,
+              explicitUrl: order.navigationTargetExplicitUrl,
+            ),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: DriverColors.brand,
+              backgroundColor: p.brandSoft,
+              side: BorderSide(
+                color: DriverColors.brand.withValues(alpha: 0.45),
+              ),
+              minimumSize: const Size.fromHeight(44),
+            ),
+            icon: Icon(
+              order.shouldNavigateToStore
+                  ? Icons.storefront_rounded
+                  : Icons.navigation_rounded,
+              size: 18,
+            ),
+            label: Text(order.navigationButtonLabel),
+          ),
+          const SizedBox(height: 8),
+
+          // Quick action strip: Call, Chat, Details
           Row(
             children: [
               Expanded(
                 child: _QuickActionBtn(
-                  key: const Key('dispatch_nav_btn'),
-                  icon: Icons.navigation_rounded,
-                  label: 'Navigate',
-                  highlight: true,
-                  onTap: () => DriverNavigationLauncher.launchTurnByTurn(
-                    lat: order.latitude,
-                    lng: order.longitude,
-                    addressFallback: order.fullAddress,
-                    explicitUrl: order.liveLocationUrl,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _QuickActionBtn(
                   key: const Key('dispatch_call_btn'),
                   icon: Icons.call_rounded,
-                  label: 'Call',
-                  onTap: order.canCallCustomer
+                  label: isCalling ? 'Calling...' : 'Call',
+                  isLoading: isCalling,
+                  onTap: (order.canCallCustomer && !isCalling)
                       ? () => triggerMaskedCustomerCall(
                             context,
                             state: state,
@@ -420,7 +439,7 @@ class _FocusedOrderCard extends StatelessWidget {
           ),
           const SizedBox(height: 14),
 
-          // Primary Stage CTA (Slide-to-Confirm -> OTP Handover Sheet)
+          // Primary Stage CTA (Packing Gate -> Slide-to-Confirm -> OTP / Contactless Handover Sheet)
           if (order.isArrived)
             FilledButton.icon(
               key: const Key('dispatch_complete_handover_btn'),
@@ -435,8 +454,21 @@ class _FocusedOrderCard extends StatelessWidget {
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(54),
               ),
-              icon: const Icon(Icons.verified_user_rounded, size: 20),
-              label: const Text('Complete Handover (OTP)'),
+              icon: Icon(
+                order.otpRequired
+                    ? Icons.verified_user_rounded
+                    : Icons.check_circle_outline_rounded,
+                size: 20,
+              ),
+              label: Text(
+                order.otpRequired
+                    ? (order.needsCodCollection
+                        ? 'Collect ${DriverType.money(order.cashToCollectPaise)} & Complete (OTP)'
+                        : 'Complete Handover (6-Digit OTP)')
+                    : (order.needsCodCollection
+                        ? 'Collect ${DriverType.money(order.cashToCollectPaise)} & Complete Delivery'
+                        : 'Complete Contactless Delivery'),
+              ),
             )
           else if (order.isOutForDelivery)
             SlideToConfirm(
@@ -449,10 +481,15 @@ class _FocusedOrderCard extends StatelessWidget {
               onConfirmed: () =>
                   state.updateOrderStatus(order.id, status: 'arrived'),
             )
+          else if (!order.packingReady)
+            PackingWaitingPill(
+              key: Key('dispatch_packing_not_ready_${order.id}'),
+              fullWidth: true,
+            )
           else
             SlideToConfirm(
               key: const Key('dispatch_slide_start'),
-              label: 'Slide to Start Delivery',
+              label: 'Slide to Pick Up Order',
               isLoading: state.isBusy,
               animateShimmer: state.enableTimers,
               hapticsEnabled: state.vibrationEnabled,
@@ -508,51 +545,55 @@ class _QuickActionBtn extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
-    this.highlight = false,
+    this.isLoading = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
-  final bool highlight;
+  final bool isLoading;
 
   @override
   Widget build(BuildContext context) {
     final p = DriverPalette.of(context);
-    final enabled = onTap != null;
+    final enabled = onTap != null && !isLoading;
     return InkWell(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       borderRadius: BorderRadius.circular(12),
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: highlight ? p.brandSoft : p.surfaceSoft,
+          color: p.surfaceSoft,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: highlight
-                ? DriverColors.brand.withValues(alpha: 0.4)
-                : p.border,
-          ),
+          border: Border.all(color: p.border),
         ),
         child: Column(
           children: [
-            Icon(
-              icon,
-              size: 18,
-              color: !enabled
-                  ? p.subtle
-                  : (highlight ? DriverColors.brand : p.ink),
-            ),
+            if (isLoading)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: DriverColors.brand,
+                ),
+              )
+            else
+              Icon(
+                icon,
+                size: 18,
+                color: !enabled ? p.subtle : p.ink,
+              ),
             const SizedBox(height: 4),
             Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontFamily: DriverType.fontFamily,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
-                color: !enabled
-                    ? p.subtle
-                    : (highlight ? DriverColors.brand : p.ink),
+                color: !enabled ? p.subtle : p.ink,
               ),
             ),
           ],

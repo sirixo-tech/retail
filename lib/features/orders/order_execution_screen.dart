@@ -6,6 +6,7 @@ import '../../core/navigation_launcher.dart';
 import '../../core/theme.dart';
 import '../../state/driver_state.dart';
 import '../../widgets/driver_badges.dart';
+import '../../widgets/driver_states.dart';
 import '../../widgets/driver_toast.dart';
 import '../../widgets/masked_call_sheet.dart';
 import '../../widgets/slide_to_confirm.dart';
@@ -42,9 +43,19 @@ class OrderExecutionScreen extends StatelessWidget {
           return Scaffold(
             backgroundColor: p.canvas,
             appBar: AppBar(title: const Text('Order Details')),
-            body: const Center(child: Text('Order is no longer in your feed.')),
+            body: DriverEmptyState(
+              icon: Icons.receipt_long_outlined,
+              title: 'Order no longer in your feed',
+              subtitle:
+                  'It may have been reassigned or completed. Return to Orders to refresh.',
+              actionLabel: 'Go Back',
+              onAction: () => Navigator.of(context).maybePop(),
+            ),
           );
         }
+
+        final isCalling = state.isCallingOrder(order.id);
+        final pendingSync = state.hasPendingOfflineSync(order.id);
 
         return Scaffold(
           backgroundColor: p.canvas,
@@ -58,22 +69,69 @@ class OrderExecutionScreen extends StatelessWidget {
             ],
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
             children: [
               // 4-Stage Visual Stepper
               _DeliveryStageStepper(order: order),
-              if (order.deliverByTime != null &&
-                  order.deliverByTime!.isNotEmpty) ...[
+              if (pendingSync ||
+                  (order.deliverByTime != null &&
+                      order.deliverByTime!.isNotEmpty) ||
+                  (order.isAssignedStage && !order.packingReady)) ...[
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 8,
                   runSpacing: 6,
                   children: [
-                    DeliverByPill(
-                      key: const Key('exec_deliver_by_pill'),
-                      deliverByTime: order.deliverByTime!,
-                    ),
+                    if (pendingSync)
+                      OfflinePendingSyncBadge(
+                        key: Key('offline_pending_sync_badge_${order.id}'),
+                      ),
+                    if (order.isAssignedStage && !order.packingReady)
+                      const PackingWaitingPill(
+                        key: Key('exec_packing_not_ready_pill'),
+                      ),
+                    if (order.deliverByTime != null &&
+                        order.deliverByTime!.isNotEmpty)
+                      DeliverByPill(
+                        key: const Key('exec_deliver_by_pill'),
+                        deliverByTime: order.deliverByTime!,
+                      ),
                   ],
+                ),
+              ],
+              if (order.isFailed &&
+                  order.failureNote != null &&
+                  order.failureNote!.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Container(
+                  key: const Key('exec_failure_reason_banner'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: p.dangerBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: DriverColors.danger.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.report_problem_rounded,
+                          size: 18, color: p.dangerInk),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Delivery failed: ${order.failureNote}',
+                          style: TextStyle(
+                            fontFamily: DriverType.fontFamily,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.dangerInk,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
               const SizedBox(height: 16),
@@ -236,35 +294,58 @@ class OrderExecutionScreen extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 14),
+                    // Stage-aware Turn-by-Turn Navigation (Store Pickup vs Customer Dropoff)
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        key: const Key('exec_navigate_btn'),
+                        onPressed: () =>
+                            DriverNavigationLauncher.launchTurnByTurn(
+                          lat: order.navigationTargetLat,
+                          lng: order.navigationTargetLng,
+                          addressFallback: order.navigationTargetAddress,
+                          explicitUrl: order.navigationTargetExplicitUrl,
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: DriverColors.brand,
+                          backgroundColor: p.brandSoft,
+                          side: BorderSide(
+                            color: DriverColors.brand.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        icon: Icon(
+                          order.shouldNavigateToStore
+                              ? Icons.storefront_rounded
+                              : Icons.navigation_rounded,
+                          size: 18,
+                        ),
+                        label: Text(order.navigationButtonLabel),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            key: const Key('exec_navigate_btn'),
-                            onPressed: () =>
-                                DriverNavigationLauncher.launchTurnByTurn(
-                              lat: order.latitude,
-                              lng: order.longitude,
-                              addressFallback: order.fullAddress,
-                              explicitUrl: order.liveLocationUrl,
-                            ),
-                            icon: const Icon(Icons.navigation_rounded, size: 17),
-                            label: const Text('Navigate'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
                             key: const Key('exec_call_btn'),
-                            onPressed: order.canCallCustomer
+                            onPressed: (order.canCallCustomer && !isCalling)
                                 ? () => triggerMaskedCustomerCall(
                                       context,
                                       state: state,
                                       order: order,
                                     )
                                 : null,
-                            icon: const Icon(Icons.call_rounded, size: 17),
-                            label: const Text('Call'),
+                            icon: isCalling
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: DriverColors.brand,
+                                    ),
+                                  )
+                                : const Icon(Icons.call_rounded, size: 17),
+                            label: Text(isCalling ? 'Calling...' : 'Call'),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -283,6 +364,27 @@ class OrderExecutionScreen extends StatelessWidget {
                         ),
                       ],
                     ),
+                    if (order.isDelivered && order.canCallCustomer) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Icon(Icons.schedule_rounded,
+                              size: 14, color: p.mintInk),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Post-delivery call window active via protected line',
+                              style: TextStyle(
+                                fontFamily: DriverType.fontFamily,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: p.mintInk,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -305,7 +407,7 @@ class OrderExecutionScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     _StopRow(
-                      dotColor: DriverColors.inkLight,
+                      dotColor: p.ink,
                       label: 'PICKUP STORE',
                       title: order.storeName,
                       address: order.storeAddress.isNotEmpty
@@ -498,7 +600,7 @@ class OrderExecutionScreen extends StatelessWidget {
               ],
             ],
           ),
-          bottomSheet: (order.isDelivered || order.isFailed)
+          bottomNavigationBar: (order.isDelivered || order.isFailed)
               ? null
               : Container(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
@@ -561,6 +663,13 @@ class OrderExecutionScreen extends StatelessWidget {
         hapticsEnabled: state.vibrationEnabled,
         icon: Icons.location_on_rounded,
         onConfirmed: () => state.updateOrderStatus(order.id, status: 'arrived'),
+      );
+    }
+
+    if (!order.packingReady) {
+      return const PackingWaitingPill(
+        key: Key('exec_packing_not_ready_banner'),
+        fullWidth: true,
       );
     }
 
@@ -1070,7 +1179,12 @@ class _DoorstepHandoverSheetState extends State<DoorstepHandoverSheet> {
                 SixDigitOtpField(
                   controller: _otpCtrl,
                   inputKey: const Key('handover_otp_input'),
+                  enabled: !_submitting,
                   onChanged: (_) => setState(() {}),
+                  onCompleted: (_) {
+                    FocusScope.of(context).unfocus();
+                    if (mounted) setState(() {});
+                  },
                 ),
                 const SizedBox(height: 16),
               ] else ...[

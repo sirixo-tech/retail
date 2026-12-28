@@ -5,13 +5,17 @@ import 'core/driver_observability.dart';
 import 'core/driver_push_service.dart';
 import 'core/theme.dart';
 import 'features/auth/driver_login_screen.dart';
+import 'features/offers/incoming_offer_overlay.dart';
 import 'features/orders/order_execution_screen.dart';
 import 'features/shell/driver_main_shell.dart';
 import 'state/driver_state.dart';
+import 'widgets/driver_states.dart';
 import 'widgets/driver_toast.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorWidget.builder = (FlutterErrorDetails details) =>
+      DriverRenderErrorFallback(details: details);
   DriverObservability.installGlobalHandlers();
   unawaited(DriverPushService.instance.initialize());
   runApp(const DriverApp());
@@ -35,7 +39,7 @@ class DriverApp extends StatefulWidget {
   State<DriverApp> createState() => _DriverAppState();
 }
 
-class _DriverAppState extends State<DriverApp> {
+class _DriverAppState extends State<DriverApp> with WidgetsBindingObserver {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final DriverState _state;
   late final bool _ownsState;
@@ -44,6 +48,7 @@ class _DriverAppState extends State<DriverApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsState = widget.initialState == null;
     _state = widget.initialState ??
         DriverState(
@@ -53,6 +58,13 @@ class _DriverAppState extends State<DriverApp> {
     _state.authRouteListenable.addListener(_onAuthRouteChanged);
     if (widget.autoInitialize && !_state.initialized) {
       _state.initialize();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_state.onAppResumed());
     }
   }
 
@@ -67,6 +79,7 @@ class _DriverAppState extends State<DriverApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _state.authRouteListenable.removeListener(_onAuthRouteChanged);
     if (_ownsState) {
       _state.dispose();
@@ -89,7 +102,12 @@ class _DriverAppState extends State<DriverApp> {
           themeMode: themeMode,
           builder: (context, child) {
             return DriverToastHost(
-              child: child ?? const SizedBox.shrink(),
+              child: Stack(
+                children: [
+                  child ?? const SizedBox.shrink(),
+                  _GlobalIncomingOfferHost(state: _state),
+                ],
+              ),
             );
           },
           home: ValueListenableBuilder<DriverAuthRouteState>(
@@ -106,6 +124,34 @@ class _DriverAppState extends State<DriverApp> {
               }
               return DriverLoginScreen(state: _state);
             },
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Root-level overlay host above the Navigator so Incoming Delivery Offer popups
+/// appear even while the driver is viewing OrderExecutionScreen or FleetTripRunnerScreen.
+class _GlobalIncomingOfferHost extends StatelessWidget {
+  const _GlobalIncomingOfferHost({required this.state});
+
+  final DriverState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: state,
+      builder: (context, _) {
+        final offerAlert = state.isAuthenticated ? state.activeOfferAlert : null;
+        if (offerAlert == null) return const SizedBox.shrink();
+        return Positioned.fill(
+          child: IncomingOfferOverlay(
+            order: offerAlert,
+            isBusy: state.isBusy,
+            onAccept: () => state.acceptOffer(offerAlert),
+            onDecline: () => state.declineOffer(offerAlert),
+            onTimeout: () => state.snoozeOfferOverlay(offerAlert.id),
           ),
         );
       },

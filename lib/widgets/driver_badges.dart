@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../core/models.dart';
@@ -136,7 +137,7 @@ class GpsSourceStatusChip extends StatelessWidget {
   final bool showSubtitle;
 
   bool get isHardwarePrimary =>
-      hardwareDeviceActive && gpsSource == 'hardware_primary';
+      hardwareDeviceActive && isHardwareGpsSource(gpsSource);
 
   bool get isPhoneFallback => !isHardwarePrimary && gpsSource == 'phone_fallback';
 
@@ -294,8 +295,125 @@ class DeliverByPill extends StatelessWidget {
   }
 }
 
-/// Crisp 6-digit OTP box display paired with a reliable numeric TextField
-/// so both human drivers and automated tests can type or paste 6 digits effortlessly.
+/// Pill shown on assigned orders whose items are still being packed at the store.
+class PackingWaitingPill extends StatelessWidget {
+  const PackingWaitingPill({
+    super.key,
+    this.fullWidth = false,
+  });
+
+  final bool fullWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DriverPalette.of(context);
+    if (fullWidth) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        decoration: BoxDecoration(
+          color: p.amberBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: DriverColors.amberBorder.withValues(alpha: 0.75),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.inventory_2_outlined, size: 18, color: p.amberInk),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Store is packing items...',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: DriverType.fontFamily,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: p.amberInk,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: p.amberBg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: DriverColors.amberBorder.withValues(alpha: 0.7),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.inventory_2_outlined, size: 12, color: p.amberInk),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              'Store is packing items...',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: DriverType.fontFamily,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                color: p.amberInk,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Badge displayed on orders whose status transition was optimistically updated offline.
+class OfflinePendingSyncBadge extends StatelessWidget {
+  const OfflinePendingSyncBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = DriverPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: p.amberBg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: DriverColors.amberBorder.withValues(alpha: 0.75),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.cloud_upload_outlined, size: 12, color: p.amberInk),
+          const SizedBox(width: 4),
+          Text(
+            'Offline · Pending Sync',
+            style: TextStyle(
+              fontFamily: DriverType.fontFamily,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              color: p.amberInk,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Clean single-surface 6-box OTP digit input backed by a transparent full-overlay
+/// interactive `TextField` supporting SMS autofill (`AutofillHints.oneTimeCode`),
+/// tap-anywhere focus, paste, backspace, blinking active cursor, and automatic
+/// `onCompleted` callback on the 6th digit.
 class SixDigitOtpField extends StatefulWidget {
   const SixDigitOtpField({
     super.key,
@@ -304,6 +422,7 @@ class SixDigitOtpField extends StatefulWidget {
     this.onChanged,
     this.onCompleted,
     this.autofocus = false,
+    this.enabled = true,
   });
 
   final TextEditingController controller;
@@ -311,6 +430,7 @@ class SixDigitOtpField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onCompleted;
   final bool autofocus;
+  final bool enabled;
 
   @override
   State<SixDigitOtpField> createState() => _SixDigitOtpFieldState();
@@ -318,12 +438,20 @@ class SixDigitOtpField extends StatefulWidget {
 
 class _SixDigitOtpFieldState extends State<SixDigitOtpField> {
   final FocusNode _focusNode = FocusNode();
+  Timer? _cursorTimer;
+  bool _cursorVisible = true;
+  String? _lastCompletedCode;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onTextChanged);
     _focusNode.addListener(_onFocusChange);
+    final initialDigits =
+        widget.controller.text.replaceAll(RegExp(r'\D'), '');
+    if (initialDigits.length == 6) {
+      _lastCompletedCode = initialDigits;
+    }
   }
 
   @override
@@ -337,96 +465,209 @@ class _SixDigitOtpFieldState extends State<SixDigitOtpField> {
 
   @override
   void dispose() {
+    _cursorTimer?.cancel();
     widget.controller.removeListener(_onTextChanged);
     _focusNode.removeListener(_onFocusChange);
     _focusNode.dispose();
     super.dispose();
   }
 
+  void _syncCursorBlinkTimer() {
+    final digits = widget.controller.text.replaceAll(RegExp(r'\D'), '');
+    final shouldBlink =
+        widget.enabled && _focusNode.hasFocus && digits.length < 6;
+    if (shouldBlink) {
+      if (_cursorTimer == null) {
+        _cursorVisible = true;
+        _cursorTimer = Timer.periodic(
+          const Duration(milliseconds: 530),
+          (_) {
+            if (!mounted) return;
+            setState(() => _cursorVisible = !_cursorVisible);
+          },
+        );
+      }
+    } else {
+      _cursorTimer?.cancel();
+      _cursorTimer = null;
+      _cursorVisible = true;
+    }
+  }
+
   void _onFocusChange() {
+    _syncCursorBlinkTimer();
     if (mounted) setState(() {});
   }
 
   void _onTextChanged() {
+    final digits = widget.controller.text.replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 6) {
+      _lastCompletedCode = null;
+    }
+    _syncCursorBlinkTimer();
     if (mounted) setState(() {});
+    if (digits.length == 6 && _lastCompletedCode != digits) {
+      _lastCompletedCode = digits;
+      final cb = widget.onCompleted;
+      if (cb != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _lastCompletedCode == digits) {
+            cb(digits);
+          }
+        });
+      }
+    }
+  }
+
+  void _focusAndPlaceCursorAtEnd() {
+    if (!widget.enabled) return;
+    _focusNode.requestFocus();
+    final len = widget.controller.text.length;
+    widget.controller.selection = TextSelection.collapsed(offset: len);
   }
 
   @override
   Widget build(BuildContext context) {
     final p = DriverPalette.of(context);
     final digits = widget.controller.text.replaceAll(RegExp(r'\D'), '');
+    final activeIdx = digits.length.clamp(0, 5);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        GestureDetector(
-          onTap: () => _focusNode.requestFocus(),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: List.generate(6, (idx) {
-              final hasChar = idx < digits.length;
-              final isCurrent = _focusNode.hasFocus && idx == digits.length.clamp(0, 5);
-              return Expanded(
-                child: Container(
-                  height: 52,
-                  margin: EdgeInsets.only(right: idx == 5 ? 0 : 8),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: hasChar ? p.brandSoft : p.surface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isCurrent || hasChar
-                          ? DriverColors.brand
-                          : p.border,
-                      width: isCurrent ? 2 : 1.2,
+    return Semantics(
+      label: '6-digit verification code input',
+      textField: true,
+      child: SizedBox(
+        height: 54,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            // Tactile 6-box visual layer
+            IgnorePointer(
+              child: Row(
+                children: List.generate(6, (idx) {
+                  final hasChar = idx < digits.length;
+                  final isCurrent = widget.enabled &&
+                      _focusNode.hasFocus &&
+                      idx == activeIdx;
+                  final showBlinkCursor =
+                      isCurrent && !hasChar && _cursorVisible;
+                  return Expanded(
+                    child: AnimatedContainer(
+                      key: Key('otp_box_$idx'),
+                      duration: const Duration(milliseconds: 140),
+                      height: 54,
+                      margin: EdgeInsets.only(right: idx == 5 ? 0 : 8),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: hasChar
+                            ? p.brandSoft
+                            : (isCurrent ? p.surface : p.surfaceSoft),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isCurrent
+                              ? DriverColors.brand
+                              : (hasChar
+                                  ? DriverColors.brand.withValues(alpha: 0.65)
+                                  : p.border),
+                          width: isCurrent ? 2 : 1.2,
+                        ),
+                        boxShadow: isCurrent
+                            ? [
+                                BoxShadow(
+                                  color: DriverColors.brand
+                                      .withValues(alpha: 0.14),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: hasChar
+                          ? Text(
+                              digits[idx],
+                              style: DriverType.tabular(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: p.ink,
+                              ),
+                            )
+                          : showBlinkCursor
+                              ? Container(
+                                  width: 2,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                    color: DriverColors.brand,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
                     ),
-                  ),
-                  child: Text(
-                    hasChar ? digits[idx] : '•',
-                    style: DriverType.tabular(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: hasChar ? p.ink : p.subtle,
-                    ),
+                  );
+                }),
+              ),
+            ),
+
+            // Transparent full-overlay interactive TextField (tap-anywhere focus, paste, autofill, backspace)
+            Positioned.fill(
+              child: Theme(
+                data: Theme.of(context).copyWith(
+                  textSelectionTheme: const TextSelectionThemeData(
+                    selectionColor: Colors.transparent,
+                    selectionHandleColor: Colors.transparent,
+                    cursorColor: Colors.transparent,
                   ),
                 ),
-              );
-            }),
-          ),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          key: widget.inputKey,
-          controller: widget.controller,
-          focusNode: _focusNode,
-          autofocus: widget.autofocus,
-          keyboardType: TextInputType.number,
-          textAlign: TextAlign.center,
-          maxLength: 6,
-          style: DriverType.tabular(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: p.ink,
-            letterSpacing: 6,
-          ),
-          inputFormatters: [
-            FilteringTextInputFormatter.digitsOnly,
-            LengthLimitingTextInputFormatter(6),
+                child: TextField(
+                  key: widget.inputKey,
+                  controller: widget.controller,
+                  focusNode: _focusNode,
+                  enabled: widget.enabled,
+                  autofocus: widget.autofocus,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.oneTimeCode],
+                  maxLength: 6,
+                  showCursor: false,
+                  cursorColor: Colors.transparent,
+                  enableInteractiveSelection: true,
+                  onTap: _focusAndPlaceCursorAtEnd,
+                  style: const TextStyle(
+                    color: Colors.transparent,
+                    fontSize: 18,
+                    letterSpacing: 16,
+                  ),
+                  buildCounter: (
+                    _, {
+                    required currentLength,
+                    required isFocused,
+                    required maxLength,
+                  }) =>
+                      null,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(6),
+                  ],
+                  decoration: const InputDecoration(
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    errorBorder: InputBorder.none,
+                    focusedErrorBorder: InputBorder.none,
+                    filled: false,
+                    fillColor: Colors.transparent,
+                    counterText: '',
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                  onChanged: (val) {
+                    final clean = val.replaceAll(RegExp(r'\D'), '');
+                    widget.onChanged?.call(clean);
+                  },
+                ),
+              ),
+            ),
           ],
-          decoration: const InputDecoration(
-            counterText: '',
-            hintText: 'Enter 6-digit OTP',
-            prefixIcon: Icon(Icons.pin_rounded, size: 18),
-            isDense: true,
-          ),
-          onChanged: (val) {
-            widget.onChanged?.call(val);
-            if (val.length == 6) {
-              widget.onCompleted?.call(val);
-            }
-          },
         ),
-      ],
+      ),
     );
   }
 }

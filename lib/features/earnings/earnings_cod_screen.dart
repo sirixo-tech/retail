@@ -41,7 +41,8 @@ class _EarningsCodScreenState extends State<EarningsCodScreen> {
   static const List<({String id, String label})> _ledgerFilters = [
     (id: 'all', label: 'All'),
     (id: 'delivery_fee', label: 'Delivery Fees'),
-    (id: 'cod_collected', label: 'COD'),
+    (id: 'cod', label: 'COD'),
+    (id: 'bonus', label: 'Tips / Bonus'),
     (id: 'payout', label: 'Payouts'),
   ];
 
@@ -76,10 +77,13 @@ class _EarningsCodScreenState extends State<EarningsCodScreen> {
     final state = widget.state;
     final stats = state.statistics;
     final ledger = state.ledgerPage;
-    final codCash = ledger.summary.codCashInHandPaise > 0
+    // Trust ledger.summary.codCashInHandPaise whenever ledger has loaded —
+    // including 0 after full remittance — never fall back to stale feed stats!
+    final codCash = state.ledgerLoaded
         ? ledger.summary.codCashInHandPaise
         : stats.codCashInHandPaise;
-    final totalEarned = ledger.summary.totalEarnedPaise > 0
+    final totalEarned = state.ledgerLoaded &&
+            (ledger.summary.totalEarnedPaise > 0 || stats.earningsPaise == 0)
         ? ledger.summary.totalEarnedPaise
         : stats.earningsPaise;
 
@@ -109,7 +113,9 @@ class _EarningsCodScreenState extends State<EarningsCodScreen> {
                   key: const Key('kpi_today_deliveries'),
                   label: "Today's Deliveries",
                   value: '${stats.deliveredTodayCount}',
-                  sublabel: '${stats.totalDeliveries} lifetime',
+                  sublabel: stats.failedCount > 0
+                      ? '${stats.totalDeliveries} done · ${stats.failedCount} failed'
+                      : '${stats.totalDeliveries} lifetime',
                   icon: Icons.check_circle_outline_rounded,
                   accent: DriverColors.mintBorder,
                 ),
@@ -576,6 +582,11 @@ class _LedgerRowCard extends StatelessWidget {
                 Icons.account_balance_rounded,
                 p.infoBg,
                 p.infoInk,
+              ),
+            'bonus' || 'incentive' => (
+                Icons.stars_rounded,
+                p.tealBg,
+                p.tealInk,
               ),
             _ => (
                 Icons.delivery_dining_rounded,
