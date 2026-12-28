@@ -12,11 +12,36 @@ import '../../widgets/pos_error_state.dart';
 /// (`GET /api/v1/public/apps/check-update`), SHA-256 verification, and `force_update` guard.
 class PosCheckUpdateModal extends StatefulWidget {
   final String apiBaseUrl;
+  final AppUpdateCheckResult? initialResult;
+  final InstalledAppInfo? initialInstalled;
 
   const PosCheckUpdateModal({
     super.key,
     required this.apiBaseUrl,
+    this.initialResult,
+    this.initialInstalled,
   });
+
+  /// Presents the OTA update modal with `barrierDismissible: !update.forceUpdate`
+  /// (and non-dismissible during live checks so a mandatory update can never be
+  /// bypassed by tapping outside the dialog or dragging a mobile bottom sheet).
+  static Future<void> show({
+    required BuildContext context,
+    required String apiBaseUrl,
+    AppUpdateCheckResult? update,
+    InstalledAppInfo? installed,
+  }) {
+    final dismissible = update != null ? !update.forceUpdate : false;
+    return PosModal.show<void>(
+      context: context,
+      barrierDismissible: dismissible,
+      builder: (_) => PosCheckUpdateModal(
+        apiBaseUrl: apiBaseUrl,
+        initialResult: update,
+        initialInstalled: installed,
+      ),
+    );
+  }
 
   @override
   State<PosCheckUpdateModal> createState() => _PosCheckUpdateModalState();
@@ -34,7 +59,18 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
   @override
   void initState() {
     super.initState();
-    _check();
+    _installed = widget.initialInstalled;
+    if (widget.initialResult != null) {
+      _result = widget.initialResult;
+      _checking = false;
+      if (_installed == null) {
+        AppUpdateService.getInstalledAppInfo().then((v) {
+          if (mounted) setState(() => _installed = v);
+        });
+      }
+    } else {
+      _check();
+    }
   }
 
   Future<void> _check() async {
@@ -77,6 +113,7 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
     try {
       final target = await AppUpdateService.downloadAndLaunchInstaller(
         res,
+        baseUrl: widget.apiBaseUrl,
         onProgress: (p) {
           if (mounted) setState(() => _downloadProgress = p);
         },
@@ -273,7 +310,11 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
           ],
         ),
       ),
-      footer: Row(
+      footer: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (!forceUpdate)
             OutlinedButton.icon(
@@ -281,8 +322,13 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
               icon: const Icon(Icons.refresh_rounded, size: 15),
               label: const Text('Re-check'),
             ),
-          const Spacer(),
-          if (updateAvailable && (_result?.hasInstallTarget ?? false))
+          if (updateAvailable && (_result?.hasInstallTarget ?? false)) ...[
+            if (!forceUpdate)
+              TextButton(
+                key: const ValueKey('update-later-btn'),
+                onPressed: _downloading ? null : () => Navigator.of(context).pop(),
+                child: const Text('Later'),
+              ),
             ElevatedButton.icon(
               onPressed: _downloading ? null : _downloadAndInstall,
               icon: const Icon(Icons.download_rounded, size: 16),
@@ -290,8 +336,8 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
                 _downloading ? 'Installing...' : 'Download & Install',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
-            )
-          else if (!forceUpdate)
+            ),
+          ] else if (!forceUpdate)
             ElevatedButton(
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('Close'),
@@ -300,7 +346,7 @@ class _PosCheckUpdateModalState extends State<PosCheckUpdateModal> {
       ),
     );
 
-    return forceUpdate ? PopScope(canPop: false, child: modal) : modal;
+    return PopScope(canPop: !forceUpdate, child: modal);
   }
 }
 

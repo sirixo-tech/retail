@@ -356,10 +356,12 @@ class _SoundsSettingsDrawerState extends State<SoundsSettingsDrawer> {
           TextButton.icon(
             onPressed: () => PosSoundService.playTest(effect, _cfg.soundVolume),
             icon: const Icon(Icons.play_arrow_rounded, size: 15),
-            label: const Text('Test', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+            label: const Text('Test', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
             style: TextButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: Size.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(0, 34),
+              visualDensity: VisualDensity.standard,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
           ),
           Switch(

@@ -176,10 +176,9 @@ class _PosSettingsScreenState extends State<PosSettingsScreen> {
   }
 
   Future<void> _openCheckUpdates() async {
-    await PosModal.show<void>(
+    await PosCheckUpdateModal.show(
       context: context,
-      barrierDismissible: true,
-      builder: (_) => PosCheckUpdateModal(apiBaseUrl: widget.session.baseUrl),
+      apiBaseUrl: widget.session.baseUrl,
     );
   }
 

@@ -33,11 +33,13 @@ Future<String> _computeFileSha256Hex(File file) async {
 
 Future<String> downloadAndLaunchInstallerImpl(
   AppUpdateCheckResult info, {
+  String? baseUrl,
   void Function(double progress)? onProgress,
   Dio? dio,
 }) async {
-  final rawUrl = info.downloadUrl?.trim() ?? '';
-  final storeUrl = info.storeUrl?.trim() ?? '';
+  final effectiveBase = baseUrl ?? info.baseUrl;
+  final rawUrl = resolveUpdateUrl(info.downloadUrl, baseUrl: effectiveBase);
+  final storeUrl = resolveUpdateUrl(info.storeUrl, baseUrl: effectiveBase);
 
   if (rawUrl.isEmpty) {
     if (storeUrl.isNotEmpty) {

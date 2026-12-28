@@ -11,15 +11,20 @@ import '../../reports/widgets/pos_report_shell.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 2: Stock Levels & Adjustments — Paginated stock table (All/In Stock/
-/// Low/Out/Negative tabs, Search, Sort), Reorder Point quick edit, and
-/// Update Stock Modal (3 modes: `waste`, `count`, `receive` strictly gated by
-/// `inventory.manual_receive` + FEFO batch selector).
+/// Module 2: Stock Levels & Adjustments — Strict Web Console parity:
+/// - Full-width paginated stock table (`PRODUCT / SKU`, `ON HAND`, `REORDER PT`, `VALUE`, `STATUS`, `ACTIONS`)
+/// - Hides `Negative` filter pill when `negativeCount == 0`
+/// - Category filter when categories exist in loaded items
+/// - Reactive search box (`onChanged` clears `X` immediately)
+/// - `Adjust` button (crisp height) + `History` button navigating to Stock Movements filtered by item
+/// - Update Stock Modal: Waste / Count / Manual Receive (completely HIDDEN when `!canManualReceive`),
+///   mandatory non-empty Audit Note, reorder-only updates, `counted_qty >= reserved` validation!
 class StockLevelsView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
   final String storeId;
   final String storeName;
+  final ValueChanged<Map<String, dynamic>>? onOpenItemHistory;
 
   const StockLevelsView({
     super.key,
@@ -27,6 +32,7 @@ class StockLevelsView extends StatefulWidget {
     required this.user,
     required this.storeId,
     required this.storeName,
+    this.onOpenItemHistory,
   });
 
   @override
@@ -42,6 +48,7 @@ class _StockLevelsViewState extends State<StockLevelsView> {
   int _lastPage = 1;
   int _total = 0;
   String _statusTab = 'all'; // all | in_stock | low | out | negative
+  String _categoryFilter = 'all';
   String _sort = 'name_asc';
 
   bool get _canAdjust => widget.user.can('inventory.adjust');
@@ -58,6 +65,7 @@ class _StockLevelsViewState extends State<StockLevelsView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.api != widget.api || oldWidget.storeId != widget.storeId) {
       _page = 1;
+      _categoryFilter = 'all';
       _load();
     }
   }
@@ -98,17 +106,33 @@ class _StockLevelsViewState extends State<StockLevelsView> {
     }
   }
 
+  List<String> get _categories {
+    final set = <String>{};
+    for (final it in _items) {
+      final cat = invStr(it['category'] ?? it['category_name'], fallback: '');
+      if (cat.isNotEmpty) set.add(cat);
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
   List<Map<String, dynamic>> get _filteredItems {
     final list = _items.where((it) {
       final onHand = invDouble(it['on_hand']);
       final reorder = invDouble(it['reorder_point']);
-      return switch (_statusTab) {
+      final statusOk = switch (_statusTab) {
         'in_stock' => onHand > 0.0001 && (reorder <= 0 || onHand > reorder),
         'low' => onHand > 0.0001 && reorder > 0 && onHand <= reorder,
-        'out' => onHand <= 0.0001 && onHand >= -0.0001,
+        'out' => onHand <= 0.0001,
         'negative' => onHand < -0.0001,
         _ => true,
       };
+      if (!statusOk) return false;
+      if (_categoryFilter != 'all') {
+        final cat = invStr(it['category'] ?? it['category_name'], fallback: '');
+        if (cat != _categoryFilter) return false;
+      }
+      return true;
     }).toList();
 
     list.sort((a, b) {
@@ -126,98 +150,6 @@ class _StockLevelsViewState extends State<StockLevelsView> {
       }
     });
     return list;
-  }
-
-  Future<void> _openQuickReorderModal(Map<String, dynamic> item) async {
-    final ctrl = TextEditingController(text: PosFormat.qty(invDouble(item['reorder_point'])));
-    bool saving = false;
-    String? err;
-    try {
-      final saved = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'REORDER THRESHOLD',
-            title: invStr(item['name']),
-            subtitle: 'SKU ${invStr(item['sku'])} · ${widget.storeName}',
-            icon: Icons.notifications_active_outlined,
-            maxWidth: 400,
-            maxHeight: 330,
-            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
-            body: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    key: const ValueKey('reorder-point-input'),
-                    controller: ctrl,
-                    autofocus: true,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Reorder Point Quantity *',
-                      helperText: 'Low-stock & PO reorder alerts trigger at or below this quantity.',
-                    ),
-                  ),
-                  if (err != null) ...[
-                    const SizedBox(height: 10),
-                    PosErrorBanner(message: err!),
-                  ],
-                ],
-              ),
-            ),
-            footer: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          final val = double.tryParse(ctrl.text.trim());
-                          if (val == null || val < 0) {
-                            setModal(() => err = 'Enter a non-negative reorder threshold.');
-                            return;
-                          }
-                          setModal(() {
-                            saving = true;
-                            err = null;
-                          });
-                          try {
-                            await widget.api.updateItemReorder(
-                              widget.storeId,
-                              invStr(item['id'], fallback: ''),
-                              {'reorder_point': val},
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModal(() {
-                                saving = false;
-                                err = humanizePosError(e);
-                              });
-                            }
-                          }
-                        },
-                  child: Text(saving ? 'Saving...' : 'Save Reorder Point'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-      if (saved == true) {
-        PosToast.success('Updated reorder point for ${invStr(item['name'])}.');
-        _load();
-      }
-    } finally {
-      ctrl.dispose();
-    }
   }
 
   Future<void> _scanToFilter() async {
@@ -248,6 +180,7 @@ class _StockLevelsViewState extends State<StockLevelsView> {
       final reorder = invDouble(it['reorder_point']);
       if (onHand < -0.0001) {
         neg++;
+        out++;
       } else if (onHand <= 0.0001) {
         out++;
       } else if (reorder > 0 && onHand <= reorder) {
@@ -257,6 +190,12 @@ class _StockLevelsViewState extends State<StockLevelsView> {
       }
     }
 
+    if (neg == 0 && _statusTab == 'negative') {
+      _statusTab = 'all';
+    }
+    final cats = _categories;
+    final effectiveCategory =
+        _categoryFilter == 'all' || cats.contains(_categoryFilter) ? _categoryFilter : 'all';
     final rows = _filteredItems;
 
     return RefreshIndicator(
@@ -312,71 +251,94 @@ class _StockLevelsViewState extends State<StockLevelsView> {
                         accent: PosTheme.rose,
                         onTap: () => setState(() => _statusTab = 'out'),
                       ),
-                      InvTabChip(
-                        key: const ValueKey('stock-tab-negative'),
-                        label: 'Negative',
-                        count: neg,
-                        active: _statusTab == 'negative',
-                        accent: PosTheme.rose,
-                        onTap: () => setState(() => _statusTab = 'negative'),
-                      ),
+                      if (neg > 0)
+                        InvTabChip(
+                          key: const ValueKey('stock-tab-negative'),
+                          label: 'Negative',
+                          count: neg,
+                          active: _statusTab == 'negative',
+                          accent: PosTheme.rose,
+                          onTap: () => setState(() => _statusTab = 'negative'),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      SizedBox(
-                        width: 280,
-                        child: TextField(
-                          key: const ValueKey('stock-levels-search'),
-                          controller: _searchCtrl,
-                          textInputAction: TextInputAction.search,
-                          onSubmitted: (_) {
-                            _page = 1;
-                            _load();
-                          },
-                          decoration: InputDecoration(
-                            hintText: 'Search name, SKU or barcode...',
-                            isDense: true,
-                            prefixIcon: const Icon(Icons.search_rounded, size: 17),
-                            suffixIcon: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_searchCtrl.text.isNotEmpty)
-                                  IconButton(
-                                    icon: const Icon(Icons.close_rounded, size: 16),
-                                    onPressed: () {
-                                      _searchCtrl.clear();
-                                      _page = 1;
-                                      _load();
-                                    },
-                                  ),
-                                IconButton(
-                                  tooltip: 'Scan barcode',
-                                  icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
-                                  onPressed: _scanToFilter,
+                  LayoutBuilder(
+                    builder: (ctx, box) {
+                      final searchW = box.maxWidth < 460 ? box.maxWidth : 280.0;
+                      return Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: searchW,
+                            child: TextField(
+                              key: const ValueKey('stock-levels-search'),
+                              controller: _searchCtrl,
+                              textInputAction: TextInputAction.search,
+                              onChanged: (_) => setState(() {}),
+                              onSubmitted: (_) {
+                                _page = 1;
+                                _load();
+                              },
+                              decoration: InputDecoration(
+                                hintText: 'Search name, SKU or barcode...',
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.search_rounded, size: 17),
+                                suffixIcon: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (_searchCtrl.text.isNotEmpty)
+                                      IconButton(
+                                        icon: const Icon(Icons.close_rounded, size: 16),
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() => _page = 1);
+                                          _load();
+                                        },
+                                      ),
+                                    IconButton(
+                                      tooltip: 'Scan barcode',
+                                      icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
+                                      onPressed: _scanToFilter,
+                                    ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                      PosReportFilterDropdown<String>(
-                        value: _sort,
-                        items: const [
-                          DropdownMenuItem(value: 'name_asc', child: Text('Sort: Name A–Z')),
-                          DropdownMenuItem(value: 'stock_asc', child: Text('Sort: Stock Low→High')),
-                          DropdownMenuItem(value: 'stock_desc', child: Text('Sort: Stock High→Low')),
-                          DropdownMenuItem(value: 'value_desc', child: Text('Sort: Value High→Low')),
+                          if (cats.isNotEmpty)
+                            PosReportFilterDropdown<String>(
+                              value: effectiveCategory,
+                              items: [
+                                const DropdownMenuItem(value: 'all', child: Text('All Categories')),
+                                ...cats.map(
+                                  (c) => DropdownMenuItem(
+                                    value: c,
+                                    child: Text(c, overflow: TextOverflow.ellipsis),
+                                  ),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _categoryFilter = v);
+                              },
+                            ),
+                          PosReportFilterDropdown<String>(
+                            value: _sort,
+                            items: const [
+                              DropdownMenuItem(value: 'name_asc', child: Text('Sort: Name A–Z')),
+                              DropdownMenuItem(value: 'stock_asc', child: Text('Sort: Stock Low→High')),
+                              DropdownMenuItem(value: 'stock_desc', child: Text('Sort: Stock High→Low')),
+                              DropdownMenuItem(value: 'value_desc', child: Text('Sort: Value High→Low')),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setState(() => _sort = v);
+                            },
+                          ),
                         ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _sort = v);
-                        },
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -398,154 +360,143 @@ class _StockLevelsViewState extends State<StockLevelsView> {
                 title: 'Inventory Stock Sheet (${rows.length})',
                 padding: EdgeInsets.zero,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: DataTable(
-                        headingRowHeight: 40,
-                        dataRowMinHeight: 48,
-                        dataRowMaxHeight: 60,
-                        headingRowColor: WidgetStatePropertyAll<Color>(
-                          PosTheme.mutedSurfaceOf(context),
-                        ),
-                        columns: const [
-                          DataColumn(label: Text('PRODUCT / SKU')),
-                          DataColumn(label: Text('ON HAND'), numeric: true),
-                          DataColumn(label: Text('REORDER PT'), numeric: true),
-                          DataColumn(label: Text('UNIT COST'), numeric: true),
-                          DataColumn(label: Text('STATUS')),
-                          DataColumn(label: Text('ACTIONS')),
-                        ],
-                        rows: rows.map((it) {
-                          final onHand = invDouble(it['on_hand']);
-                          final reorder = invDouble(it['reorder_point']);
-                          final costPaise = invInt(it['cost_paise']);
-                          final unit = invStr(it['unit_short'], fallback: 'pcs');
-                          final statusLabel = onHand < -0.0001
-                              ? 'Negative'
-                              : onHand <= 0.0001
-                                  ? 'Out of Stock'
-                                  : (reorder > 0 && onHand <= reorder)
-                                      ? 'Low Stock'
-                                      : 'In Stock';
-                          return DataRow(
-                            cells: [
-                              DataCell(
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 230),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        invStr(it['name']),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                      Text(
-                                        invStr(it['sku']),
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: PosTheme.mutedInkOf(context),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              DataCell(
-                                Text(
-                                  '${PosFormat.qty(onHand)} $unit',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    color: onHand <= 0
-                                        ? PosTheme.rose
-                                        : PosTheme.inkOf(context),
-                                  ),
-                                ),
-                              ),
-                              DataCell(
-                                InkWell(
-                                  onTap: _canAdjust ? () => _openQuickReorderModal(it) : null,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(PosFormat.qty(reorder)),
-                                      if (_canAdjust) ...[
-                                        const SizedBox(width: 4),
-                                        Icon(
-                                          Icons.edit_outlined,
-                                          size: 13,
-                                          color: PosTheme.mutedInkOf(context),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              DataCell(Text(PosFormat.inr(costPaise))),
-                              DataCell(InvStatusPill(label: statusLabel)),
-                              DataCell(
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
+                    InvFullWidthDataTable(
+                      minTableWidth: 780,
+                      columns: const [
+                        DataColumn(label: Text('PRODUCT / SKU')),
+                        DataColumn(label: Text('ON HAND'), numeric: true),
+                        DataColumn(label: Text('REORDER PT'), numeric: true),
+                        DataColumn(label: Text('VALUE'), numeric: true),
+                        DataColumn(label: Text('STATUS')),
+                        DataColumn(label: Text('ACTIONS')),
+                      ],
+                      rows: rows.map((it) {
+                        final onHand = invDouble(it['on_hand']);
+                        final reorder = invDouble(it['reorder_point']);
+                        final costPaise = invInt(it['cost_paise']);
+                        final valuePaise = (onHand * costPaise).round();
+                        final unit = invStr(it['unit_short'], fallback: 'pcs');
+                        final statusLabel = onHand < -0.0001
+                            ? 'Negative'
+                            : onHand <= 0.0001
+                                ? 'Out of Stock'
+                                : (reorder > 0 && onHand <= reorder)
+                                    ? 'Low Stock'
+                                    : 'In Stock';
+                        return DataRow(
+                          cells: [
+                            DataCell(
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 240),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (_canAdjust)
-                                      ElevatedButton.icon(
-                                        key: ValueKey('stock-adjust-btn-${invStr(it['sku'], fallback: '')}'),
-                                        onPressed: () async {
-                                          final updated = await showUpdateStockModal(
-                                            context: context,
-                                            api: widget.api,
-                                            storeId: widget.storeId,
-                                            storeName: widget.storeName,
-                                            item: it,
-                                            canManualReceive: _canManualReceive,
-                                          );
-                                          if (updated == true) _load();
-                                        },
-                                        icon: const Icon(Icons.tune_rounded, size: 14),
-                                        label: const Text('Adjust', style: TextStyle(fontSize: 11.5)),
-                                        style: ElevatedButton.styleFrom(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 6,
-                                          ),
-                                          minimumSize: Size.zero,
-                                        ),
-                                      )
-                                    else
-                                      Text(
-                                        'View only',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: PosTheme.mutedInkOf(context),
-                                        ),
+                                    Text(
+                                      invStr(it['name']),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
                                       ),
+                                    ),
+                                    Text(
+                                      invStr(it['sku']),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontFamily: 'monospace',
+                                        color: PosTheme.mutedInkOf(context),
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
-                            ],
-                          );
-                        }).toList(),
-                      ),
+                            ),
+                            DataCell(
+                              Text(
+                                '${PosFormat.qty(onHand)} $unit',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  color: onHand <= 0
+                                      ? PosTheme.rose
+                                      : PosTheme.inkOf(context),
+                                ),
+                              ),
+                            ),
+                            DataCell(Text('${PosFormat.qty(reorder)} $unit')),
+                            DataCell(
+                              Text(
+                                PosFormat.inr(valuePaise),
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: valuePaise < 0 ? PosTheme.rose : PosTheme.inkOf(context),
+                                ),
+                              ),
+                            ),
+                            DataCell(InvStatusPill(label: statusLabel)),
+                            DataCell(
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_canAdjust)
+                                    ElevatedButton.icon(
+                                      key: ValueKey('stock-adjust-btn-${invStr(it['sku'], fallback: '')}'),
+                                      onPressed: () async {
+                                        final updated = await showUpdateStockModal(
+                                          context: context,
+                                          api: widget.api,
+                                          storeId: widget.storeId,
+                                          storeName: widget.storeName,
+                                          item: it,
+                                          canManualReceive: _canManualReceive,
+                                        );
+                                        if (updated == true) _load();
+                                      },
+                                      icon: const Icon(Icons.tune_rounded, size: 14),
+                                      label: const Text('Adjust'),
+                                      style: invPrimaryButtonStyle(),
+                                    )
+                                  else
+                                    Text(
+                                      'View only',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: PosTheme.mutedInkOf(context),
+                                      ),
+                                    ),
+                                  if (widget.onOpenItemHistory != null) ...[
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      key: ValueKey('stock-history-btn-${invStr(it['sku'], fallback: '')}'),
+                                      tooltip: 'View Stock Movements History',
+                                      icon: const Icon(Icons.history_rounded, size: 18),
+                                      onPressed: () => widget.onOpenItemHistory!(it),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
                     ),
                     if (_lastPage > 1)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         child: Row(
                           children: [
-                            Text(
-                              'Page $_page of $_lastPage ($_total items)',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: PosTheme.mutedInkOf(context),
+                            Expanded(
+                              child: Text(
+                                'Page $_page of $_lastPage ($_total items)',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: PosTheme.mutedInkOf(context),
+                                ),
                               ),
                             ),
-                            const Spacer(),
                             IconButton(
                               onPressed: _page > 1
                                   ? () {
@@ -577,8 +528,8 @@ class _StockLevelsViewState extends State<StockLevelsView> {
   }
 }
 
-/// Reusable 3-mode Update Stock Modal (`waste`, `count`, `receive` strictly
-/// gated by `inventory.manual_receive` + FEFO batch selector).
+/// Web-exact Update Stock Modal (`waste`, `count`, and `receive` completely hidden
+/// when `!canManualReceive`; mandatory Audit Note; reorder-only updates; `counted >= reserved`).
 Future<bool?> showUpdateStockModal({
   required BuildContext context,
   required PosApiClient api,
@@ -654,12 +605,13 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
   final TextEditingController _reorderCtrl = TextEditingController();
 
   double get _currentOnHand => invDouble(widget.item['on_hand']);
+  double get _currentReserved => invDouble(widget.item['reserved']).clamp(0, double.infinity);
+  double get _currentReorder => invDouble(widget.item['reorder_point']);
   String get _unit => invStr(widget.item['unit_short'], fallback: 'pcs');
 
   @override
   void initState() {
     super.initState();
-    _reorderCtrl.text = PosFormat.qty(invDouble(widget.item['reorder_point']));
     _loadBatches();
   }
 
@@ -695,13 +647,7 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
   }
 
   void _switchMode(String next) {
-    if (next == 'receive' && !widget.canManualReceive) {
-      setState(() {
-        _error =
-            'Manual Receive requires inventory.manual_receive permission. Use a verified PO/GRN or transfer instead.';
-      });
-      return;
-    }
+    if (next == 'receive' && !widget.canManualReceive) return;
     setState(() {
       _mode = next;
       _reasonCode = _reasonsByMode[next]!.first.$1;
@@ -709,34 +655,74 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
     });
   }
 
-  double? _computedDelta() {
-    final v = double.tryParse(_qtyCtrl.text.trim());
-    if (v == null) return null;
-    if (_mode == 'waste') return -v.abs();
-    if (_mode == 'receive') return v.abs();
-    // count mode: exact counted quantity
-    return v - _currentOnHand;
+  ({double delta, double newOnHand}) _computePreview() {
+    final rawText = _qtyCtrl.text.trim();
+    if (rawText.isEmpty) {
+      return (delta: 0.0, newOnHand: _currentOnHand);
+    }
+    final v = double.tryParse(rawText);
+    if (v == null || v < 0) {
+      return (delta: 0.0, newOnHand: _currentOnHand);
+    }
+    if (_mode == 'waste') {
+      final d = -v.abs();
+      return (delta: d, newOnHand: _currentOnHand + d);
+    }
+    if (_mode == 'receive') {
+      final d = v.abs();
+      return (delta: d, newOnHand: _currentOnHand + d);
+    }
+    return (delta: v - _currentOnHand, newOnHand: v);
   }
 
   Future<void> _submit() async {
-    final rawQty = double.tryParse(_qtyCtrl.text.trim());
-    if (rawQty == null || (_mode != 'count' && rawQty <= 0) || (_mode == 'count' && rawQty < 0)) {
-      setState(() => _error = 'Enter a valid quantity.');
+    final qtyText = _qtyCtrl.text.trim();
+    final parsedQty = qtyText.isEmpty ? null : double.tryParse(qtyText);
+    final reorderText = _reorderCtrl.text.trim();
+    final parsedReorder = reorderText.isEmpty ? null : double.tryParse(reorderText);
+    final reorderChanged = parsedReorder != null &&
+        parsedReorder >= 0 &&
+        (parsedReorder - _currentReorder).abs() > 0.0001;
+
+    if (qtyText.isNotEmpty && (parsedQty == null || parsedQty < 0)) {
+      setState(() => _error = 'Enter a valid non-negative quantity.');
       return;
     }
-    final delta = _computedDelta() ?? 0;
-    if (delta > 0.0001 && !widget.canManualReceive) {
+    if (reorderText.isNotEmpty && (parsedReorder == null || parsedReorder < 0)) {
+      setState(() => _error = 'Enter a valid non-negative reorder level.');
+      return;
+    }
+
+    final preview = _computePreview();
+    if (_mode == 'count' &&
+        qtyText.isNotEmpty &&
+        preview.newOnHand + 0.0001 < _currentReserved) {
       setState(() {
         _error =
-            'Positive stock increases require inventory.manual_receive approval.';
+            'Counted quantity cannot be below reserved stock (${PosFormat.qty(_currentReserved)} $_unit).';
       });
       return;
     }
-    final reasonText = _noteCtrl.text.trim().isNotEmpty
-        ? _noteCtrl.text.trim()
-        : _reasonsByMode[_mode]!
-            .firstWhere((r) => r.$1 == _reasonCode, orElse: () => ('other', 'Adjustment'))
-            .$2;
+    if (preview.delta > 0.0001 && !widget.canManualReceive) {
+      setState(() {
+        _error = 'Positive stock adjustments require inventory.manual_receive permission.';
+      });
+      return;
+    }
+    if (preview.delta.abs() <= 0.0001 && !reorderChanged) {
+      setState(() => _error = 'Enter a quantity change or update the reorder level.');
+      return;
+    }
+
+    final trimmedNote = _noteCtrl.text.trim();
+    if (trimmedNote.isEmpty) {
+      setState(() {
+        _error = _mode == 'receive'
+            ? 'Invoice / reference reason is required for audited manual stock receipt.'
+            : 'A short reason note is required for the stock ledger audit trail.';
+      });
+      return;
+    }
 
     setState(() {
       _saving = true;
@@ -747,20 +733,17 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
         'store_item_id': invStr(widget.item['id'], fallback: ''),
         'adjustment_type': _mode,
         'reason_code': _reasonCode,
-        'reason': reasonText,
-        'notes': reasonText,
-        if (_mode == 'count') 'counted_qty': rawQty else 'qty_delta': delta,
+        'reason': trimmedNote,
+        'notes': trimmedNote,
+        'qty_delta': preview.delta,
+        if (_mode == 'count' && parsedQty != null) 'counted_qty': parsedQty,
         if (_selectedBatchId.isNotEmpty) 'batch_id': _selectedBatchId,
+        if (reorderChanged) 'reorder_point': parsedReorder,
       };
-      final parsedReorder = double.tryParse(_reorderCtrl.text.trim());
-      if (parsedReorder != null &&
-          (parsedReorder - invDouble(widget.item['reorder_point'])).abs() > 0.0001) {
-        payload['reorder_point'] = parsedReorder;
-      }
 
       await widget.api.createStockAdjustment(widget.storeId, payload);
       if (!mounted) return;
-      PosToast.success('Stock updated for ${invStr(widget.item['name'])}.');
+      PosToast.success('Updated stock for ${invStr(widget.item['name'])}.');
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;
@@ -773,143 +756,136 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
 
   @override
   Widget build(BuildContext context) {
-    final delta = _computedDelta();
-    final projected = delta == null ? null : _currentOnHand + delta;
-    final positiveBlocked = delta != null && delta > 0.0001 && !widget.canManualReceive;
+    final preview = _computePreview();
+    final positiveBlocked = preview.delta > 0.0001 && !widget.canManualReceive;
     final reasons = _reasonsByMode[_mode]!;
 
     return PosGradientModal(
-      eyebrow: 'STOCK ADJUSTMENT · ${widget.storeName.toUpperCase()}',
+      eyebrow: 'UPDATE STOCK · ${widget.storeName.toUpperCase()}',
       title: invStr(widget.item['name']),
-      subtitle: 'SKU ${invStr(widget.item['sku'])} · On hand: ${PosFormat.qty(_currentOnHand)} $_unit',
+      subtitle:
+          'Currently ${PosFormat.qty(_currentOnHand)} $_unit${_currentReserved > 0 ? ' · ${PosFormat.qty(_currentReserved)} $_unit reserved' : ''}',
       icon: Icons.tune_rounded,
       maxWidth: 520,
-      maxHeight: 640,
+      maxHeight: 650,
       onClose: _saving ? null : () => Navigator.of(context).pop(false),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 3 Mode Selector Cards
+            // Mode Tiles — Manual Receive is completely HIDDEN when !canManualReceive
             Row(
               children: [
                 _modeTile(
                   key: const ValueKey('adjust-mode-waste'),
                   mode: 'waste',
-                  label: 'Waste / Deduct',
+                  label: 'Waste / Damage',
                   icon: Icons.delete_sweep_outlined,
                   tone: PosTheme.rose,
-                  enabled: true,
                 ),
                 const SizedBox(width: 8),
                 _modeTile(
                   key: const ValueKey('adjust-mode-count'),
                   mode: 'count',
-                  label: 'Set Count',
+                  label: 'Count',
                   icon: Icons.fact_check_outlined,
                   tone: PosTheme.sky,
-                  enabled: true,
                 ),
-                const SizedBox(width: 8),
-                _modeTile(
-                  key: const ValueKey('adjust-mode-receive'),
-                  mode: 'receive',
-                  label: widget.canManualReceive ? 'Manual Receive' : 'Receive (Locked)',
-                  icon: widget.canManualReceive
-                      ? Icons.add_box_outlined
-                      : Icons.lock_outline_rounded,
-                  tone: PosTheme.emerald,
-                  enabled: widget.canManualReceive,
-                ),
+                if (widget.canManualReceive) ...[
+                  const SizedBox(width: 8),
+                  _modeTile(
+                    key: const ValueKey('adjust-mode-receive'),
+                    mode: 'receive',
+                    label: 'Manual Receive',
+                    icon: Icons.add_box_outlined,
+                    tone: PosTheme.emerald,
+                  ),
+                ],
               ],
             ),
-            if (!widget.canManualReceive) ...[
-              const SizedBox(height: 10),
-              Container(
-                key: const ValueKey('manual-receive-locked-notice'),
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                decoration: BoxDecoration(
-                  color: PosTheme.amberBgOf(context),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: PosTheme.amberBorderOf(context)),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.lock_outline_rounded, size: 15, color: PosTheme.amber),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Positive stock additions require inventory.manual_receive permission. Use a verified PO/GRN or transfer.',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: PosTheme.amber,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
             const SizedBox(height: 14),
-            TextField(
-              key: const ValueKey('adjust-qty-input'),
-              controller: _qtyCtrl,
-              autofocus: true,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                labelText: _mode == 'count'
-                    ? 'Exact Counted Qty ($_unit) *'
-                    : _mode == 'receive'
-                        ? 'Quantity to Add ($_unit) *'
-                        : 'Quantity to Deduct ($_unit) *',
-              ),
-            ),
-            if (projected != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: PosTheme.mutedSurfaceOf(context),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: PosTheme.borderOf(context)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final qtyField = TextField(
+                  key: const ValueKey('adjust-qty-input'),
+                  controller: _qtyCtrl,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => setState(() => _error = null),
+                  decoration: InputDecoration(
+                    labelText: _mode == 'count'
+                        ? 'Counted quantity ($_unit)'
+                        : _mode == 'receive'
+                            ? 'Quantity received ($_unit)'
+                            : 'Quantity removed ($_unit)',
+                    hintText: '0',
+                  ),
+                );
+                final reorderField = TextField(
+                  key: const ValueKey('adjust-reorder-input'),
+                  controller: _reorderCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  onChanged: (_) => setState(() => _error = null),
+                  decoration: InputDecoration(
+                    labelText: 'Reorder level ($_unit)',
+                    hintText: PosFormat.qty(_currentReorder),
+                  ),
+                );
+                if (box.maxWidth < 400) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      qtyField,
+                      const SizedBox(height: 10),
+                      reorderField,
+                    ],
+                  );
+                }
+                return Row(
                   children: [
-                    Text(
-                      'Delta: ${delta! >= 0 ? '+' : ''}${PosFormat.qty(delta)} $_unit',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: delta >= 0 ? PosTheme.emerald : PosTheme.rose,
-                      ),
-                    ),
-                    Text(
-                      'New On-Hand: ${PosFormat.qty(projected)} $_unit',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: PosTheme.inkOf(context),
-                      ),
-                    ),
+                    Expanded(child: qtyField),
+                    const SizedBox(width: 10),
+                    Expanded(child: reorderField),
                   ],
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              initialValue: _reasonCode,
-              decoration: const InputDecoration(labelText: 'Reason Code *'),
-              items: reasons
-                  .map((r) => DropdownMenuItem(value: r.$1, child: Text(r.$2)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) setState(() => _reasonCode = v);
+                );
               },
+            ),
+            const SizedBox(height: 12),
+            // Live Summary Strip (ON HAND / CHANGE / NEW ON HAND)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              decoration: BoxDecoration(
+                color: PosTheme.mutedSurfaceOf(context),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: PosTheme.borderOf(context)),
+              ),
+              child: Row(
+                children: [
+                  _summaryCell(
+                    context,
+                    'ON HAND',
+                    '${PosFormat.qty(_currentOnHand)} $_unit',
+                    _currentOnHand < 0 ? PosTheme.rose : PosTheme.inkOf(context),
+                  ),
+                  _summaryCell(
+                    context,
+                    'CHANGE',
+                    '${preview.delta > 0 ? '+' : ''}${PosFormat.qty(preview.delta)} $_unit',
+                    preview.delta > 0
+                        ? PosTheme.emerald
+                        : preview.delta < 0
+                            ? PosTheme.rose
+                            : PosTheme.mutedInkOf(context),
+                  ),
+                  _summaryCell(
+                    context,
+                    'NEW ON HAND',
+                    '${PosFormat.qty(preview.newOnHand)} $_unit',
+                    preview.newOnHand < 0 ? PosTheme.rose : PosTheme.inkOf(context),
+                  ),
+                ],
+              ),
             ),
             if (_batches.isNotEmpty || _loadingBatches) ...[
               const SizedBox(height: 12),
@@ -921,15 +897,15 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
                   key: const ValueKey('adjust-batch-dropdown'),
                   initialValue: _selectedBatchId,
                   decoration: const InputDecoration(
-                    labelText: 'FEFO Batch (Optional)',
-                    helperText: 'Select a batch to deduct directly from its lot balance.',
+                    labelText: 'Batch # (Optional)',
+                    helperText: 'Keeps batch ledger in sync.',
                   ),
                   items: [
-                    const DropdownMenuItem(value: '', child: Text('No specific batch (general stock)')),
+                    const DropdownMenuItem(value: '', child: Text('Auto / FEFO (No specific batch)')),
                     ..._batches.map((b) => DropdownMenuItem<String>(
                           value: invStr(b['id'], fallback: ''),
                           child: Text(
-                            '${invStr(b['batch_number'])} · Qty ${PosFormat.qty(invDouble(b['qty_remaining']))} · Exp ${invFormatDate(b['expiry_date'])}',
+                            '${invStr(b['batch_number'])} — ${PosFormat.qty(invDouble(b['qty_remaining']))} $_unit left${b['expiry_date'] != null ? ' · Exp ${invFormatDate(b['expiry_date'])}' : ''}',
                             overflow: TextOverflow.ellipsis,
                           ),
                         )),
@@ -938,20 +914,27 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
                 ),
             ],
             const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('adjust-note-input'),
-              controller: _noteCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Audit Note / Reason *',
-                hintText: 'e.g. Broken glass bottle in aisle 3',
-              ),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: _reasonCode,
+              decoration: const InputDecoration(labelText: 'Reason category'),
+              items: reasons
+                  .map((r) => DropdownMenuItem(value: r.$1, child: Text(r.$2)))
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _reasonCode = v);
+              },
             ),
             const SizedBox(height: 12),
             TextField(
-              controller: _reorderCtrl,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Reorder Point (Optional update)',
+              key: const ValueKey('adjust-note-input'),
+              controller: _noteCtrl,
+              onChanged: (_) => setState(() => _error = null),
+              decoration: InputDecoration(
+                labelText: 'Reason / Note *',
+                hintText: _mode == 'receive'
+                    ? 'Invoice number, supplier ref, or correction...'
+                    : 'Reason, damage note, or who counted...',
               ),
             ),
             if (_error != null) ...[
@@ -966,12 +949,14 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
         children: [
           TextButton(
             onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+            style: invTextButtonStyle(),
             child: const Text('Cancel'),
           ),
           const SizedBox(width: 8),
           ElevatedButton.icon(
             key: const ValueKey('adjust-submit-btn'),
             onPressed: _saving || positiveBlocked ? null : _submit,
+            style: invPrimaryButtonStyle(),
             icon: _saving
                 ? const SizedBox(
                     width: 14,
@@ -979,7 +964,31 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                   )
                 : const Icon(Icons.check_rounded, size: 16),
-            label: Text(_saving ? 'Saving...' : 'Apply Adjustment'),
+            label: Text(_saving ? 'Saving...' : 'Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryCell(BuildContext context, String label, String val, Color tone) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              color: PosTheme.mutedInkOf(context),
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            val,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: tone),
           ),
         ],
       ),
@@ -992,7 +1001,6 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
     required String label,
     required IconData icon,
     required Color tone,
-    required bool enabled,
   }) {
     final active = _mode == mode;
     return Expanded(
@@ -1000,38 +1008,35 @@ class _UpdateStockModalContentState extends State<_UpdateStockModalContent> {
         key: key,
         onTap: () => _switchMode(mode),
         borderRadius: BorderRadius.circular(12),
-        child: Opacity(
-          opacity: enabled ? 1.0 : 0.55,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-            decoration: BoxDecoration(
-              color: active
-                  ? tone.withValues(alpha: PosTheme.isDark(context) ? 0.25 : 0.14)
-                  : PosTheme.mutedSurfaceOf(context),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: active ? tone : PosTheme.borderOf(context),
-                width: active ? 1.5 : 1,
-              ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          decoration: BoxDecoration(
+            color: active
+                ? tone.withValues(alpha: PosTheme.isDark(context) ? 0.25 : 0.14)
+                : PosTheme.mutedSurfaceOf(context),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: active ? tone : PosTheme.borderOf(context),
+              width: active ? 1.5 : 1,
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 18, color: active ? tone : PosTheme.mutedInkOf(context)),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    color: active ? tone : PosTheme.inkOf(context),
-                  ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 18, color: active ? tone : PosTheme.mutedInkOf(context)),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w800,
+                  color: active ? tone : PosTheme.inkOf(context),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

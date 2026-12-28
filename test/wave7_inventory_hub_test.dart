@@ -9,12 +9,16 @@ import 'package:pos_app/data/pos_api_client.dart';
 import 'package:pos_app/features/inventory/pos_inventory_hub_screen.dart';
 import 'package:pos_app/features/inventory/pos_inventory_models.dart';
 import 'package:pos_app/features/inventory/views/cycle_counts_view.dart';
+import 'package:pos_app/features/inventory/views/damages_returns_view.dart';
 import 'package:pos_app/features/inventory/views/expiry_batches_view.dart';
+import 'package:pos_app/features/inventory/views/opening_stock_view.dart';
 import 'package:pos_app/features/inventory/views/purchase_orders_view.dart';
 import 'package:pos_app/features/inventory/views/stock_levels_view.dart';
 import 'package:pos_app/features/inventory/views/stock_movements_view.dart';
 import 'package:pos_app/features/inventory/views/stock_transfers_view.dart';
 import 'package:pos_app/features/inventory/views/warehouses_view.dart';
+import 'package:pos_app/features/settings/account_modals.dart';
+import 'package:pos_app/services/app_update_service.dart';
 import 'package:pos_app/widgets/pos_error_state.dart';
 
 class _MockInventoryHttpAdapter implements HttpClientAdapter {
@@ -355,6 +359,107 @@ class _MockInventoryHttpAdapter implements HttpClientAdapter {
       };
     } else if (path.endsWith('/goods-receipts') && method == 'POST') {
       body = {'data': {'grn_id': 'grn-99', 'status': 'fully_received'}};
+    } else if (path.contains('/purchases/grn-by-qr/') && method == 'GET') {
+      body = {
+        'data': {
+          'purchase_order': {
+            'id': 'po-1',
+            'number': 'PO-2026-0041',
+            'status': 'sent',
+            'store_id': 'wh-1',
+            'supplier_id': 'sup-1',
+          },
+          'lines': [
+            {
+              'id': 'pol-1',
+              'store_item_id': 'item-1',
+              'product_name': 'Fresh Full Cream Milk 1L',
+              'sku': 'MILK-1L',
+              'qty': 20,
+              'received_qty': 0,
+              'remaining_qty': 20,
+              'cost_paise': 5800,
+            },
+          ],
+        },
+      };
+    } else if (path.endsWith('/procurement/return-replacements') &&
+        method == 'GET') {
+      body = {
+        'data': [
+          {
+            'id': 'ret-1',
+            'return_number': 'RET-2026-001',
+            'request_type': 'return',
+            'status': 'requested',
+            'item_name': 'Fresh Full Cream Milk 1L',
+            'sku': 'MILK-1L',
+            'supplier_name': 'Amul Dairy Distributors',
+            'qty': 2,
+            'total_paise': 11600,
+            'debit_note_number': 'DN-2026-01',
+            'reason': 'Damaged pack',
+            'created_at': '2026-12-26 10:00:00',
+          },
+          {
+            'id': 'ret-2',
+            'return_number': 'REP-2026-002',
+            'request_type': 'replacement',
+            'status': 'requested',
+            'item_name': 'Chakki Fresh Atta 5kg',
+            'sku': 'ATTA-5K',
+            'supplier_name': 'Amul Dairy Distributors',
+            'qty': 1,
+            'total_paise': 22000,
+            'reason': 'Torn bag',
+            'created_at': '2026-12-26 11:00:00',
+          },
+        ],
+      };
+    } else if (path.endsWith('/opening-stock/imports') && method == 'GET') {
+      body = {
+        'data': {
+          'locations': [
+            {
+              'id': 'wh-1',
+              'name': 'Central Warehouse',
+              'code': 'WH01',
+              'location_role': 'warehouse',
+            },
+          ],
+          'batch_tracking_enabled': true,
+          'imports': [
+            {
+              'id': 'imp-1',
+              'filename': 'opening-dec.xlsx',
+              'store_name': 'Central Warehouse',
+              'import_type': 'single',
+              'policy': 'all_or_nothing',
+              'total_rows': 10,
+              'imported_rows': 10,
+              'failed_rows': 0,
+              'total_qty': 120,
+              'status': 'completed',
+              'actor_name': 'Owner',
+              'created_at': '2026-12-26 09:00:00',
+            },
+          ],
+        },
+      };
+    } else if (path.contains('/opening-stock/imports/') &&
+        path.endsWith('/reverse') &&
+        method == 'POST') {
+      body = {'data': {'reversed_rows': 10}};
+    } else if (path.contains('/warehouse/checklists') && method == 'GET') {
+      body = {'data': []};
+    } else if (path.contains('/warehouse/checklists') && method == 'POST') {
+      body = {'data': {'id': 'chk-1'}};
+    } else if (path.contains('/warehouse/departments') && method == 'GET') {
+      body = {'data': []};
+    } else if (path.contains('/warehouse/routing') && method == 'GET') {
+      body = {'data': []};
+    } else if (path.contains('/warehouse/buckets') && method == 'GET') {
+      body = {'data': []};
     }
 
     return ResponseBody.fromString(
@@ -555,9 +660,11 @@ void main() {
       expect(find.byKey(const ValueKey('inv-nav-openingStock')), findsOneWidget);
       expect(find.byKey(const ValueKey('inv-nav-inventoryAnalytics')), findsOneWidget);
 
-      // Live dashboard loaded Smart Reorder Suggestions from mocked API
+      // Live dashboard loaded Smart Reorder Suggestions from mocked API with Web-exact labels
       expect(find.text('Fresh Full Cream Milk 1L'), findsAtLeastNWidgets(1));
-      expect(find.text('Create PO'), findsOneWidget);
+      expect(find.text('Create Draft PO'), findsOneWidget);
+      expect(find.text('PERISHABLE (CLASS 1)'), findsOneWidget);
+      expect(find.text('Locations'), findsOneWidget);
     });
 
     testWidgets('Mobile (< 900dp) shows categorized hub cards and navigates into focused module view', (tester) async {
@@ -650,16 +757,18 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Fresh Full Cream Milk 1L'), findsOneWidget);
+      // Web Console parity: VALUE column shown, Negative filter hidden when 0 negative items
+      expect(find.text('VALUE'), findsOneWidget);
+      expect(find.text('UNIT COST'), findsNothing);
+      expect(find.text('Negative'), findsNothing);
+
       await tester.tap(find.byKey(const ValueKey('stock-adjust-btn-MILK-1L')));
       await tester.pumpAndSettle();
 
-      // Receive mode is locked without inventory.manual_receive
-      expect(find.byKey(const ValueKey('manual-receive-locked-notice')), findsOneWidget);
-      expect(find.text('Receive (Locked)'), findsOneWidget);
-
-      await tester.tap(find.byKey(const ValueKey('adjust-mode-receive')));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('inventory.manual_receive'), findsAtLeastNWidgets(1));
+      // Web Console parity: Receive mode is completely HIDDEN without inventory.manual_receive
+      expect(find.byKey(const ValueKey('adjust-mode-receive')), findsNothing);
+      expect(find.byKey(const ValueKey('manual-receive-locked-notice')), findsNothing);
+      expect(find.text('Receive (Locked)'), findsNothing);
 
       // Waste deduction works and sends Idempotency-Key header
       await tester.tap(find.byKey(const ValueKey('adjust-mode-waste')));
@@ -895,6 +1004,410 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PosErrorState), findsOneWidget);
       expect(find.text('Warehouse Module Upgrade Required'), findsOneWidget);
+    });
+
+    testWidgets('ExpiryBatchesView Write-Off posts waste/expired to /adjustments and Add Batch starts blank', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _MockInventoryHttpAdapter();
+      final api = _makeApi(adapter);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: ExpiryBatchesView(
+              api: api,
+              user: owner,
+              storeId: 'st-1',
+              storeName: 'Main Retail Store',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Desktop renders full-width FEFO DataTable
+      expect(find.byType(DataTable), findsOneWidget);
+      expect(find.text('FEFO RANK'), findsOneWidget);
+
+      // Write-Off posts to /stores/st-1/adjustments with waste + expired
+      final writeOffBtn = find.byKey(const ValueKey('expiry-writeoff-btn-LOT-EXP-01'));
+      expect(writeOffBtn, findsOneWidget);
+      await tester.ensureVisible(writeOffBtn);
+      await tester.tap(writeOffBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('writeoff-confirm-btn')));
+      await tester.pumpAndSettle();
+
+      final adjReq = adapter.requests.firstWhere(
+        (r) => r.path.endsWith('/stores/st-1/adjustments') && r.method == 'POST',
+      );
+      final adjBody = adjReq.data as Map;
+      expect(adjBody['adjustment_type'], 'waste');
+      expect(adjBody['reason_code'], 'expired');
+      expect(adjBody['batch_id'], 'b-exp-1');
+
+      // Add Batch modal leaves Product, Mfg Date, and Expiry Date blank initially
+      await tester.tap(find.byKey(const ValueKey('expiry-add-batch-btn')));
+      await tester.pumpAndSettle();
+      final mfgField = tester.widget<TextField>(find.byKey(const ValueKey('expiry-add-mfg-input')));
+      final expField = tester.widget<TextField>(find.byKey(const ValueKey('expiry-add-exp-input')));
+      expect(mfgField.controller?.text ?? '', isEmpty);
+      expect(expField.controller?.text ?? '', isEmpty);
+    });
+
+    testWidgets('WarehousesView daily checklist submits checked key (never done) and excludes Cycle Count Check', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _MockInventoryHttpAdapter();
+      final api = _makeApi(adapter);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: WarehousesView(api: api, user: owner),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Warehouse card does NOT show invented Bins stat (shows Departments / Routed / Orders)
+      expect(find.text('Bins'), findsNothing);
+      expect(find.text('Departments'), findsAtLeastNWidgets(1));
+
+      // Open Checklists ops tab & submit checklist
+      final tab = find.byKey(const ValueKey('wh-ops-tab-checklists'));
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+
+      final logBtn = find.byKey(const ValueKey('wh-log-checklist-btn'));
+      await tester.ensureVisible(logBtn);
+      await tester.tap(logBtn);
+      await tester.pumpAndSettle();
+
+      // Cycle Count Check is removed
+      expect(find.text('Cycle Count Check'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('wh-checklist-submit-btn')));
+      await tester.pumpAndSettle();
+
+      final chkReq = adapter.requests.firstWhere(
+        (r) => r.path.contains('/warehouse/checklists') && r.method == 'POST',
+      );
+      final items = ((chkReq.data as Map)['items'] as List).cast<Map>();
+      expect(items, isNotEmpty);
+      for (final item in items) {
+        expect(item.containsKey('checked'), isTrue);
+        expect(item.containsKey('done'), isFalse);
+      }
+    });
+
+    testWidgets('PurchaseOrdersView enforces Web Console parity & single-call GRN post', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _MockInventoryHttpAdapter();
+      final api = _makeApi(adapter);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: PurchaseOrdersView(
+              api: api,
+              user: owner,
+              storeId: 'st-1',
+              storeName: 'Main Retail Store',
+              locations: locations,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Removed non-Web controls must not render
+      expect(find.text('3-Way Invoices'), findsNothing);
+      expect(find.text('Mark Sent'), findsNothing);
+      expect(find.text('GRN PDF'), findsNothing);
+      expect(find.text('PO PDF'), findsOneWidget);
+      expect(find.text('Cancel PO'), findsOneWidget);
+
+      // Receive GRN posts ONLY /goods-receipts ONCE (never calls /grn-by-qr/.../confirm)
+      await tester.tap(find.byKey(const ValueKey('po-grn-btn-PO-2026-0041')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('po-grn-submit-btn')));
+      await tester.pumpAndSettle();
+
+      final grnPosts = adapter.requests
+          .where((r) => r.path.contains('/purchases/po-1/goods-receipts') && r.method == 'POST')
+          .toList();
+      final qrConfirmPosts = adapter.requests
+          .where((r) => r.path.contains('/grn-by-qr/') && r.method == 'POST')
+          .toList();
+      expect(grnPosts.length, 1);
+      expect(qrConfirmPosts, isEmpty);
+    });
+
+    testWidgets('DamagesReturnsView strictly gates actions by request_type and hides Unit Cost input', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _MockInventoryHttpAdapter();
+      final api = _makeApi(adapter);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: DamagesReturnsView(
+              api: api,
+              user: owner,
+              storeId: 'st-1',
+              storeName: 'Main Retail Store',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // ret-1 is type=return -> ONLY Issue Debit Note (NOT Replacement Received), displays debit_note_number
+      expect(find.byKey(const ValueKey('dmg-dn-ret-1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('dmg-repl-ret-1')), findsNothing);
+      expect(find.textContaining('DN-2026-01'), findsOneWidget);
+
+      // ret-2 is type=replacement -> ONLY Replacement Received (NOT Issue Debit Note)
+      expect(find.byKey(const ValueKey('dmg-repl-ret-2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('dmg-dn-ret-2')), findsNothing);
+
+      // Create Damage modal omits Unit Cost (₹) input
+      await tester.tap(find.byKey(const ValueKey('damages-create-btn')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Unit Cost'), findsNothing);
+    });
+
+    testWidgets('OpeningStockView matches Web Bulk Excel Importer with blank Reverse reason >= 3 chars', (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final adapter = _MockInventoryHttpAdapter();
+      final api = _makeApi(adapter);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Scaffold(
+            body: OpeningStockView(
+              api: api,
+              user: owner,
+              storeId: 'wh-1',
+              storeName: 'Central Warehouse',
+              locations: locations,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Invented manual editor / CSV paste / Example .csv MUST be absent
+      expect(find.text('Opening Stock Editor'), findsNothing);
+      expect(find.text('Example .csv'), findsNothing);
+      expect(find.text('Dry-Run Pasted CSV'), findsNothing);
+
+      // Web Console Bulk Excel Importer controls MUST exist
+      expect(find.text('Download example (.xlsx)'), findsOneWidget);
+      expect(find.text('Expected file format'), findsOneWidget);
+      expect(find.text('Preview & Validate'), findsOneWidget);
+      expect(find.text('Import now'), findsOneWidget);
+      expect(find.text('Reset'), findsOneWidget);
+
+      // Reverse modal starts with blank reason and blocks submission until >= 3 chars
+      final revBtn = find.byKey(const ValueKey('opening-reverse-btn-imp-1'));
+      await tester.ensureVisible(revBtn);
+      await tester.tap(revBtn);
+      await tester.pumpAndSettle();
+
+      final reasonField = tester.widget<TextField>(
+        find.byKey(const ValueKey('opening-reverse-reason-field')),
+      );
+      expect(reasonField.controller?.text ?? '', isEmpty);
+
+      final confirmBtn0 = tester.widget<ElevatedButton>(
+        find.byKey(const ValueKey('opening-reverse-confirm-btn')),
+      );
+      expect(confirmBtn0.onPressed, isNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('opening-reverse-reason-field')),
+        'ab',
+      );
+      await tester.pump();
+      final confirmBtn2 = tester.widget<ElevatedButton>(
+        find.byKey(const ValueKey('opening-reverse-confirm-btn')),
+      );
+      expect(confirmBtn2.onPressed, isNull);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('opening-reverse-reason-field')),
+        'Wrong warehouse upload',
+      );
+      await tester.pump();
+      final confirmBtn3 = tester.widget<ElevatedButton>(
+        find.byKey(const ValueKey('opening-reverse-confirm-btn')),
+      );
+      expect(confirmBtn3.onPressed, isNotNull);
+    });
+  });
+
+  group('Track C — OTA Relative URL Resolution & Non-Dismissible Force Update Dialog', () {
+    test('resolveUpdateUrl & isAllowedUpdateUrl resolve relative server download URLs cleanly', () {
+      const apiBase = 'https://pos.selfx.in/api/v1';
+      final resolved = resolveUpdateUrl(
+        '/api/v1/app-updates/download/rel-123',
+        baseUrl: apiBase,
+      );
+      expect(resolved, 'https://pos.selfx.in/api/v1/app-updates/download/rel-123');
+      expect(
+        isAllowedUpdateUrl(
+          '/api/v1/app-updates/download/rel-123',
+          baseUrl: apiBase,
+        ),
+        isTrue,
+      );
+      expect(
+        isAllowedUpdateUrl('http://evil.example.com/app.apk', baseUrl: apiBase),
+        isFalse,
+      );
+
+      final parsed = AppUpdateCheckResult.fromApiJson(
+        {
+          'update_available': true,
+          'force_update': true,
+          'latest_version': '2.1.0',
+          'download_url': '/api/v1/app-updates/download/rel-123',
+        },
+        appKey: 'pos_app',
+        platform: 'android',
+        fallbackCurrentVersion: '2.0.0',
+        baseUrl: apiBase,
+      );
+      expect(
+        parsed.downloadUrl,
+        'https://pos.selfx.in/api/v1/app-updates/download/rel-123',
+      );
+      expect(parsed.forceUpdate, isTrue);
+    });
+
+    testWidgets('PosCheckUpdateModal hides Later button & blocks barrier dismiss when forceUpdate == true', (tester) async {
+      const forcedUpdate = AppUpdateCheckResult(
+        appKey: 'pos_app',
+        platform: 'android',
+        currentVersion: '2.0.0',
+        updateAvailable: true,
+        forceUpdate: true,
+        latestVersion: '2.2.0',
+        downloadUrl: 'https://pos.selfx.in/api/v1/app-updates/download/99',
+        baseUrl: 'https://pos.selfx.in/api/v1',
+      );
+      const installed = InstalledAppInfo(
+        appName: 'SelfX POS',
+        version: '2.0.0',
+        buildNumber: '1',
+        packageName: 'in.selfx.pos',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => PosCheckUpdateModal.show(
+                  context: ctx,
+                  apiBaseUrl: 'https://pos.selfx.in/api/v1',
+                  update: forcedUpdate,
+                  installed: installed,
+                ),
+                child: const Text('Open Forced Update'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Forced Update'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Required Update Available'), findsOneWidget);
+      expect(find.byKey(const ValueKey('update-later-btn')), findsNothing);
+
+      // Tapping outside barrier MUST NOT dismiss a forceUpdate dialog
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Required Update Available'), findsOneWidget);
+    });
+
+    testWidgets('PosCheckUpdateModal shows Later button when forceUpdate == false', (tester) async {
+      const optionalUpdate = AppUpdateCheckResult(
+        appKey: 'pos_app',
+        platform: 'android',
+        currentVersion: '2.0.0',
+        updateAvailable: true,
+        forceUpdate: false,
+        latestVersion: '2.1.0',
+        downloadUrl: 'https://pos.selfx.in/api/v1/app-updates/download/50',
+        baseUrl: 'https://pos.selfx.in/api/v1',
+      );
+      const installed = InstalledAppInfo(
+        appName: 'SelfX POS',
+        version: '2.0.0',
+        buildNumber: '1',
+        packageName: 'in.selfx.pos',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: PosTheme.light(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => PosCheckUpdateModal.show(
+                  context: ctx,
+                  apiBaseUrl: 'https://pos.selfx.in/api/v1',
+                  update: optionalUpdate,
+                  installed: installed,
+                ),
+                child: const Text('Open Optional Update'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Optional Update'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Version 2.1.0 is available'), findsOneWidget);
+      expect(find.byKey(const ValueKey('update-later-btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('update-later-btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Version 2.1.0 is available'), findsNothing);
     });
   });
 }

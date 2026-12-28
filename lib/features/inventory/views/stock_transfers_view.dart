@@ -11,10 +11,13 @@ import '../../pos/barcode_scanner_sheet.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 3: Stock Transfers — Full 6-stage transfer list, Create Transfer Request
-/// modal (destination, fleet vehicle, barcode-scannable line items), Stage Advance,
-/// Receive Quantities, Discrepancy Resolve, Cancel, Challan PDF download, and
-/// E-Way Bill JSON download & update.
+/// Module 6: Stock Transfers — Strict Web Console parity:
+/// - Stage filter tabs including `Partial` (`partially_received`) & `Closed` + Search bar
+/// - Create Transfer modal: auto-derived transfer type + `Mark urgent` checkbox +
+///   `Save as Draft first` toggle (NO invented Transfer Type dropdown, NO Driver Name input!)
+/// - Receive Goods enabled on both `in_transit` AND `partially_received` (NO invented Receiving/Variance Notes!)
+/// - Crisp 1-click confirmation dialog on Cancel (NO free-text Cancel reason modal!)
+/// - E-Way Bill modal includes `EWB Valid Until` (`eway_bill_valid_until`) & `Transporter GSTIN` (`transporter_id`)
 class StockTransfersView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
@@ -43,11 +46,14 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     ('approved', 'Approved'),
     ('picking', 'Picking'),
     ('in_transit', 'In Transit'),
-    ('received', 'Received'),
+    ('partially_received', 'Partial'),
     ('discrepancy_open', 'Discrepancy'),
+    ('received', 'Received'),
+    ('closed', 'Closed'),
     ('cancelled', 'Cancelled'),
   ];
 
+  final TextEditingController _searchCtrl = TextEditingController();
   bool _loading = true;
   Object? _error;
   String _stageFilter = 'all';
@@ -73,6 +79,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     if (oldWidget.api != widget.api || oldWidget.storeId != widget.storeId) {
       _load();
     }
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -105,6 +117,23 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     }
   }
 
+  String _deriveTransferType({
+    required String sourceId,
+    required String destId,
+    required List<Map<String, dynamic>> destOptions,
+    required bool isUrgent,
+  }) {
+    if (isUrgent) return 'emergency';
+    final fromLoc = widget.locations.where((l) => l.id == sourceId).firstOrNull;
+    final fromIsWh = fromLoc?.isWarehouse ?? false;
+    final destMatch = destOptions.where((d) => invStr(d['id'], fallback: '') == destId).firstOrNull;
+    final destRole = invStr(destMatch?['location_role'], fallback: 'store').toLowerCase();
+    final destIsWh = destRole == 'warehouse' || destRole == 'dark_store';
+    if (fromIsWh && !destIsWh) return 'replenishment';
+    if (!fromIsWh && destIsWh) return 'reverse_return';
+    return 'inter_store';
+  }
+
   Future<void> _openCreateTransferModal() async {
     String sourceId = widget.storeId;
     final destOptions = _destinations.isNotEmpty
@@ -117,9 +146,9 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             .map((d) => invStr(d['id'], fallback: ''))
             .firstOrNull ??
         '';
-    String transferType = 'replenishment';
+    bool isUrgent = false;
+    bool asDraft = false;
     String vehicleId = '';
-    final driverCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     final lines = <Map<String, dynamic>>[];
     List<Map<String, dynamic>> sourceItems = const [];
@@ -140,18 +169,25 @@ class _StockTransfersViewState extends State<StockTransfersView> {
       }
     }
 
-    try {
-      final created = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final created = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) {
             if (loadingItems && sourceItems.isEmpty && sourceId.isNotEmpty) {
               Future.microtask(() => loadSourceItems(sourceId, setModal));
             }
+            final derivedType = _deriveTransferType(
+              sourceId: sourceId,
+              destId: destId,
+              destOptions: destOptions,
+              isUrgent: isUrgent,
+            );
             return PosGradientModal(
               eyebrow: 'NEW INTER-LOCATION TRANSFER',
               title: 'Create Stock Transfer Request',
-              subtitle: 'Move inventory between warehouses & retail stores with full audit trail',
+              subtitle: 'Auto-type: ${derivedType.replaceAll('_', ' ').toUpperCase()}',
               icon: Icons.local_shipping_outlined,
               maxWidth: 600,
               maxHeight: 680,
@@ -161,109 +197,112 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: widget.locations.any((l) => l.id == sourceId)
-                                ? sourceId
-                                : null,
-                            decoration: const InputDecoration(labelText: 'Source Location *'),
-                            items: widget.locations
-                                .map((l) => DropdownMenuItem(
-                                      value: l.id,
-                                      child: Text(l.name, overflow: TextOverflow.ellipsis),
-                                    ))
-                                .toList(),
-                            onChanged: (v) {
-                              if (v == null) return;
-                              setModal(() {
-                                sourceId = v;
-                                lines.clear();
-                              });
-                              loadSourceItems(v, setModal);
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: destOptions.any((d) => invStr(d['id'], fallback: '') == destId)
-                                ? destId
-                                : null,
-                            decoration: const InputDecoration(labelText: 'Destination *'),
-                            items: destOptions
-                                .where((d) => invStr(d['id'], fallback: '') != sourceId)
-                                .map((d) => DropdownMenuItem<String>(
-                                      value: invStr(d['id'], fallback: ''),
-                                      child: Text(
-                                        invStr(d['name']),
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ))
-                                .toList(),
-                            onChanged: (v) => setModal(() => destId = v ?? ''),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: transferType,
-                            decoration: const InputDecoration(labelText: 'Transfer Type'),
-                            items: const [
-                              DropdownMenuItem(value: 'replenishment', child: Text('Replenishment')),
-                              DropdownMenuItem(value: 'inter_store', child: Text('Inter-Store')),
-                              DropdownMenuItem(value: 'reverse_return', child: Text('Reverse Return')),
-                              DropdownMenuItem(value: 'emergency', child: Text('Emergency')),
-                            ],
-                            onChanged: (v) => setModal(() => transferType = v ?? 'replenishment'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            isExpanded: true,
-                            initialValue: vehicleId,
-                            decoration: const InputDecoration(labelText: 'Fleet Vehicle (Optional)'),
-                            items: [
-                              const DropdownMenuItem(value: '', child: Text('Unassigned')),
-                              ..._vehicles.map((v) => DropdownMenuItem<String>(
-                                    value: invStr(v['id'], fallback: ''),
+                    LayoutBuilder(
+                      builder: (c, box) {
+                        final srcDrop = DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: widget.locations.any((l) => l.id == sourceId)
+                              ? sourceId
+                              : null,
+                          decoration: const InputDecoration(labelText: 'Source Location *'),
+                          items: widget.locations
+                              .map((l) => DropdownMenuItem(
+                                    value: l.id,
+                                    child: Text(l.name, overflow: TextOverflow.ellipsis),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v == null) return;
+                            setModal(() {
+                              sourceId = v;
+                              lines.clear();
+                            });
+                            loadSourceItems(v, setModal);
+                          },
+                        );
+                        final dstDrop = DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue:
+                              destOptions.any((d) => invStr(d['id'], fallback: '') == destId)
+                                  ? destId
+                                  : null,
+                          decoration: const InputDecoration(labelText: 'Destination *'),
+                          items: destOptions
+                              .where((d) => invStr(d['id'], fallback: '') != sourceId)
+                              .map((d) => DropdownMenuItem<String>(
+                                    value: invStr(d['id'], fallback: ''),
                                     child: Text(
-                                      '${invStr(v['registration_number'], fallback: invStr(v['name']))} (${invStr(v['vehicle_type'], fallback: 'Van')})',
+                                      invStr(d['name']),
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                  )),
-                            ],
-                            onChanged: (v) => setModal(() => vehicleId = v ?? ''),
-                          ),
-                        ),
-                      ],
+                                  ))
+                              .toList(),
+                          onChanged: (v) => setModal(() => destId = v ?? ''),
+                        );
+                        if (box.maxWidth < 420) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [srcDrop, const SizedBox(height: 10), dstDrop],
+                          );
+                        }
+                        return Row(
+                          children: [
+                            Expanded(child: srcDrop),
+                            const SizedBox(width: 10),
+                            Expanded(child: dstDrop),
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: driverCtrl,
-                            decoration: const InputDecoration(labelText: 'Driver Name (Optional)'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: notesCtrl,
-                            decoration: const InputDecoration(labelText: 'Transfer Notes'),
-                          ),
-                        ),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: vehicleId,
+                      decoration: const InputDecoration(labelText: 'Fleet Vehicle (Optional)'),
+                      items: [
+                        const DropdownMenuItem(value: '', child: Text('Unassigned')),
+                        ..._vehicles.map((v) => DropdownMenuItem<String>(
+                              value: invStr(v['id'], fallback: ''),
+                              child: Text(
+                                '${invStr(v['registration_number'], fallback: invStr(v['name']))} (${invStr(v['vehicle_type'], fallback: 'Van')})',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )),
                       ],
+                      onChanged: (v) => setModal(() => vehicleId = v ?? ''),
+                    ),
+                    const SizedBox(height: 10),
+                    CheckboxListTile(
+                      key: const ValueKey('transfer-mark-urgent-chk'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text(
+                        'Mark urgent (Emergency transfer)',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      value: isUrgent,
+                      onChanged: (v) => setModal(() => isUrgent = v ?? false),
+                    ),
+                    SwitchListTile(
+                      key: const ValueKey('transfer-as-draft-switch'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Save as Draft first',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: const Text(
+                        'Edit lines later before queuing for approval.',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      value: asDraft,
+                      onChanged: (v) => setModal(() => asDraft = v),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: notesCtrl,
+                      decoration: const InputDecoration(labelText: 'Transfer Notes (Optional)'),
                     ),
                     const SizedBox(height: 14),
                     Row(
@@ -412,10 +451,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                 children: [
                   TextButton(
                     onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                    style: invTextButtonStyle(),
                     child: const Text('Cancel'),
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton.icon(
+                    style: invPrimaryButtonStyle(),
                     onPressed: saving
                         ? null
                         : () async {
@@ -427,15 +468,28 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                               saving = true;
                               err = null;
                             });
+                            final selectedVeh = _vehicles
+                                .where((v) => invStr(v['id'], fallback: '') == vehicleId)
+                                .firstOrNull;
+                            final noteStr = notesCtrl.text.trim();
                             try {
                               await widget.api.createTransferRequest(sourceId, {
                                 'to_store_id': destId,
-                                'transfer_type': transferType,
+                                'transfer_type': derivedType,
+                                'as_draft': asDraft,
                                 if (vehicleId.isNotEmpty) 'fleet_vehicle_id': vehicleId,
-                                if (driverCtrl.text.trim().isNotEmpty)
-                                  'driver_name': driverCtrl.text.trim(),
-                                if (notesCtrl.text.trim().isNotEmpty)
-                                  'notes': notesCtrl.text.trim(),
+                                if (selectedVeh != null &&
+                                    invStr(selectedVeh['registration_number'], fallback: '').isNotEmpty)
+                                  'vehicle_number': invStr(selectedVeh['registration_number']),
+                                if (selectedVeh != null &&
+                                    invStr(selectedVeh['assigned_driver_name'], fallback: '').isNotEmpty)
+                                  'driver_name': invStr(selectedVeh['assigned_driver_name']),
+                                if (selectedVeh != null &&
+                                    invStr(selectedVeh['assigned_driver_phone'], fallback: '').isNotEmpty)
+                                  'driver_phone': invStr(selectedVeh['assigned_driver_phone']),
+                                if (noteStr.isNotEmpty) 'notes': noteStr,
+                                if (derivedType == 'reverse_return' && noteStr.isNotEmpty)
+                                  'return_reason': noteStr,
                                 'lines': lines
                                     .map((l) => {
                                           'store_item_id': l['store_item_id'],
@@ -454,21 +508,22 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                             }
                           },
                     icon: const Icon(Icons.send_rounded, size: 15),
-                    label: Text(saving ? 'Creating...' : 'Create Transfer'),
+                    label: Text(
+                      saving
+                          ? 'Creating...'
+                          : (asDraft ? 'Save as Draft' : 'Create Transfer'),
+                    ),
                   ),
                 ],
               ),
             );
           },
         ),
-      );
-      if (created == true) {
-        PosToast.success('Stock transfer request created.');
-        _load();
-      }
-    } finally {
-      driverCtrl.dispose();
-      notesCtrl.dispose();
+      ),
+    );
+    if (created == true) {
+      PosToast.success(asDraft ? 'Transfer saved as Draft.' : 'Stock transfer request created.');
+      _load();
     }
   }
 
@@ -492,25 +547,30 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     final dmgCtrls = <String, TextEditingController>{};
     for (final ln in rawLines) {
       final lid = invStr(ln['id'], fallback: '');
-      final dispatched = invDouble(ln['dispatched_qty'] ?? ln['approved_qty'] ?? ln['qty'] ?? ln['requested_qty']);
-      qtyCtrls[lid] = TextEditingController(text: PosFormat.qty(dispatched));
+      final dispatched =
+          invDouble(ln['dispatched_qty'] ?? ln['approved_qty'] ?? ln['qty'] ?? ln['requested_qty']);
+      final alreadyRec = invDouble(ln['received_qty']);
+      final remaining = (dispatched - alreadyRec).clamp(0.0, dispatched);
+      qtyCtrls[lid] = TextEditingController(
+        text: PosFormat.qty(remaining > 0 ? remaining : dispatched),
+      );
       dmgCtrls[lid] = TextEditingController(text: '0');
     }
-    final notesCtrl = TextEditingController();
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [...qtyCtrls.values, ...dmgCtrls.values],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'RECEIVE TRANSFER',
             title: invStr(tr['transfer_number'], fallback: 'Transfer'),
             subtitle: '${invStr(tr['from_store_name'])} → ${invStr(tr['to_store_name'])}',
             icon: Icons.move_to_inbox_rounded,
             maxWidth: 540,
-            maxHeight: 600,
+            maxHeight: 580,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
@@ -527,49 +587,66 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                         color: PosTheme.mutedSurfaceOf(ctx),
                         borderRadius: BorderRadius.circular(11),
                       ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      child: LayoutBuilder(
+                        builder: (c, rowBox) {
+                          final info = Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                invStr(ln['item_name'], fallback: invStr(ln['sku'])),
+                                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                'Dispatched: ${PosFormat.qty(exp)}',
+                                style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(ctx)),
+                              ),
+                            ],
+                          );
+                          final inputs = Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 80,
+                                child: TextField(
+                                  controller: qtyCtrls[lid],
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(isDense: true, labelText: 'Recv'),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 74,
+                                child: TextField(
+                                  controller: dmgCtrls[lid],
+                                  keyboardType:
+                                      const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: const InputDecoration(isDense: true, labelText: 'Dmg'),
+                                ),
+                              ),
+                            ],
+                          );
+                          if (rowBox.maxWidth < 380) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Text(
-                                  invStr(ln['item_name'], fallback: invStr(ln['sku'])),
-                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                                ),
-                                Text(
-                                  'Dispatched: ${PosFormat.qty(exp)}',
-                                  style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(ctx)),
-                                ),
+                                info,
+                                const SizedBox(height: 8),
+                                Align(alignment: Alignment.centerRight, child: inputs),
                               ],
-                            ),
-                          ),
-                          SizedBox(
-                            width: 78,
-                            child: TextField(
-                              controller: qtyCtrls[lid],
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(isDense: true, labelText: 'Recv'),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 72,
-                            child: TextField(
-                              controller: dmgCtrls[lid],
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                              decoration: const InputDecoration(isDense: true, labelText: 'Dmg'),
-                            ),
-                          ),
-                        ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: info),
+                              const SizedBox(width: 8),
+                              inputs,
+                            ],
+                          );
+                        },
                       ),
                     );
                   }),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: notesCtrl,
-                    decoration: const InputDecoration(labelText: 'Receiving / Variance Notes'),
-                  ),
                   if (err != null) ...[
                     const SizedBox(height: 10),
                     PosErrorBanner(message: err!),
@@ -582,10 +659,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -603,8 +682,6 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                                   'damaged_qty': double.tryParse(dmgCtrls[lid]!.text.trim()) ?? 0,
                                 };
                               }).toList(),
-                              if (notesCtrl.text.trim().isNotEmpty)
-                                'variance_notes': notesCtrl.text.trim(),
                             });
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
                           } catch (e) {
@@ -622,19 +699,11 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Transfer received & stock credited.');
-        _load();
-      }
-    } finally {
-      for (final c in qtyCtrls.values) {
-        c.dispose();
-      }
-      for (final c in dmgCtrls.values) {
-        c.dispose();
-      }
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Transfer received & stock credited.');
+      _load();
     }
   }
 
@@ -643,10 +712,11 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     final notesCtrl = TextEditingController();
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'RESOLVE TRANSFER DISCREPANCY',
             title: invStr(tr['transfer_number'], fallback: 'Transfer'),
@@ -688,10 +758,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -722,118 +794,105 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Transfer discrepancy resolved.');
-        _load();
-      }
-    } finally {
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Transfer discrepancy resolved.');
+      _load();
     }
   }
 
-  Future<void> _openCancelModal(Map<String, dynamic> tr) async {
-    final ctrl = TextEditingController(text: 'Cancelled from POS');
-    bool saving = false;
-    String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'CANCEL TRANSFER',
-            title: invStr(tr['transfer_number'], fallback: 'Transfer'),
-            subtitle: 'In-transit stock returns atomically to the source warehouse',
-            icon: Icons.cancel_outlined,
-            maxWidth: 420,
-            maxHeight: 330,
-            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
-            body: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: ctrl,
-                    decoration: const InputDecoration(labelText: 'Cancellation Reason *'),
-                  ),
-                  if (err != null) ...[
-                    const SizedBox(height: 10),
-                    PosErrorBanner(message: err!),
-                  ],
-                ],
-              ),
-            ),
-            footer: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
-                  child: const Text('Back'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: PosTheme.rose),
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          setModal(() => saving = true);
-                          try {
-                            await widget.api.cancelTransfer(
-                              invStr(tr['from_store_id'], fallback: widget.storeId),
-                              invStr(tr['id'], fallback: ''),
-                              reason: ctrl.text.trim(),
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModal(() {
-                                saving = false;
-                                err = humanizePosError(e);
-                              });
-                            }
-                          }
-                        },
-                  child: Text(saving ? 'Cancelling...' : 'Cancel Transfer'),
-                ),
-              ],
-            ),
+  Future<void> _confirmCancelTransfer(Map<String, dynamic> tr) async {
+    final number = invStr(tr['transfer_number'], fallback: 'this transfer');
+    final confirmed = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => PosGradientModal(
+        eyebrow: 'CANCEL TRANSFER',
+        title: 'Cancel $number?',
+        subtitle: 'In-transit stock returns atomically to the source location',
+        icon: Icons.cancel_outlined,
+        maxWidth: 420,
+        maxHeight: 290,
+        onClose: () => Navigator.of(ctx).pop(false),
+        body: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Text(
+            'Are you sure you want to cancel $number? Any reserved or in-transit stock will be restored to ${invStr(tr['from_store_name'], fallback: 'the source location')}.',
+            style: TextStyle(fontSize: 13, height: 1.45, color: PosTheme.inkOf(ctx)),
           ),
         ),
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              style: invTextButtonStyle(),
+              child: const Text('Keep Transfer'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Cancel Transfer'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.cancelTransfer(
+        invStr(tr['from_store_id'], fallback: widget.storeId),
+        invStr(tr['id'], fallback: ''),
       );
-      if (done == true) {
-        PosToast.warning('Stock transfer cancelled.');
-        _load();
-      }
-    } finally {
-      ctrl.dispose();
+      PosToast.warning('Stock transfer cancelled.');
+      _load();
+    } catch (e) {
+      PosToast.error(humanizePosError(e));
     }
   }
 
   Future<void> _openEwayBillModal(Map<String, dynamic> tr) async {
     final ewbCtrl = TextEditingController(text: invStr(tr['eway_bill_no'], fallback: ''));
+    final validUntilRaw = invStr(tr['eway_bill_valid_until'], fallback: '');
+    final validUntilCtrl = TextEditingController(
+      text: validUntilRaw.length >= 10 ? validUntilRaw.substring(0, 10) : validUntilRaw,
+    );
     final vehCtrl = TextEditingController(text: invStr(tr['vehicle_number'], fallback: ''));
     final transCtrl = TextEditingController(text: invStr(tr['transporter_name'], fallback: ''));
+    final transGstinCtrl = TextEditingController(
+      text: invStr(tr['transporter_id'] ?? tr['transporter_gstin'], fallback: ''),
+    );
     final distCtrl = TextEditingController(
       text: tr['approx_distance_km'] != null ? '${tr['approx_distance_km']}' : '',
     );
-    String mode = 'road';
+    String mode = invStr(tr['transport_mode'], fallback: 'road');
+    if (!const ['road', 'rail', 'air', 'ship'].contains(mode)) mode = 'road';
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [
+          ewbCtrl,
+          validUntilCtrl,
+          vehCtrl,
+          transCtrl,
+          transGstinCtrl,
+          distCtrl,
+        ],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'GST E-WAY BILL DETAILS',
             title: invStr(tr['transfer_number'], fallback: 'Transfer'),
             icon: Icons.description_outlined,
-            maxWidth: 460,
-            maxHeight: 500,
+            maxWidth: 480,
+            maxHeight: 590,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(
                     controller: ewbCtrl,
@@ -841,13 +900,39 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                   ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: vehCtrl,
-                    decoration: const InputDecoration(labelText: 'Vehicle Number'),
+                    key: const ValueKey('ewb-valid-until-input'),
+                    controller: validUntilCtrl,
+                    readOnly: true,
+                    onTap: () async {
+                      final d = await pickInvDateIso(context, initialIso: validUntilCtrl.text);
+                      if (d != null) setModal(() => validUntilCtrl.text = d);
+                    },
+                    decoration: const InputDecoration(
+                      labelText: 'EWB Valid Until',
+                      hintText: 'YYYY-MM-DD',
+                      suffixIcon: Icon(Icons.calendar_today_outlined, size: 16),
+                    ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: transCtrl,
                     decoration: const InputDecoration(labelText: 'Transporter Name'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('ewb-transporter-gstin-input'),
+                    controller: transGstinCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Transporter GSTIN / ID',
+                      hintText: 'e.g. 27AAAAA0000A1Z5',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: vehCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(labelText: 'Vehicle Number'),
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -888,10 +973,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -901,8 +988,12 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                               invStr(tr['id'], fallback: ''),
                               {
                                 'eway_bill_no': ewbCtrl.text.trim(),
+                                if (validUntilCtrl.text.trim().isNotEmpty)
+                                  'eway_bill_valid_until': validUntilCtrl.text.trim(),
                                 'vehicle_number': vehCtrl.text.trim(),
                                 'transporter_name': transCtrl.text.trim(),
+                                if (transGstinCtrl.text.trim().isNotEmpty)
+                                  'transporter_id': transGstinCtrl.text.trim().toUpperCase(),
                                 'transport_mode': mode,
                                 if (int.tryParse(distCtrl.text.trim()) != null)
                                   'approx_distance_km': int.parse(distCtrl.text.trim()),
@@ -924,16 +1015,11 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Updated E-Way Bill details.');
-        _load();
-      }
-    } finally {
-      ewbCtrl.dispose();
-      vehCtrl.dispose();
-      transCtrl.dispose();
-      distCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Updated E-Way Bill details.');
+      _load();
     }
   }
 
@@ -971,6 +1057,17 @@ class _StockTransfersViewState extends State<StockTransfersView> {
       return PosErrorState(error: _error, onRetry: _load);
     }
 
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final visible = q.isEmpty
+        ? _transfers
+        : _transfers.where((tr) {
+            return invStr(tr['transfer_number']).toLowerCase().contains(q) ||
+                invStr(tr['from_store_name']).toLowerCase().contains(q) ||
+                invStr(tr['to_store_name']).toLowerCase().contains(q) ||
+                invStr(tr['vehicle_number']).toLowerCase().contains(q) ||
+                invStr(tr['status']).toLowerCase().contains(q);
+          }).toList();
+
     return RefreshIndicator(
       onRefresh: _load,
       child: SingleChildScrollView(
@@ -983,7 +1080,8 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             InvModuleHeader(
               eyebrow: 'TRANSFERS & FULFILLMENT / 6-STAGE WORKFLOW',
               title: 'Stock Transfers',
-              subtitle: 'Draft → Requested → Approved → Picking → In Transit → Received · Challan & E-Way Bill',
+              subtitle:
+                  'Draft → Requested → Approved → Picking → In Transit → Received · Challan & E-Way Bill',
               loading: _loading,
               onRefresh: _load,
               actions: [
@@ -991,37 +1089,68 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                   ElevatedButton.icon(
                     key: const ValueKey('transfer-create-btn'),
                     onPressed: _openCreateTransferModal,
+                    style: invPrimaryButtonStyle(),
                     icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('New Transfer', style: TextStyle(fontSize: 12.5)),
+                    label: const Text('New Transfer'),
                   ),
               ],
-              bottomStrip: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: _stages.map((s) {
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InvTabChip(
-                        key: ValueKey('transfer-stage-${s.$1}'),
-                        label: s.$2,
-                        active: _stageFilter == s.$1,
-                        onTap: () {
-                          setState(() => _stageFilter = s.$1);
-                          _load();
-                        },
+              bottomStrip: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: _stages.map((s) {
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: InvTabChip(
+                            key: ValueKey('transfer-stage-${s.$1}'),
+                            label: s.$2,
+                            active: _stageFilter == s.$1,
+                            onTap: () {
+                              setState(() => _stageFilter = s.$1);
+                              _load();
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (ctx, box) => SizedBox(
+                      width: box.maxWidth < 460 ? box.maxWidth : 280.0,
+                      child: TextField(
+                        key: const ValueKey('transfer-search-input'),
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: 'Search transfer #, branch, vehicle...',
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                          suffixIcon: _searchCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close_rounded, size: 15),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
                       ),
-                    );
-                  }).toList(),
-                ),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 14),
-            if (_loading && _transfers.isEmpty)
+            if (_loading && visible.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(36),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_transfers.isEmpty)
+            else if (visible.isEmpty)
               const PosEmptyState(
                 icon: Icons.local_shipping_outlined,
                 title: 'No stock transfers found',
@@ -1029,7 +1158,8 @@ class _StockTransfersViewState extends State<StockTransfersView> {
               )
             else
               Column(
-                children: _transfers.map((tr) {
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: visible.map((tr) {
                   final id = invStr(tr['id'], fallback: '');
                   final status = invStr(tr['status'], fallback: 'draft').toLowerCase();
                   final lines = invList(tr['lines']);
@@ -1044,37 +1174,22 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Text(
-                                        invStr(tr['transfer_number'], fallback: 'TRF'),
-                                        style: const TextStyle(
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w900,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      InvStatusPill(label: status),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    '${invStr(tr['from_store_name'], fallback: 'Source')} → ${invStr(tr['to_store_name'], fallback: 'Destination')} · ${lines.length} line(s) · ${invFormatDateTime(tr['created_at'])}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: PosTheme.mutedInkOf(context),
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            Text(
+                              invStr(tr['transfer_number'], fallback: 'TRF'),
+                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
                             ),
+                            InvStatusPill(label: status),
                           ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${invStr(tr['from_store_name'], fallback: 'Source')} → ${invStr(tr['to_store_name'], fallback: 'Destination')} · ${lines.length} line(s) · ${invFormatDateTime(tr['created_at'])}',
+                          style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
                         ),
                         if (invStr(tr['eway_bill_no'], fallback: '').isNotEmpty ||
                             invStr(tr['vehicle_number'], fallback: '').isNotEmpty) ...[
@@ -1092,57 +1207,67 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                             if (_canTransfer && status == 'draft')
                               ElevatedButton(
                                 onPressed: () => _advanceStage(tr, 'requested'),
-                                child: const Text('Submit Request', style: TextStyle(fontSize: 12)),
+                                style: invPrimaryButtonStyle(),
+                                child: const Text('Submit Request'),
                               ),
                             if (_canTransfer && status == 'requested')
                               ElevatedButton(
                                 onPressed: () => _advanceStage(tr, 'approved'),
-                                child: const Text('Approve', style: TextStyle(fontSize: 12)),
+                                style: invPrimaryButtonStyle(),
+                                child: const Text('Approve'),
                               ),
                             if (_canTransfer && status == 'approved')
                               ElevatedButton(
                                 onPressed: () => _advanceStage(tr, 'picking'),
-                                child: const Text('Start Picking', style: TextStyle(fontSize: 12)),
+                                style: invPrimaryButtonStyle(),
+                                child: const Text('Start Picking'),
                               ),
                             if (_canTransfer && status == 'picking')
                               ElevatedButton(
                                 onPressed: () => _advanceStage(tr, 'in_transit'),
-                                child: const Text('Dispatch (In Transit)', style: TextStyle(fontSize: 12)),
+                                style: invPrimaryButtonStyle(),
+                                child: const Text('Dispatch (In Transit)'),
                               ),
-                            if (_canTransfer && status == 'in_transit')
+                            if (_canTransfer &&
+                                (status == 'in_transit' || status == 'partially_received'))
                               ElevatedButton.icon(
                                 onPressed: () => _openReceiveModal(tr),
+                                style: invPrimaryButtonStyle(),
                                 icon: const Icon(Icons.move_to_inbox_rounded, size: 15),
-                                label: const Text('Receive Goods', style: TextStyle(fontSize: 12)),
+                                label: const Text('Receive Goods'),
                               ),
                             if (_canTransfer &&
                                 (status == 'discrepancy_open' || status == 'partially_received'))
                               ElevatedButton(
-                                style: ElevatedButton.styleFrom(backgroundColor: PosTheme.amber),
+                                style: invPrimaryButtonStyle(backgroundColor: PosTheme.amber),
                                 onPressed: () => _openResolveDiscrepancyModal(tr),
-                                child: const Text('Resolve Discrepancy', style: TextStyle(fontSize: 12)),
+                                child: const Text('Resolve Discrepancy'),
                               ),
                             if (_canTransfer &&
                                 !['received', 'cancelled', 'closed', 'rejected'].contains(status))
                               OutlinedButton(
-                                onPressed: () => _openCancelModal(tr),
-                                child: const Text('Cancel', style: TextStyle(fontSize: 12, color: PosTheme.rose)),
+                                onPressed: () => _confirmCancelTransfer(tr),
+                                style: invOutlinedButtonStyle(foregroundColor: PosTheme.rose),
+                                child: const Text('Cancel'),
                               ),
                             OutlinedButton.icon(
                               onPressed: () => _downloadChallan(id),
+                              style: invOutlinedButtonStyle(),
                               icon: const Icon(Icons.picture_as_pdf_outlined, size: 15),
-                              label: const Text('Challan PDF', style: TextStyle(fontSize: 12)),
+                              label: const Text('Challan PDF'),
                             ),
                             OutlinedButton.icon(
                               onPressed: () => _downloadEwayJson(id),
+                              style: invOutlinedButtonStyle(),
                               icon: const Icon(Icons.download_rounded, size: 15),
-                              label: const Text('E-Way JSON', style: TextStyle(fontSize: 12)),
+                              label: const Text('E-Way JSON'),
                             ),
                             if (_canTransfer)
                               OutlinedButton.icon(
                                 onPressed: () => _openEwayBillModal(tr),
+                                style: invOutlinedButtonStyle(),
                                 icon: const Icon(Icons.edit_note_rounded, size: 15),
-                                label: const Text('Edit E-Way Bill', style: TextStyle(fontSize: 12)),
+                                label: const Text('Edit E-Way Bill'),
                               ),
                           ],
                         ),

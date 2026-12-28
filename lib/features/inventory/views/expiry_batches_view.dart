@@ -10,9 +10,13 @@ import '../../reports/widgets/pos_report_shell.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 6: Expiry & FEFO Batches — Bucket tabs (`all|expired|critical_7d|
-/// warning_30d|upcoming_90d|healthy|recalled`), Add Batch modal (auto shelf-life
-/// calc), Write-Off Expired, Recall Batch, and Near-Expiry Markdown (% or fixed ₹).
+/// Module 5: Expiry & FEFO Batches — Strict Web Console parity:
+/// - Full-width FEFO DataTable on desktop/tablet (`FEFO Rank`, `Product & SKU`, `Batch #`,
+///   `Mfg Date`, `Expiry Date`, `Qty & Clearance`, `Status`, `Actions`), full-width cards on mobile
+/// - Filters out depleted batches (`qty_remaining <= 0`) from active list
+/// - Add Batch modal leaves Product, Mfg Date, and Expiry Date blank initially
+/// - Write-Off ALWAYS calls `POST /stores/{wh}/adjustments` (`adjustment_type: 'waste', reason_code: 'expired'`)
+/// - Markdown modal includes quick presets (`15%`, `25%`, `35%`, `50%`)
 class ExpiryBatchesView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
@@ -145,10 +149,19 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
         final st = invStr(m['status'], fallback: '');
         if (st == 'recalled') {
           recalledById[invStr(m['id'], fallback: '')] = m;
-        } else if (st != 'depleted' && st != 'written_off' && st != 'quarantined') {
-          active.add(m);
+          continue;
         }
+        if (st == 'depleted' || st == 'written_off' || st == 'quarantined') continue;
+        if (invDouble(m['qty_remaining']) <= 0.0001) continue;
+        active.add(m);
       }
+
+      // Sort FEFO (First Expired, First Out)
+      active.sort((a, b) {
+        final da = (a['days_to_expiry'] as int?) ?? 99999;
+        final db = (b['days_to_expiry'] as int?) ?? 99999;
+        return da.compareTo(db);
+      });
 
       setState(() {
         _batches = active;
@@ -166,10 +179,9 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
   }
 
   Future<void> _openAddBatchModal() async {
-    String selectedItemId =
-        _catalog.isNotEmpty ? invStr(_catalog.first['id'], fallback: '') : '';
+    String selectedItemId = '';
     final batchCtrl = TextEditingController();
-    final mfgCtrl = TextEditingController(text: invIsoToday());
+    final mfgCtrl = TextEditingController();
     final expCtrl = TextEditingController();
     final qtyCtrl = TextEditingController();
     final costCtrl = TextEditingController();
@@ -177,33 +189,33 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     String? err;
 
     void recalcShelfLife(String itemId, String mfgIso) {
+      if (itemId.isEmpty) return;
       final item = _catalog.where((i) => invStr(i['id'], fallback: '') == itemId).firstOrNull;
       if (item == null) return;
-      final computed = invComputeExpiryIso(
-        mfgIso,
-        item['shelf_life_value'] as num?,
-        item['shelf_life_unit']?.toString(),
-      );
-      if (computed != null) {
-        expCtrl.text = computed;
+      if (mfgIso.trim().isNotEmpty) {
+        final computed = invComputeExpiryIso(
+          mfgIso,
+          item['shelf_life_value'] as num?,
+          item['shelf_life_unit']?.toString(),
+        );
+        if (computed != null) {
+          expCtrl.text = computed;
+        }
       }
       if (costCtrl.text.trim().isEmpty && invInt(item['cost_paise']) > 0) {
         costCtrl.text = invRupeesFromPaise(invInt(item['cost_paise']));
       }
     }
 
-    if (selectedItemId.isNotEmpty) {
-      recalcShelfLife(selectedItemId, mfgCtrl.text);
-    }
-
-    try {
-      final created = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final created = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [batchCtrl, mfgCtrl, expCtrl, qtyCtrl, costCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'NEW FEFO STOCK BATCH',
             title: 'Add Batch / Lot',
-            subtitle: '${widget.storeName} · Auto-calculates expiry when shelf-life is set',
+            subtitle: '${widget.storeName} · Auto-calculates expiry when Mfg Date & shelf-life are set',
             icon: Icons.add_box_outlined,
             maxWidth: 500,
             maxHeight: 610,
@@ -214,8 +226,10 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    key: const ValueKey('expiry-add-product-dropdown'),
                     isExpanded: true,
                     initialValue: selectedItemId.isEmpty ? null : selectedItemId,
+                    hint: const Text('Select product...'),
                     decoration: const InputDecoration(labelText: 'Product *'),
                     items: _catalog
                         .map((i) => DropdownMenuItem<String>(
@@ -235,6 +249,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    key: const ValueKey('expiry-add-batch-input'),
                     controller: batchCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Batch / Lot Number *',
@@ -246,6 +261,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                     children: [
                       Expanded(
                         child: TextField(
+                          key: const ValueKey('expiry-add-mfg-input'),
                           controller: mfgCtrl,
                           readOnly: true,
                           onTap: () async {
@@ -259,6 +275,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                           },
                           decoration: const InputDecoration(
                             labelText: 'Mfg Date',
+                            hintText: 'YYYY-MM-DD',
                             suffixIcon: Icon(Icons.calendar_today_outlined, size: 16),
                           ),
                         ),
@@ -266,6 +283,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
+                          key: const ValueKey('expiry-add-exp-input'),
                           controller: expCtrl,
                           readOnly: true,
                           onTap: () async {
@@ -274,6 +292,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                           },
                           decoration: const InputDecoration(
                             labelText: 'Expiry Date',
+                            hintText: 'YYYY-MM-DD',
                             suffixIcon: Icon(Icons.event_busy_outlined, size: 16),
                           ),
                         ),
@@ -315,10 +334,12 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -358,17 +379,11 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
             ),
           ),
         ),
-      );
-      if (created == true) {
-        PosToast.success('Batch created and synced with stock ledger.');
-        _load();
-      }
-    } finally {
-      batchCtrl.dispose();
-      mfgCtrl.dispose();
-      expCtrl.dispose();
-      qtyCtrl.dispose();
-      costCtrl.dispose();
+      ),
+    );
+    if (created == true) {
+      PosToast.success('Batch created and synced with stock ledger.');
+      _load();
     }
   }
 
@@ -379,10 +394,11 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [qtyCtrl, reasonCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'WRITE OFF EXPIRED STOCK',
             title: '${invStr(batch['product_name'])} · ${invStr(batch['batch_number'])}',
@@ -397,6 +413,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(
+                    key: const ValueKey('writeoff-qty-input'),
                     controller: qtyCtrl,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: const InputDecoration(labelText: 'Quantity to Write Off *'),
@@ -418,11 +435,13 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: PosTheme.rose),
+                  key: const ValueKey('writeoff-confirm-btn'),
+                  style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
                   onPressed: saving
                       ? null
                       : () async {
@@ -431,26 +450,30 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                             setModal(() => err = 'Enter a quantity between 0 and ${PosFormat.qty(rem)}.');
                             return;
                           }
+                          final itemId = invStr(batch['store_item_id'], fallback: '');
+                          if (itemId.isEmpty) {
+                            setModal(() => err = 'Batch is missing linked store item ID. Refresh and try again.');
+                            return;
+                          }
                           setModal(() {
                             saving = true;
                             err = null;
                           });
                           try {
                             final batchId = invStr(batch['id'], fallback: '');
-                            if ((q - rem).abs() < 0.0001 && invStr(batch['bucket']) == 'expired') {
-                              await widget.api.markExpiredBatches(batchId: batchId);
-                            } else {
-                              await widget.api.createStockAdjustment(widget.storeId, {
-                                'store_item_id': invStr(batch['store_item_id'], fallback: ''),
-                                'batch_id': batchId,
-                                'adjustment_type': 'waste',
-                                'reason_code': 'expired',
-                                'qty_delta': -q,
-                                'reason': reasonCtrl.text.trim().isEmpty
-                                    ? 'Expired stock write-off'
-                                    : reasonCtrl.text.trim(),
-                              });
-                            }
+                            final reasonTxt = reasonCtrl.text.trim().isEmpty
+                                ? 'Expired stock write-off'
+                                : reasonCtrl.text.trim();
+                            // Strictly matches Web Console: ALWAYS POST /stores/{wh}/adjustments (waste + expired)
+                            await widget.api.createStockAdjustment(widget.storeId, {
+                              'store_item_id': itemId,
+                              'batch_id': batchId,
+                              'adjustment_type': 'waste',
+                              'reason_code': 'expired',
+                              'qty_delta': -q.abs(),
+                              'notes': reasonTxt,
+                              'reason': 'Expiry write-off (${invStr(batch['batch_number'])}): $reasonTxt',
+                            });
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
                           } catch (e) {
                             if (ctx.mounted) {
@@ -467,14 +490,11 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Written off expired batch ${invStr(batch['batch_number'])}.');
-        _load();
-      }
-    } finally {
-      qtyCtrl.dispose();
-      reasonCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Written off batch ${invStr(batch['batch_number'])}.');
+      _load();
     }
   }
 
@@ -482,10 +502,11 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     final reasonCtrl = TextEditingController(text: 'Manufacturer safety recall');
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [reasonCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'SAFETY BATCH RECALL',
             title: 'Recall ${invStr(batch['batch_number'])}',
@@ -517,11 +538,12 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: PosTheme.rose),
+                  style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
                   onPressed: saving
                       ? null
                       : () async {
@@ -554,13 +576,11 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.warning('Batch ${invStr(batch['batch_number'])} recalled & blocked from sale.');
-        _load();
-      }
-    } finally {
-      reasonCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.warning('Batch ${invStr(batch['batch_number'])} recalled & blocked from sale.');
+      _load();
     }
   }
 
@@ -577,31 +597,33 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [pctCtrl, priceCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'NEAR-EXPIRY CLEARANCE MARKDOWN',
             title: '${invStr(batch['product_name'])} · ${invStr(batch['batch_number'])}',
             subtitle: 'Apply a discount % or fixed clearance price on this batch',
             icon: Icons.percent_rounded,
             maxWidth: 440,
-            maxHeight: 420,
+            maxHeight: 450,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       InvTabChip(
                         label: 'Discount %',
                         active: mode == 'pct',
                         onTap: () => setModal(() => mode = 'pct'),
                       ),
-                      const SizedBox(width: 8),
                       InvTabChip(
                         label: 'Fixed Price (₹)',
                         active: mode == 'price',
@@ -611,16 +633,29 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  if (mode == 'pct')
+                  if (mode == 'pct') ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: const [15, 25, 35, 50].map((preset) {
+                        return ChoiceChip(
+                          label: Text('$preset%'),
+                          selected: pctCtrl.text.trim() == '$preset',
+                          onSelected: (_) => setModal(() => pctCtrl.text = '$preset'),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
                     TextField(
                       controller: pctCtrl,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      onChanged: (_) => setModal(() {}),
                       decoration: const InputDecoration(
                         labelText: 'Markdown Percentage (%) *',
                         suffixText: '%',
                       ),
-                    )
-                  else
+                    ),
+                  ] else
                     TextField(
                       controller: priceCtrl,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -636,10 +671,15 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                 ],
               ),
             ),
-            footer: Row(
+            footer: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (batch['markdown_price_paise'] != null || batch['markdown_pct'] != null)
                   TextButton(
+                    style: invTextButtonStyle(foregroundColor: PosTheme.rose),
                     onPressed: saving
                         ? null
                         : () async {
@@ -660,66 +700,70 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                             }
                           },
                     child: const Text('Clear Markdown'),
-                  ),
-                const Spacer(),
-                TextButton(
-                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          final payload = <String, dynamic>{};
-                          if (mode == 'pct') {
-                            final pct = double.tryParse(pctCtrl.text.trim()) ?? -1;
-                            if (pct <= 0 || pct >= 100) {
-                              setModal(() => err = 'Enter a discount between 1% and 99%.');
-                              return;
-                            }
-                            payload['markdown_pct'] = pct;
-                          } else {
-                            final paise = invPaiseFromRupees(priceCtrl.text);
-                            if (paise <= 0) {
-                              setModal(() => err = 'Enter a valid clearance price in ₹.');
-                              return;
-                            }
-                            payload['markdown_price_paise'] = paise;
-                          }
-                          setModal(() {
-                            saving = true;
-                            err = null;
-                          });
-                          try {
-                            await widget.api.markdownBatch(
-                              invStr(batch['id'], fallback: ''),
-                              payload,
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
-                          } catch (e) {
-                            if (ctx.mounted) {
+                  )
+                else
+                  const SizedBox.shrink(),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                      style: invTextButtonStyle(),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      style: invPrimaryButtonStyle(),
+                      onPressed: saving
+                          ? null
+                          : () async {
+                              final payload = <String, dynamic>{};
+                              if (mode == 'pct') {
+                                final pct = double.tryParse(pctCtrl.text.trim()) ?? -1;
+                                if (pct <= 0 || pct >= 100) {
+                                  setModal(() => err = 'Enter a discount between 1% and 99%.');
+                                  return;
+                                }
+                                payload['markdown_pct'] = pct;
+                              } else {
+                                final paise = invPaiseFromRupees(priceCtrl.text);
+                                if (paise <= 0) {
+                                  setModal(() => err = 'Enter a valid clearance price in ₹.');
+                                  return;
+                                }
+                                payload['markdown_price_paise'] = paise;
+                              }
                               setModal(() {
-                                saving = false;
-                                err = humanizePosError(e);
+                                saving = true;
+                                err = null;
                               });
-                            }
-                          }
-                        },
-                  child: Text(saving ? 'Applying...' : 'Apply Markdown'),
+                              try {
+                                await widget.api.markdownBatch(
+                                  invStr(batch['id'], fallback: ''),
+                                  payload,
+                                );
+                                if (ctx.mounted) Navigator.of(ctx).pop(true);
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setModal(() {
+                                    saving = false;
+                                    err = humanizePosError(e);
+                                  });
+                                }
+                              }
+                            },
+                      child: Text(saving ? 'Applying...' : 'Apply Markdown'),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Updated clearance markdown for ${invStr(batch['batch_number'])}.');
-        _load();
-      }
-    } finally {
-      pctCtrl.dispose();
-      priceCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Updated clearance markdown for ${invStr(batch['batch_number'])}.');
+      _load();
     }
   }
 
@@ -759,7 +803,8 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
             InvModuleHeader(
               eyebrow: 'STOCK & CONTROL / FEFO BATCHES',
               title: 'Expiry & FEFO Batches',
-              subtitle: 'Monitor expiry buckets, apply near-expiry clearance markdowns, recall or write off lots',
+              subtitle:
+                  'Monitor expiry buckets, apply near-expiry clearance markdowns, recall or write off lots.',
               loading: _loading,
               onRefresh: _load,
               actions: [
@@ -767,8 +812,9 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                   ElevatedButton.icon(
                     key: const ValueKey('expiry-add-batch-btn'),
                     onPressed: _openAddBatchModal,
+                    style: invPrimaryButtonStyle(),
                     icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('Add Batch', style: TextStyle(fontSize: 12.5)),
+                    label: const Text('Add Batch'),
                   ),
               ],
               bottomStrip: Column(
@@ -793,15 +839,26 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  SizedBox(
-                    width: 280,
-                    child: TextField(
-                      controller: _searchCtrl,
-                      onChanged: (_) => setState(() {}),
-                      decoration: const InputDecoration(
-                        hintText: 'Filter product, SKU or batch #...',
-                        isDense: true,
-                        prefixIcon: Icon(Icons.search_rounded, size: 16),
+                  LayoutBuilder(
+                    builder: (ctx, box) => SizedBox(
+                      width: box.maxWidth < 460 ? box.maxWidth : 280.0,
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          hintText: 'Filter product, SKU or batch #...',
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                          suffixIcon: _searchCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close_rounded, size: 15),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                )
+                              : null,
+                        ),
                       ),
                     ),
                   ),
@@ -851,113 +908,266 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
               )
             else
               InvSectionCard(
-                title: 'Batch Register (${visible.length})',
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: visible.map((b) {
-                    final days = b['days_to_expiry'] as int?;
-                    final isRecalled = invStr(b['bucket']) == 'recalled';
-                    final mdPrice = b['markdown_price_paise'];
-                    final mdPct = b['markdown_pct'];
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(13),
-                      decoration: BoxDecoration(
-                        color: PosTheme.mutedSurfaceOf(context),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: PosTheme.borderOf(context)),
-                      ),
-                      child: Wrap(
-                        spacing: 12,
-                        runSpacing: 10,
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 420),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        invStr(b['product_name']),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    InvStatusPill(label: invStr(b['bucket'])),
-                                  ],
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  'Lot ${invStr(b['batch_number'])} · SKU ${invStr(b['sku'])} · Qty ${PosFormat.qty(invDouble(b['qty_remaining']))} · Exp ${invFormatDate(b['expiry_date'])}${days != null ? ' (${days < 0 ? '${days.abs()}d ago' : '${days}d left'})' : ''}',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: PosTheme.mutedInkOf(context),
-                                  ),
-                                ),
-                                if (mdPrice != null || mdPct != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 4),
-                                    child: InvStatusPill(
-                                      label:
-                                          'Markdown: ${mdPrice != null ? PosFormat.inr(invInt(mdPrice)) : ''}${mdPct != null ? ' (${invDouble(mdPct).toStringAsFixed(0)}% off)' : ''}',
-                                      color: PosTheme.emerald,
-                                    ),
-                                  ),
-                                if (isRecalled && invStr(b['recall_reason'], fallback: '').isNotEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 4),
-                                    child: Text(
-                                      'Recall reason: ${invStr(b['recall_reason'])}',
-                                      style: const TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: PosTheme.rose,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (_canAdjust && !isRecalled)
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                OutlinedButton.icon(
-                                  onPressed: () => _openMarkdownModal(b),
-                                  icon: const Icon(Icons.percent_rounded, size: 14),
-                                  label: const Text('Markdown', style: TextStyle(fontSize: 11.5)),
-                                ),
-                                OutlinedButton.icon(
-                                  onPressed: () => _openRecallModal(b),
-                                  icon: const Icon(Icons.gpp_bad_outlined, size: 14, color: PosTheme.amber),
-                                  label: const Text('Recall', style: TextStyle(fontSize: 11.5)),
-                                ),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(backgroundColor: PosTheme.rose),
-                                  onPressed: () => _openWriteOffModal(b),
-                                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
-                                  label: const Text('Write Off', style: TextStyle(fontSize: 11.5)),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
+                title: 'FEFO Batch Register (${visible.length})',
+                padding: EdgeInsets.zero,
+                child: LayoutBuilder(
+                  builder: (ctx, box) {
+                    if (box.maxWidth < 760) {
+                      return Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: visible.asMap().entries.map((entry) {
+                            return _buildMobileBatchCard(entry.key + 1, entry.value);
+                          }).toList(),
+                        ),
+                      );
+                    }
+                    return InvFullWidthDataTable(
+                      minTableWidth: 960,
+                      columns: const [
+                        DataColumn(label: Text('FEFO RANK')),
+                        DataColumn(label: Text('PRODUCT & SKU')),
+                        DataColumn(label: Text('BATCH #')),
+                        DataColumn(label: Text('MFG DATE')),
+                        DataColumn(label: Text('EXPIRY DATE')),
+                        DataColumn(label: Text('QTY & CLEARANCE'), numeric: true),
+                        DataColumn(label: Text('STATUS')),
+                        DataColumn(label: Text('ACTIONS')),
+                      ],
+                      rows: visible.asMap().entries.map((entry) {
+                        return _buildDesktopBatchRow(entry.key + 1, entry.value);
+                      }).toList(),
                     );
-                  }).toList(),
+                  },
                 ),
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  DataRow _buildDesktopBatchRow(int rank, Map<String, dynamic> b) {
+    final days = b['days_to_expiry'] as int?;
+    final isRecalled = invStr(b['bucket']) == 'recalled';
+    final mdPrice = b['markdown_price_paise'];
+    final mdPct = b['markdown_pct'];
+
+    return DataRow(
+      cells: [
+        DataCell(
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: PosTheme.mutedSurfaceOf(context),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: PosTheme.borderOf(context)),
+            ),
+            child: Text(
+              '#$rank',
+              style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ),
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 210),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  invStr(b['product_name']),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  invStr(b['sku']),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: PosTheme.mutedInkOf(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        DataCell(
+          Text(
+            invStr(b['batch_number']),
+            style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, fontSize: 12),
+          ),
+        ),
+        DataCell(Text(invFormatDate(b['manufacturing_date']), style: const TextStyle(fontSize: 12))),
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(invFormatDate(b['expiry_date']), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+              if (days != null)
+                Text(
+                  days < 0 ? '${days.abs()}d ago' : '${days}d left',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: days <= 7 ? PosTheme.rose : PosTheme.mutedInkOf(context),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        DataCell(
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                PosFormat.qty(invDouble(b['qty_remaining'])),
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              ),
+              if (mdPrice != null || mdPct != null)
+                Text(
+                  '${mdPrice != null ? PosFormat.inr(invInt(mdPrice)) : ''}${mdPct != null ? ' (${invDouble(mdPct).toStringAsFixed(0)}% off)' : ''}',
+                  style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: PosTheme.emerald),
+                ),
+            ],
+          ),
+        ),
+        DataCell(InvStatusPill(label: invStr(b['bucket']))),
+        DataCell(
+          _canAdjust && !isRecalled
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => _openMarkdownModal(b),
+                      style: invOutlinedButtonStyle(),
+                      child: const Text('Markdown'),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton(
+                      onPressed: () => _openRecallModal(b),
+                      style: invOutlinedButtonStyle(foregroundColor: PosTheme.amber),
+                      child: const Text('Recall'),
+                    ),
+                    const SizedBox(width: 6),
+                    ElevatedButton(
+                      key: ValueKey('expiry-writeoff-btn-${invStr(b['batch_number'])}'),
+                      onPressed: () => _openWriteOffModal(b),
+                      style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+                      child: const Text('Write Off'),
+                    ),
+                  ],
+                )
+              : Text(
+                  isRecalled ? invStr(b['recall_reason'], fallback: 'Recalled') : 'View only',
+                  style: TextStyle(fontSize: 11.5, color: isRecalled ? PosTheme.rose : PosTheme.mutedInkOf(context)),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileBatchCard(int rank, Map<String, dynamic> b) {
+    final days = b['days_to_expiry'] as int?;
+    final isRecalled = invStr(b['bucket']) == 'recalled';
+    final mdPrice = b['markdown_price_paise'];
+    final mdPct = b['markdown_pct'];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: PosTheme.mutedSurfaceOf(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: PosTheme.borderOf(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '#$rank  ',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  color: PosTheme.mutedInkOf(context),
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  invStr(b['product_name']),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InvStatusPill(label: invStr(b['bucket'])),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Batch ${invStr(b['batch_number'])} · SKU ${invStr(b['sku'])} · Qty ${PosFormat.qty(invDouble(b['qty_remaining']))}',
+            style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
+          ),
+          Text(
+            'Mfg ${invFormatDate(b['manufacturing_date'])} · Exp ${invFormatDate(b['expiry_date'])}${days != null ? ' (${days < 0 ? '${days.abs()}d ago' : '${days}d left'})' : ''}',
+            style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
+          ),
+          if (mdPrice != null || mdPct != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: InvStatusPill(
+                  label:
+                      'Markdown: ${mdPrice != null ? PosFormat.inr(invInt(mdPrice)) : ''}${mdPct != null ? ' (${invDouble(mdPct).toStringAsFixed(0)}% off)' : ''}',
+                  color: PosTheme.emerald,
+                ),
+              ),
+            ),
+          if (isRecalled && invStr(b['recall_reason'], fallback: '').isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Recall reason: ${invStr(b['recall_reason'])}',
+                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: PosTheme.rose),
+              ),
+            ),
+          if (_canAdjust && !isRecalled) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => _openMarkdownModal(b),
+                  style: invOutlinedButtonStyle(),
+                  icon: const Icon(Icons.percent_rounded, size: 14),
+                  label: const Text('Markdown'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _openRecallModal(b),
+                  style: invOutlinedButtonStyle(foregroundColor: PosTheme.amber),
+                  icon: const Icon(Icons.gpp_bad_outlined, size: 14, color: PosTheme.amber),
+                  label: const Text('Recall'),
+                ),
+                ElevatedButton.icon(
+                  key: ValueKey('expiry-writeoff-btn-${invStr(b['batch_number'])}'),
+                  style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+                  onPressed: () => _openWriteOffModal(b),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                  label: const Text('Write Off'),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }

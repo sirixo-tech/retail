@@ -53,6 +53,7 @@ class AppUpdateCheckResult {
   final String? downloadUrl;
   final String? storeUrl;
   final String? sha256;
+  final String? baseUrl;
 
   const AppUpdateCheckResult({
     required this.appKey,
@@ -67,6 +68,7 @@ class AppUpdateCheckResult {
     this.downloadUrl,
     this.storeUrl,
     this.sha256,
+    this.baseUrl,
   });
 
   bool get hasInstallTarget =>
@@ -78,10 +80,19 @@ class AppUpdateCheckResult {
     required String appKey,
     required String platform,
     required String fallbackCurrentVersion,
+    String? baseUrl,
   }) {
     final data = raw['data'] is Map
         ? Map<String, dynamic>.from(raw['data'] as Map)
         : raw;
+    final rawDownload = data['download_url']?.toString().trim();
+    final rawStore = data['store_url']?.toString().trim();
+    final resolvedDownload = (rawDownload != null && rawDownload.isNotEmpty)
+        ? resolveUpdateUrl(rawDownload, baseUrl: baseUrl)
+        : null;
+    final resolvedStore = (rawStore != null && rawStore.isNotEmpty)
+        ? resolveUpdateUrl(rawStore, baseUrl: baseUrl)
+        : null;
     return AppUpdateCheckResult(
       appKey: appKey,
       platform: platform,
@@ -93,9 +104,10 @@ class AppUpdateCheckResult {
       minVersion: data['min_version']?.toString().trim(),
       rolloutPct: (data['rollout_pct'] as num?)?.toInt() ?? 100,
       notes: (data['notes'] ?? '').toString().trim(),
-      downloadUrl: data['download_url']?.toString().trim(),
-      storeUrl: data['store_url']?.toString().trim(),
+      downloadUrl: resolvedDownload,
+      storeUrl: resolvedStore,
       sha256: data['sha256']?.toString().trim(),
+      baseUrl: baseUrl,
     );
   }
 }
@@ -111,10 +123,35 @@ bool verifySha256Bytes(List<int> bytes, String expectedSha256) {
   return computeSha256Hex(bytes).toLowerCase() == expected;
 }
 
+/// Resolves relative OTA download/store paths (starting with `/`) cleanly against
+/// the configured API [baseUrl] origin before HTTPS validation so server-hosted
+/// installers never fail with an insecure-URL error.
+String resolveUpdateUrl(String? rawUrl, {String? baseUrl}) {
+  final trimmed = rawUrl?.trim() ?? '';
+  if (trimmed.isEmpty) return '';
+  if (trimmed.startsWith('/')) {
+    final normalizedBase = (baseUrl != null && baseUrl.trim().isNotEmpty)
+        ? BrandConfig.normalizeBaseUrl(baseUrl)
+        : '';
+    if (normalizedBase.isEmpty) return trimmed;
+    final baseUri = Uri.tryParse(normalizedBase);
+    if (baseUri == null || baseUri.scheme.isEmpty || baseUri.host.isEmpty) {
+      return trimmed;
+    }
+    return baseUri.resolve(trimmed).toString();
+  }
+  return trimmed;
+}
+
 /// Validates that an OTA download URL uses HTTPS (strict in release builds;
 /// permits `http://localhost` / `127.0.0.1` only in debug mode) (`F-25`).
-bool isAllowedUpdateUrl(String rawUrl, {bool allowDebugLocalHttp = kDebugMode}) {
-  final uri = Uri.tryParse(rawUrl.trim());
+bool isAllowedUpdateUrl(
+  String rawUrl, {
+  bool allowDebugLocalHttp = kDebugMode,
+  String? baseUrl,
+}) {
+  final resolved = resolveUpdateUrl(rawUrl, baseUrl: baseUrl);
+  final uri = Uri.tryParse(resolved.trim());
   if (uri == null || uri.host.isEmpty) return false;
   final scheme = uri.scheme.toLowerCase();
   if (scheme == 'https') return true;
@@ -232,6 +269,7 @@ class AppUpdateService {
         appKey: appKey,
         platform: platform,
         fallbackCurrentVersion: version,
+        baseUrl: normalizedBase,
       );
     } finally {
       if (ownsClient) {
@@ -245,11 +283,13 @@ class AppUpdateService {
   /// Returns the local downloaded path (or opened URL on Web/store links).
   static Future<String> downloadAndLaunchInstaller(
     AppUpdateCheckResult info, {
+    String? baseUrl,
     void Function(double progress)? onProgress,
     Dio? dio,
   }) =>
       impl.downloadAndLaunchInstallerImpl(
         info,
+        baseUrl: baseUrl,
         onProgress: onProgress,
         dio: dio,
       );

@@ -107,6 +107,9 @@ class _PosInventoryHubBodyState extends State<_PosInventoryHubBody> {
   bool _mobileDetailOpen = false;
   String _searchQuery = '';
   PosReportFilterState _analyticsFilter = const PosReportFilterState(preset: '30d');
+  String? _movementsItemId;
+  String? _movementsItemLabel;
+  String? _movementsStoreOverride;
 
   PosStore get _fallbackStore => PosStore(
         id: widget.session.storeId,
@@ -190,11 +193,32 @@ class _PosInventoryHubBodyState extends State<_PosInventoryHubBody> {
     }
   }
 
-  void _selectModule(PosInventoryModule module, {bool openMobileDetail = true}) {
+  void _selectModule(
+    PosInventoryModule module, {
+    bool openMobileDetail = true,
+    bool preserveMovementFilter = false,
+  }) {
     if (!_allowedModules.any((m) => m.module == module)) return;
     setState(() {
       _selectedModule = module;
       if (openMobileDetail) _mobileDetailOpen = true;
+      if (!preserveMovementFilter || module != PosInventoryModule.stockMovements) {
+        _movementsItemId = null;
+        _movementsItemLabel = null;
+        _movementsStoreOverride = null;
+      }
+    });
+  }
+
+  void _openItemHistory(Map<String, dynamic> item) {
+    final itemId = invStr(item['id'], fallback: '');
+    final name = invStr(item['name'], fallback: invStr(item['sku'], fallback: ''));
+    setState(() {
+      _movementsItemId = itemId.isEmpty ? null : itemId;
+      _movementsItemLabel = name.isEmpty ? null : name;
+      _movementsStoreOverride = _activeStoreId;
+      _selectedModule = PosInventoryModule.stockMovements;
+      _mobileDetailOpen = true;
     });
   }
 
@@ -749,6 +773,7 @@ class _PosInventoryHubBodyState extends State<_PosInventoryHubBody> {
           user: user,
           storeId: store.id,
           storeName: store.name,
+          locationCount: _locations.length,
           onNavigateModule: (m) => _selectModule(m),
         ),
       PosInventoryModule.stockLevels => StockLevelsView(
@@ -756,11 +781,18 @@ class _PosInventoryHubBodyState extends State<_PosInventoryHubBody> {
           user: user,
           storeId: store.id,
           storeName: store.name,
+          onOpenItemHistory: _allowedModules.any(
+            (m) => m.module == PosInventoryModule.stockMovements,
+          )
+              ? _openItemHistory
+              : null,
         ),
       PosInventoryModule.stockMovements => StockMovementsView(
           api: widget.api,
           locations: _locations,
-          initialStoreId: 'ALL',
+          initialStoreId: _movementsStoreOverride ?? 'ALL',
+          initialItemId: _movementsItemId,
+          initialItemLabel: _movementsItemLabel,
         ),
       PosInventoryModule.cycleCounts => CycleCountsView(
           api: widget.api,

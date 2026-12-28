@@ -13,14 +13,18 @@ class _CycleCountEntry {
   final String storeItemId;
   final String sku;
   final String name;
+  final String unit;
   final double expectedQty;
+  final double reservedQty;
   final TextEditingController countedCtrl;
 
   _CycleCountEntry({
     required this.storeItemId,
     required this.sku,
     required this.name,
+    required this.unit,
     required this.expectedQty,
+    required this.reservedQty,
     double? initialCount,
   }) : countedCtrl = TextEditingController(
           text: PosFormat.qty(initialCount ?? expectedQty),
@@ -28,13 +32,16 @@ class _CycleCountEntry {
 
   double get countedQty => double.tryParse(countedCtrl.text.trim()) ?? 0;
   double get variance => countedQty - expectedQty;
+  bool get isBelowReserved => countedQty + 0.0001 < reservedQty;
 
   void dispose() => countedCtrl.dispose();
 }
 
-/// Module 5: Cycle Counts — Barcode-scanner-first New Count tab (HID barcode
-/// input + camera scan button + live expected vs counted variance preview + Submit)
-/// and Count History tab.
+/// Module 4: Cycle Counts — Strict Web Console parity:
+/// - Unified barcode scan + catalog autocomplete search input (removed separate catalog dropdown)
+/// - `Load Store Catalog` button (up to 100 SKUs)
+/// - `counted >= reserved` validation guard (removed invented client-side positive-variance lock & Clear All)
+/// - Full-width responsive rows & Posted Count History
 class CycleCountsView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
@@ -68,7 +75,6 @@ class _CycleCountsViewState extends State<CycleCountsView> {
   final List<_CycleCountEntry> _entries = [];
 
   bool get _canAdjust => widget.user.can('inventory.adjust');
-  bool get _canManualReceive => widget.user.can('inventory.manual_receive');
 
   @override
   void initState() {
@@ -135,66 +141,99 @@ class _CycleCountsViewState extends State<CycleCountsView> {
     }
   }
 
-  bool _handleBarcodeLookup(String rawCode) {
-    final q = rawCode.trim().toLowerCase();
-    if (q.isEmpty) return false;
-    final match = _catalog.where((it) {
-      final bc = invStr(it['barcode'], fallback: '').toLowerCase();
-      final sku = invStr(it['sku'], fallback: '').toLowerCase();
-      final name = invStr(it['name'], fallback: '').toLowerCase();
-      return bc == q || sku == q || name == q;
-    }).firstOrNull ??
-        _catalog
-            .where((it) =>
-                invStr(it['name'], fallback: '').toLowerCase().contains(q) ||
-                invStr(it['sku'], fallback: '').toLowerCase().contains(q))
-            .firstOrNull;
+  List<Map<String, dynamic>> get _autocompleteMatches {
+    final q = _barcodeCtrl.text.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    return _catalog
+        .where((it) {
+          final bc = invStr(it['barcode'], fallback: '').toLowerCase();
+          final sku = invStr(it['sku'], fallback: '').toLowerCase();
+          final name = invStr(it['name'], fallback: '').toLowerCase();
+          return bc.contains(q) || sku.contains(q) || name.contains(q);
+        })
+        .take(8)
+        .toList();
+  }
 
-    if (match == null) {
-      PosToast.warning('No item found for "$rawCode" at ${widget.storeName}.');
-      return false;
-    }
-
-    final itemId = invStr(match['id'], fallback: '');
+  void _addCatalogItem(Map<String, dynamic> item, {required bool incrementIfExists}) {
+    final itemId = invStr(item['id'], fallback: '');
+    if (itemId.isEmpty) return;
     final existing = _entries.where((e) => e.storeItemId == itemId).firstOrNull;
     setState(() {
       if (existing != null) {
-        final next = existing.countedQty + 1;
-        existing.countedCtrl.text = PosFormat.qty(next);
+        if (incrementIfExists) {
+          existing.countedCtrl.text = PosFormat.qty(existing.countedQty + 1);
+        }
       } else {
         _entries.insert(
           0,
           _CycleCountEntry(
             storeItemId: itemId,
-            sku: invStr(match['sku']),
-            name: invStr(match['name']),
-            expectedQty: invDouble(match['on_hand']),
-            initialCount: 1,
+            sku: invStr(item['sku']),
+            name: invStr(item['name']),
+            unit: invStr(item['unit_short'], fallback: 'units'),
+            expectedQty: invDouble(item['on_hand']),
+            reservedQty: invDouble(item['reserved']).clamp(0, double.infinity),
+            initialCount: incrementIfExists ? 1 : invDouble(item['on_hand']),
+          ),
+        );
+      }
+      _barcodeCtrl.clear();
+    });
+  }
+
+  bool _handleBarcodeLookup(String rawCode) {
+    final q = rawCode.trim().toLowerCase();
+    if (q.isEmpty) return false;
+    final exact = _catalog.where((it) {
+      final bc = invStr(it['barcode'], fallback: '').toLowerCase();
+      final sku = invStr(it['sku'], fallback: '').toLowerCase();
+      final name = invStr(it['name'], fallback: '').toLowerCase();
+      return bc == q || sku == q || name == q;
+    }).firstOrNull;
+    final match = exact ??
+        (_autocompleteMatches.length == 1
+            ? _autocompleteMatches.first
+            : _catalog
+                .where((it) =>
+                    invStr(it['name'], fallback: '').toLowerCase().contains(q) ||
+                    invStr(it['sku'], fallback: '').toLowerCase().contains(q))
+                .firstOrNull);
+
+    if (match == null) {
+      PosToast.warning('No item found for "$rawCode" at ${widget.storeName}.');
+      return false;
+    }
+    _addCatalogItem(match, incrementIfExists: true);
+    return true;
+  }
+
+  void _loadStoreCatalog() {
+    if (_catalog.isEmpty) return;
+    final existingIds = _entries.map((e) => e.storeItemId).toSet();
+    final additions = _catalog
+        .where((it) => !existingIds.contains(invStr(it['id'], fallback: '')))
+        .take(100)
+        .toList();
+    if (additions.isEmpty) {
+      PosToast.info('All available catalog items are already loaded in this count sheet.');
+      return;
+    }
+    setState(() {
+      for (final it in additions) {
+        _entries.add(
+          _CycleCountEntry(
+            storeItemId: invStr(it['id'], fallback: ''),
+            sku: invStr(it['sku']),
+            name: invStr(it['name']),
+            unit: invStr(it['unit_short'], fallback: 'units'),
+            expectedQty: invDouble(it['on_hand']),
+            reservedQty: invDouble(it['reserved']).clamp(0, double.infinity),
           ),
         );
       }
     });
-    return true;
-  }
-
-  void _addCatalogItem(Map<String, dynamic> item) {
-    final itemId = invStr(item['id'], fallback: '');
-    if (itemId.isEmpty) return;
-    if (_entries.any((e) => e.storeItemId == itemId)) {
-      PosToast.info('${invStr(item['name'])} is already in this count sheet.');
-      return;
-    }
-    setState(() {
-      _entries.insert(
-        0,
-        _CycleCountEntry(
-          storeItemId: itemId,
-          sku: invStr(item['sku']),
-          name: invStr(item['name']),
-          expectedQty: invDouble(item['on_hand']),
-        ),
-      );
-    });
+    PosToast.success('Loaded ${additions.length} items into cycle count sheet.');
   }
 
   Future<void> _openCameraScanner() async {
@@ -212,10 +251,10 @@ class _CycleCountsViewState extends State<CycleCountsView> {
 
   Future<void> _submitCount() async {
     if (_entries.isEmpty || _submitting) return;
-    final hasPositive = _entries.any((e) => e.variance > 0.0001);
-    if (hasPositive && !_canManualReceive) {
+    final belowReserved = _entries.where((e) => e.isBelowReserved).firstOrNull;
+    if (belowReserved != null) {
       PosToast.error(
-        'Positive stock count increases require inventory.manual_receive permission.',
+        '${belowReserved.name}: counted qty (${PosFormat.qty(belowReserved.countedQty)}) cannot be below reserved stock (${PosFormat.qty(belowReserved.reservedQty)} ${belowReserved.unit}).',
       );
       return;
     }
@@ -223,17 +262,17 @@ class _CycleCountsViewState extends State<CycleCountsView> {
     try {
       await widget.api.submitCycleCount(widget.storeId, {
         'notes': _notesCtrl.text.trim().isEmpty
-            ? 'POS Cycle Count (${_entries.length} SKUs)'
+            ? 'Cycle count posted (${_entries.length} SKUs)'
             : _notesCtrl.text.trim(),
         'lines': _entries
             .map((e) => {
                   'store_item_id': e.storeItemId,
-                  'counted_qty': e.countedQty,
+                  'counted_qty': e.countedQty.clamp(0, 999999999),
                 })
             .toList(),
       });
       if (!mounted) return;
-      PosToast.success('Cycle count submitted (${_entries.length} items reconciled).');
+      PosToast.success('Cycle count approved & ${_entries.length} stock adjustments posted.');
       setState(() {
         _clearEntries();
         _notesCtrl.clear();
@@ -255,7 +294,8 @@ class _CycleCountsViewState extends State<CycleCountsView> {
     }
 
     final totalVariance = _entries.fold<double>(0, (s, e) => s + e.variance);
-    final hasPositiveVariance = _entries.any((e) => e.variance > 0.0001);
+    final hasReservedViolation = _entries.any((e) => e.isBelowReserved);
+    final matches = _autocompleteMatches;
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -268,23 +308,25 @@ class _CycleCountsViewState extends State<CycleCountsView> {
           children: [
             InvModuleHeader(
               eyebrow: 'STOCK & CONTROL / CYCLE COUNTS',
-              title: 'Barcode Cycle Counts',
-              subtitle: 'Scan shelves with HID or camera scanner and preview variance before posting',
+              title: 'Store Cycle Counts & Variance Approval',
+              subtitle:
+                  'Scan barcodes or search SKUs to audit physical counts and post atomic stock adjustments.',
               loading: _loading,
               onRefresh: _load,
-              bottomStrip: Row(
+              bottomStrip: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   InvTabChip(
                     key: const ValueKey('cycle-tab-new'),
-                    label: 'New Count',
+                    label: 'Active Cycle Count',
                     count: _entries.length,
                     active: _tab == 'new',
                     onTap: () => setState(() => _tab = 'new'),
                   ),
-                  const SizedBox(width: 8),
                   InvTabChip(
                     key: const ValueKey('cycle-tab-history'),
-                    label: 'Count History',
+                    label: 'Posted Count History',
                     count: _history.length,
                     active: _tab == 'history',
                     accent: PosTheme.sky,
@@ -298,70 +340,125 @@ class _CycleCountsViewState extends State<CycleCountsView> {
               if (!_canAdjust)
                 const PosErrorBanner(
                   tone: PosErrorTone.permission,
-                  message: 'View-only mode. You need inventory.adjust permission to submit physical cycle counts.',
+                  message:
+                      'View-only mode. You need inventory.adjust permission to submit physical cycle counts.',
                 )
               else ...[
                 InvSectionCard(
-                  title: 'Scan Barcode or Pick SKU',
-                  subtitle: 'Scanning the same barcode increments counted quantity by +1',
+                  title: 'Barcode Scan & Catalog Search',
+                  subtitle: 'Press Enter on exact barcode/SKU to increment +1, or tap a match below',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              key: const ValueKey('cycle-count-barcode-input'),
-                              controller: _barcodeCtrl,
-                              focusNode: _barcodeFocus,
-                              textInputAction: TextInputAction.done,
-                              onSubmitted: (val) {
-                                _handleBarcodeLookup(val);
-                                _barcodeCtrl.clear();
-                                _barcodeFocus.requestFocus();
-                              },
-                              decoration: const InputDecoration(
-                                hintText: 'Scan barcode or type SKU and press Enter...',
-                                prefixIcon: Icon(Icons.barcode_reader, size: 19),
-                              ),
+                      LayoutBuilder(
+                        builder: (ctx, box) {
+                          final searchInput = TextField(
+                            key: const ValueKey('cycle-count-barcode-input'),
+                            controller: _barcodeCtrl,
+                            focusNode: _barcodeFocus,
+                            textInputAction: TextInputAction.done,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (val) {
+                              _handleBarcodeLookup(val);
+                              _barcodeFocus.requestFocus();
+                            },
+                            decoration: InputDecoration(
+                              hintText: 'Scan barcode or search SKU / product name...',
+                              prefixIcon: const Icon(Icons.barcode_reader, size: 19),
+                              suffixIcon: _barcodeCtrl.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close_rounded, size: 16),
+                                      onPressed: () {
+                                        _barcodeCtrl.clear();
+                                        setState(() {});
+                                      },
+                                    )
+                                  : null,
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          ElevatedButton.icon(
-                            key: const ValueKey('cycle-count-camera-btn'),
-                            onPressed: _openCameraScanner,
-                            icon: const Icon(Icons.qr_code_scanner_rounded, size: 17),
-                            label: const Text('Scan'),
-                          ),
-                        ],
+                          );
+                          final actionRow = Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              ElevatedButton.icon(
+                                key: const ValueKey('cycle-count-camera-btn'),
+                                onPressed: _openCameraScanner,
+                                style: invPrimaryButtonStyle(),
+                                icon: const Icon(Icons.qr_code_scanner_rounded, size: 16),
+                                label: const Text('Scan'),
+                              ),
+                              OutlinedButton.icon(
+                                key: const ValueKey('cycle-load-catalog-btn'),
+                                onPressed: _catalog.isEmpty ? null : _loadStoreCatalog,
+                                style: invOutlinedButtonStyle(),
+                                icon: const Icon(Icons.search_rounded, size: 15),
+                                label: Text(
+                                  'Load Store Catalog (${_catalog.length > 100 ? 100 : _catalog.length})',
+                                ),
+                              ),
+                            ],
+                          );
+                          if (box.maxWidth < 620) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                searchInput,
+                                const SizedBox(height: 10),
+                                actionRow,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: searchInput),
+                              const SizedBox(width: 8),
+                              actionRow,
+                            ],
+                          );
+                        },
                       ),
-                      if (_catalog.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          key: const ValueKey('cycle-count-item-picker'),
-                          initialValue: null,
-                          decoration: const InputDecoration(
-                            labelText: 'Or add SKU manually from location catalog',
-                            isDense: true,
+                      if (matches.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          decoration: BoxDecoration(
+                            color: PosTheme.mutedSurfaceOf(context),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: PosTheme.borderOf(context)),
                           ),
-                          items: _catalog
-                              .take(80)
-                              .map((it) => DropdownMenuItem<String>(
-                                    value: invStr(it['id'], fallback: ''),
-                                    child: Text(
-                                      '${invStr(it['name'])} (${invStr(it['sku'])}) · Exp ${PosFormat.qty(invDouble(it['on_hand']))}',
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ))
-                              .toList(),
-                          onChanged: (id) {
-                            if (id == null) return;
-                            final found = _catalog
-                                .where((i) => invStr(i['id'], fallback: '') == id)
-                                .firstOrNull;
-                            if (found != null) _addCatalogItem(found);
-                          },
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: matches.map((it) {
+                              return InkWell(
+                                onTap: () => _addCatalogItem(it, incrementIfExists: false),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${invStr(it['name'])} (${invStr(it['sku'])})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Expected: ${PosFormat.qty(invDouble(it['on_hand']))} ${invStr(it['unit_short'], fallback: '')}',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: PosTheme.mutedInkOf(context),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }).toList(),
+                          ),
                         ),
                       ],
                     ],
@@ -383,25 +480,27 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                           compact: true,
                           icon: Icons.fact_check_outlined,
                           title: 'Ready to count',
-                          subtitle: 'Scan a barcode or select an item above to start counting.',
+                          subtitle:
+                              'Scan a barcode, search above, or tap Load Store Catalog to begin counting.',
                         )
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (hasPositiveVariance && !_canManualReceive)
+                            if (hasReservedViolation)
                               const Padding(
                                 padding: EdgeInsets.only(bottom: 10),
                                 child: PosErrorBanner(
-                                  tone: PosErrorTone.warning,
                                   message:
-                                      'One or more lines have a positive surplus variance which requires inventory.manual_receive approval.',
+                                      'One or more items have counted quantity below reserved stock. Adjust counted quantity before submitting.',
                                 ),
                               ),
                             ..._entries.map((e) {
                               final v = e.variance;
-                              final vColor = v.abs() < 0.0001
-                                  ? PosTheme.emerald
-                                  : (v > 0 ? PosTheme.sky : PosTheme.rose);
+                              final vColor = e.isBelowReserved
+                                  ? PosTheme.rose
+                                  : v.abs() < 0.0001
+                                      ? PosTheme.emerald
+                                      : (v > 0 ? PosTheme.sky : PosTheme.rose);
                               return Container(
                                 key: ValueKey('cycle-line-${e.sku}'),
                                 margin: const EdgeInsets.only(bottom: 8),
@@ -409,74 +508,109 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                 decoration: BoxDecoration(
                                   color: PosTheme.mutedSurfaceOf(context),
                                   borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: PosTheme.borderOf(context)),
+                                  border: Border.all(
+                                    color: e.isBelowReserved
+                                        ? PosTheme.rose
+                                        : PosTheme.borderOf(context),
+                                  ),
                                 ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
+                                child: LayoutBuilder(
+                                  builder: (ctx, rowBox) {
+                                    final infoCol = Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          e.name,
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        Text(
+                                          'SKU ${e.sku} · Expected: ${PosFormat.qty(e.expectedQty)} ${e.unit}${e.reservedQty > 0 ? ' · Reserved: ${PosFormat.qty(e.reservedQty)}' : ''}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: PosTheme.mutedInkOf(ctx),
+                                          ),
+                                        ),
+                                        if (e.isBelowReserved)
                                           Text(
-                                            e.name,
+                                            'Below reserved stock (${PosFormat.qty(e.reservedQty)} ${e.unit})',
                                             style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w800,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: PosTheme.rose,
                                             ),
                                           ),
-                                          Text(
-                                            'SKU ${e.sku} · Expected: ${PosFormat.qty(e.expectedQty)}',
+                                      ],
+                                    );
+                                    final controls = Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: 88,
+                                          child: TextField(
+                                            key: ValueKey('cycle-counted-${e.sku}'),
+                                            controller: e.countedCtrl,
+                                            keyboardType: const TextInputType.numberWithOptions(
+                                              decimal: true,
+                                            ),
+                                            textAlign: TextAlign.center,
+                                            onChanged: (_) => setState(() {}),
+                                            decoration: const InputDecoration(
+                                              labelText: 'Counted',
+                                              isDense: true,
+                                              contentPadding: EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 8,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        SizedBox(
+                                          width: 68,
+                                          child: Text(
+                                            '${v >= 0 ? '+' : ''}${PosFormat.qty(v)}',
+                                            key: ValueKey('cycle-variance-${e.sku}'),
+                                            textAlign: TextAlign.right,
                                             style: TextStyle(
-                                              fontSize: 11.5,
-                                              color: PosTheme.mutedInkOf(context),
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w900,
+                                              color: vColor,
                                             ),
                                           ),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Remove line',
+                                          onPressed: () {
+                                            setState(() {
+                                              _entries.remove(e);
+                                              e.dispose();
+                                            });
+                                          },
+                                          icon: const Icon(Icons.close_rounded, size: 17),
+                                        ),
+                                      ],
+                                    );
+                                    if (rowBox.maxWidth < 500) {
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          infoCol,
+                                          const SizedBox(height: 8),
+                                          Align(alignment: Alignment.centerRight, child: controls),
                                         ],
-                                      ),
-                                    ),
-                                    SizedBox(
-                                      width: 88,
-                                      child: TextField(
-                                        key: ValueKey('cycle-counted-${e.sku}'),
-                                        controller: e.countedCtrl,
-                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                        textAlign: TextAlign.center,
-                                        onChanged: (_) => setState(() {}),
-                                        decoration: const InputDecoration(
-                                          labelText: 'Counted',
-                                          isDense: true,
-                                          contentPadding: EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 8,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    SizedBox(
-                                      width: 68,
-                                      child: Text(
-                                        '${v >= 0 ? '+' : ''}${PosFormat.qty(v)}',
-                                        key: ValueKey('cycle-variance-${e.sku}'),
-                                        textAlign: TextAlign.right,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w900,
-                                          color: vColor,
-                                        ),
-                                      ),
-                                    ),
-                                    IconButton(
-                                      tooltip: 'Remove line',
-                                      onPressed: () {
-                                        setState(() {
-                                          _entries.remove(e);
-                                          e.dispose();
-                                        });
-                                      },
-                                      icon: const Icon(Icons.close_rounded, size: 17),
-                                    ),
-                                  ],
+                                      );
+                                    }
+                                    return Row(
+                                      children: [
+                                        Expanded(child: infoCol),
+                                        const SizedBox(width: 8),
+                                        controls,
+                                      ],
+                                    );
+                                  },
                                 ),
                               );
                             }),
@@ -492,16 +626,10 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.end,
                               children: [
-                                OutlinedButton(
-                                  onPressed: _submitting
-                                      ? null
-                                      : () => setState(_clearEntries),
-                                  child: const Text('Clear All'),
-                                ),
-                                const SizedBox(width: 10),
                                 ElevatedButton.icon(
                                   key: const ValueKey('cycle-submit-btn'),
-                                  onPressed: _submitting ? null : _submitCount,
+                                  onPressed: _submitting || hasReservedViolation ? null : _submitCount,
+                                  style: invPrimaryButtonStyle(),
                                   icon: _submitting
                                       ? const SizedBox(
                                           width: 14,
@@ -511,7 +639,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                             color: Colors.white,
                                           ),
                                         )
-                                      : const Icon(Icons.check_circle_outline_rounded, size: 17),
+                                      : const Icon(Icons.check_circle_outline_rounded, size: 16),
                                   label: Text(_submitting ? 'Submitting...' : 'Submit Cycle Count'),
                                 ),
                               ],
@@ -522,7 +650,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
               ],
             ] else ...[
               InvSectionCard(
-                title: 'Cycle Count History (${_history.length})',
+                title: 'Posted Count History (${_history.length})',
                 child: _history.isEmpty
                     ? PosEmptyState(
                         compact: true,
@@ -531,6 +659,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                         subtitle: 'Submitted physical counts for ${widget.storeName} appear here.',
                       )
                     : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: _history.map((c) {
                           final lines = invList(c['lines']);
                           return Container(
@@ -542,7 +671,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                               border: Border.all(color: PosTheme.borderOf(context)),
                             ),
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Row(
                                   children: [
@@ -555,6 +684,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                         ),
                                       ),
                                     ),
+                                    const SizedBox(width: 8),
                                     InvStatusPill(label: invStr(c['status'], fallback: 'completed')),
                                   ],
                                 ),
@@ -569,20 +699,20 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                 if (lines.isNotEmpty) ...[
                                   const SizedBox(height: 8),
                                   ...lines.take(5).map((ln) {
-                                    final diff = invDouble(ln['variance'] ??
+                                    final diff = invDouble(ln['variance_qty'] ??
+                                        ln['variance'] ??
                                         (invDouble(ln['counted_qty']) -
                                             invDouble(ln['expected_qty'])));
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(vertical: 2),
-                                      child: Row(
+                                      child: Wrap(
+                                        spacing: 8,
+                                        runSpacing: 2,
+                                        alignment: WrapAlignment.spaceBetween,
                                         children: [
-                                          Expanded(
-                                            child: Text(
-                                              '${invStr(ln['item_name'])} (${invStr(ln['sku'])})',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(fontSize: 12),
-                                            ),
+                                          Text(
+                                            '${invStr(ln['item_name'])} (${invStr(ln['sku'])})',
+                                            style: const TextStyle(fontSize: 12),
                                           ),
                                           Text(
                                             'Exp ${PosFormat.qty(invDouble(ln['expected_qty']))} → Cnt ${PosFormat.qty(invDouble(ln['counted_qty']))} (${diff >= 0 ? '+' : ''}${PosFormat.qty(diff)})',

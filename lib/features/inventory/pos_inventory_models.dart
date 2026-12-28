@@ -176,7 +176,7 @@ const List<PosInventoryModuleDef> kAllInventoryModules = [
     group: 'Procurement & Suppliers',
     title: 'Purchase Orders & GRN',
     shortTitle: 'Purchase Orders',
-    subtitle: 'Create/edit POs, supplier notify, GRN & QR-scan receive, PDFs & 3-way invoices',
+    subtitle: 'Create/edit POs, supplier notify, GRN & QR-scan receive, payments & PO PDF',
     icon: Icons.receipt_long_rounded,
     accent: PosTheme.accentViolet,
     requiredAnyPermissions: [
@@ -235,9 +235,9 @@ const List<PosInventoryModuleDef> kAllInventoryModules = [
   PosInventoryModuleDef(
     module: PosInventoryModule.openingStock,
     group: 'Setup & Analytics',
-    title: 'Opening Stock & Bulk Import',
+    title: 'Opening Stock',
     shortTitle: 'Opening Stock',
-    subtitle: 'Per-location opening balances & Excel/CSV dry-run import, commit & reversal',
+    subtitle: 'Bulk Excel/CSV opening stock dry-run validation, import & ledger reversals',
     icon: Icons.upload_file_rounded,
     accent: PosTheme.amber,
     requiredAnyPermissions: [

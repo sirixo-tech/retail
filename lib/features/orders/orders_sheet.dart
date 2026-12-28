@@ -808,11 +808,12 @@ class _OrdersAndSalesSheetState extends State<OrdersAndSalesSheet> {
                 TextButton(
                   onPressed: widget.onRetryOfflineSync,
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    minimumSize: const Size(0, 34),
+                    visualDensity: VisualDensity.standard,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   ),
-                  child: const Text('Sync Now', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  child: const Text('Sync Now', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                 ),
               ],
             ),

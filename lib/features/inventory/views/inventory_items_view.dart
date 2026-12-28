@@ -9,9 +9,13 @@ import '../../../widgets/pos_error_state.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 8: Inventory Items & Meta — Per-location SKU assignment
-/// (`warehouse-assign`), Reorder/Cost/Supplier/Status metadata editor
-/// (`inventory-meta`), and Item Activity timeline modal (`activity`).
+/// Module 8: Inventory Items & Meta — Strict Web Console parity:
+/// - Full-width 8-col table on desktop (`Product & SKU`, `Unit`, `On Hand`, `Reorder Pt`,
+///   `Unit Cost`, `Supplier`, `Status`, `Actions`) & full-width cards on mobile
+/// - `All` / `Active` / `Inactive` filter tabs
+/// - Assign SKU modal with `Assign Existing Product` vs `Quick-Create Product` switcher,
+///   `Unit` dropdown, Reorder Point default `'0'`, plain `Opening Stock` (NO invented
+///   disabled `Opening (Locked)` field!), and `Active` Switch (NO Status dropdown!)
 class InventoryItemsView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
@@ -34,8 +38,11 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _loading = true;
   Object? _error;
+  String _statusFilter = 'all'; // all | active | inactive
   List<Map<String, dynamic>> _items = const [];
   List<Map<String, dynamic>> _suppliers = const [];
+  List<Map<String, dynamic>> _units = const [];
+  List<Map<String, dynamic>> _tenantCatalog = const [];
 
   bool get _canEdit => widget.user.canAny(const [
         'inventory.adjust',
@@ -43,7 +50,6 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
         'catalog.manage',
         'inventory.opening_stock',
       ]);
-  bool get _canManualReceive => widget.user.can('inventory.manual_receive');
 
   @override
   void initState() {
@@ -80,6 +86,8 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
           q: _searchCtrl.text.trim(),
         ),
         widget.api.fetchSuppliers().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api.fetchCatalogUnits().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api.fetchPurchaseCatalog().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       final pageRes = results[0] as ({
@@ -93,6 +101,8 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
       setState(() {
         _items = pageRes.items;
         _suppliers = results[1] as List<Map<String, dynamic>>;
+        _units = results[2] as List<Map<String, dynamic>>;
+        _tenantCatalog = results[3] as List<Map<String, dynamic>>;
         _loading = false;
       });
     } catch (e) {
@@ -105,47 +115,138 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
   }
 
   Future<void> _openAssignItemModal() async {
+    String addMode = _tenantCatalog.isNotEmpty ? 'existing' : 'new'; // existing | new
+    String sourceProductId = '';
     final nameCtrl = TextEditingController();
     final skuCtrl = TextEditingController();
     final costCtrl = TextEditingController();
-    final reorderCtrl = TextEditingController(text: '10');
-    final openQtyCtrl = TextEditingController();
+    final reorderCtrl = TextEditingController(text: '0');
+    final openQtyCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
+    String unitId = _units.isNotEmpty ? invStr(_units.first['id'], fallback: '') : '';
     String supplierId = '';
+    bool isActive = true;
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [nameCtrl, skuCtrl, costCtrl, reorderCtrl, openQtyCtrl, notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'ASSIGN SKU TO LOCATION',
-            title: 'Assign / Provision Inventory Item',
+            title: 'Add Inventory Item',
             subtitle: widget.storeName,
             icon: Icons.add_box_outlined,
-            maxWidth: 480,
-            maxHeight: 590,
+            maxWidth: 500,
+            maxHeight: 650,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(labelText: 'Product Name *'),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      InvTabChip(
+                        key: const ValueKey('assign-mode-existing'),
+                        label: 'Assign Existing Product',
+                        active: addMode == 'existing',
+                        onTap: () => setModal(() {
+                          addMode = 'existing';
+                          err = null;
+                        }),
+                      ),
+                      InvTabChip(
+                        key: const ValueKey('assign-mode-new'),
+                        label: 'Quick-Create Product',
+                        active: addMode == 'new',
+                        accent: PosTheme.emerald,
+                        onTap: () => setModal(() {
+                          addMode = 'new';
+                          err = null;
+                        }),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 12),
+                  if (addMode == 'existing') ...[
+                    if (_tenantCatalog.isEmpty)
+                      const PosErrorBanner(
+                        tone: PosErrorTone.warning,
+                        message:
+                            'No existing tenant products available to pick. Switch to Quick-Create Product.',
+                      )
+                    else
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: sourceProductId.isEmpty ? null : sourceProductId,
+                        hint: const Text('Select an existing product...'),
+                        decoration: const InputDecoration(labelText: 'Existing Product *'),
+                        items: _tenantCatalog
+                            .map((p) => DropdownMenuItem<String>(
+                                  value: invStr(p['id'] ?? p['store_item_id'], fallback: ''),
+                                  child: Text(
+                                    '${invStr(p['name'])} (${invStr(p['sku'])})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (v) {
+                          setModal(() {
+                            sourceProductId = v ?? '';
+                            final match = _tenantCatalog
+                                .where((p) =>
+                                    invStr(p['id'] ?? p['store_item_id'], fallback: '') ==
+                                    sourceProductId)
+                                .firstOrNull;
+                            if (match != null && costCtrl.text.trim().isEmpty) {
+                              final c = invInt(match['cost_paise']);
+                              if (c > 0) costCtrl.text = invRupeesFromPaise(c);
+                            }
+                          });
+                        },
+                      ),
+                  ] else ...[
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(labelText: 'Product Name *'),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: skuCtrl,
+                      decoration: const InputDecoration(labelText: 'SKU (Auto if blank)'),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Row(
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: skuCtrl,
-                          decoration: const InputDecoration(labelText: 'SKU (Auto if blank)'),
+                      if (_units.isNotEmpty) ...[
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: _units.any((u) => invStr(u['id'], fallback: '') == unitId)
+                                ? unitId
+                                : '',
+                            decoration: const InputDecoration(labelText: 'Unit'),
+                            items: [
+                              const DropdownMenuItem(value: '', child: Text('Default')),
+                              ..._units.map((u) => DropdownMenuItem<String>(
+                                    value: invStr(u['id'], fallback: ''),
+                                    child: Text(
+                                      invStr(u['short_name'], fallback: invStr(u['name'])),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  )),
+                            ],
+                            onChanged: (v) => setModal(() => unitId = v ?? ''),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
+                        const SizedBox(width: 10),
+                      ],
                       Expanded(
                         child: TextField(
                           controller: costCtrl,
@@ -160,6 +261,7 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                     children: [
                       Expanded(
                         child: TextField(
+                          key: const ValueKey('assign-reorder-input'),
                           controller: reorderCtrl,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
                           decoration: const InputDecoration(labelText: 'Reorder Point'),
@@ -168,12 +270,10 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
+                          key: const ValueKey('assign-opening-input'),
                           controller: openQtyCtrl,
-                          enabled: _canManualReceive,
                           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: InputDecoration(
-                            labelText: _canManualReceive ? 'Opening Stock' : 'Opening (Locked)',
-                          ),
+                          decoration: const InputDecoration(labelText: 'Opening Stock'),
                         ),
                       ),
                     ],
@@ -194,7 +294,14 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                       onChanged: (v) => setModal(() => supplierId = v ?? ''),
                     ),
                   ],
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Active', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    value: isActive,
+                    onChanged: (v) => setModal(() => isActive = v),
+                  ),
+                  const SizedBox(height: 6),
                   TextField(
                     controller: notesCtrl,
                     decoration: const InputDecoration(labelText: 'Inventory Notes'),
@@ -209,30 +316,45 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
-                          if (nameCtrl.text.trim().isEmpty) {
+                          if (addMode == 'existing' && sourceProductId.isEmpty) {
+                            setModal(() => err = 'Select an existing product to assign.');
+                            return;
+                          }
+                          if (addMode == 'new' && nameCtrl.text.trim().isEmpty) {
                             setModal(() => err = 'Enter a product name.');
                             return;
                           }
-                          setModal(() => saving = true);
+                          setModal(() {
+                            saving = true;
+                            err = null;
+                          });
                           try {
-                            final openQty = _canManualReceive
-                                ? (double.tryParse(openQtyCtrl.text.trim()) ?? 0)
-                                : 0.0;
+                            final openQty =
+                                (double.tryParse(openQtyCtrl.text.trim()) ?? 0).clamp(0, 999999999);
+                            final reorderPt =
+                                (double.tryParse(reorderCtrl.text.trim()) ?? 0).clamp(0, 999999999);
                             await widget.api.assignWarehouseItems(widget.storeId, {
-                              'name': nameCtrl.text.trim(),
-                              if (skuCtrl.text.trim().isNotEmpty) 'sku': skuCtrl.text.trim(),
-                              if (costCtrl.text.trim().isNotEmpty)
-                                'cost_paise': invPaiseFromRupees(costCtrl.text),
-                              if (double.tryParse(reorderCtrl.text.trim()) != null)
-                                'reorder_point': double.parse(reorderCtrl.text.trim()),
-                              if (openQty > 0) 'opening_stock': openQty,
-                              if (supplierId.isNotEmpty) 'preferred_supplier_id': supplierId,
+                              if (addMode == 'existing') 'source_store_item_id': sourceProductId,
+                              if (addMode == 'new') 'name': nameCtrl.text.trim(),
+                              if (addMode == 'new' && skuCtrl.text.trim().isNotEmpty)
+                                'sku': skuCtrl.text.trim(),
+                              if (unitId.isNotEmpty) 'unit_id': unitId,
+                              'status': isActive ? 'active' : 'inactive',
+                              'cost_paise': invPaiseFromRupees(costCtrl.text),
+                              'reorder_point': reorderPt,
+                              'opening_stock': openQty,
+                              'preferred_supplier_id': supplierId.isEmpty ? null : supplierId,
                               if (notesCtrl.text.trim().isNotEmpty) 'notes': notesCtrl.text.trim(),
                             });
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
@@ -245,24 +367,17 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                             }
                           }
                         },
-                  child: Text(saving ? 'Assigning...' : 'Assign SKU'),
+                  child: Text(saving ? 'Saving...' : 'Add Item'),
                 ),
               ],
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('SKU assigned to ${widget.storeName}.');
-        _load();
-      }
-    } finally {
-      nameCtrl.dispose();
-      skuCtrl.dispose();
-      costCtrl.dispose();
-      reorderCtrl.dispose();
-      openQtyCtrl.dispose();
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('SKU added to ${widget.storeName}.');
+      _load();
     }
   }
 
@@ -272,26 +387,29 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
     final costCtrl = TextEditingController(text: invRupeesFromPaise(invInt(item['cost_paise'])));
     final reorderCtrl = TextEditingController(text: PosFormat.qty(invDouble(item['reorder_point'])));
     final notesCtrl = TextEditingController(text: invStr(item['notes'], fallback: ''));
-    String status = invStr(item['status'], fallback: 'active');
+    String unitId = invStr(item['unit_id'], fallback: '');
+    bool isActive = invStr(item['status'], fallback: 'active').toLowerCase() != 'inactive';
     String supplierId = invStr(item['preferred_supplier_id'], fallback: '');
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [nameCtrl, skuCtrl, costCtrl, reorderCtrl, notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'INVENTORY METADATA',
             title: invStr(item['name']),
-            subtitle: 'Edit cost, reorder point, default supplier & active status',
+            subtitle: 'Edit cost, reorder point, unit, default supplier & active status',
             icon: Icons.tune_rounded,
             maxWidth: 480,
-            maxHeight: 590,
+            maxHeight: 610,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Item Name')),
                   const SizedBox(height: 10),
@@ -318,19 +436,26 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                           decoration: const InputDecoration(labelText: 'Reorder Point'),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          initialValue: status == 'inactive' ? 'inactive' : 'active',
-                          decoration: const InputDecoration(labelText: 'Status'),
-                          items: const [
-                            DropdownMenuItem(value: 'active', child: Text('Active')),
-                            DropdownMenuItem(value: 'inactive', child: Text('Inactive')),
-                          ],
-                          onChanged: (v) => setModal(() => status = v ?? 'active'),
+                      if (_units.isNotEmpty) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: _units.any((u) => invStr(u['id'], fallback: '') == unitId)
+                                ? unitId
+                                : '',
+                            decoration: const InputDecoration(labelText: 'Unit'),
+                            items: [
+                              const DropdownMenuItem(value: '', child: Text('Default')),
+                              ..._units.map((u) => DropdownMenuItem<String>(
+                                    value: invStr(u['id'], fallback: ''),
+                                    child: Text(invStr(u['short_name'], fallback: invStr(u['name']))),
+                                  )),
+                            ],
+                            onChanged: (v) => setModal(() => unitId = v ?? ''),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   if (_suppliers.isNotEmpty) ...[
@@ -340,7 +465,7 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                       initialValue: _suppliers.any((s) => invStr(s['id'], fallback: '') == supplierId)
                           ? supplierId
                           : '',
-                      decoration: const InputDecoration(labelText: 'Default Supplier'),
+                      decoration: const InputDecoration(labelText: 'Preferred Supplier'),
                       items: [
                         const DropdownMenuItem(value: '', child: Text('Unassigned')),
                         ..._suppliers.map((s) => DropdownMenuItem<String>(
@@ -351,7 +476,15 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                       onChanged: (v) => setModal(() => supplierId = v ?? ''),
                     ),
                   ],
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    key: const ValueKey('item-meta-active-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Active', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    value: isActive,
+                    onChanged: (v) => setModal(() => isActive = v),
+                  ),
+                  const SizedBox(height: 6),
                   TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes')),
                   if (err != null) ...[
                     const SizedBox(height: 10),
@@ -363,9 +496,14 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -377,10 +515,11 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                               {
                                 'name': nameCtrl.text.trim(),
                                 'sku': skuCtrl.text.trim(),
+                                if (unitId.isNotEmpty) 'unit_id': unitId,
                                 'cost_paise': invPaiseFromRupees(costCtrl.text),
                                 if (double.tryParse(reorderCtrl.text.trim()) != null)
                                   'reorder_point': double.parse(reorderCtrl.text.trim()),
-                                'status': status,
+                                'status': isActive ? 'active' : 'inactive',
                                 'preferred_supplier_id': supplierId.isEmpty ? null : supplierId,
                                 'notes': notesCtrl.text.trim(),
                               },
@@ -401,17 +540,11 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Updated inventory metadata.');
-        _load();
-      }
-    } finally {
-      nameCtrl.dispose();
-      skuCtrl.dispose();
-      costCtrl.dispose();
-      reorderCtrl.dispose();
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Updated inventory metadata.');
+      _load();
     }
   }
 
@@ -428,11 +561,32 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
     );
   }
 
+  String _supplierNameFor(Map<String, dynamic> it) {
+    final direct = invStr(it['preferred_supplier_name'] ?? it['supplier_name'], fallback: '');
+    if (direct.isNotEmpty) return direct;
+    final sid = invStr(it['preferred_supplier_id'], fallback: '');
+    if (sid.isEmpty) return '—';
+    final match = _suppliers.where((s) => invStr(s['id'], fallback: '') == sid).firstOrNull;
+    return match != null ? invStr(match['name']) : '—';
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_error != null && _items.isEmpty) {
       return PosErrorState(error: _error, onRetry: _load);
     }
+
+    final activeCount = _items
+        .where((i) => invStr(i['status'], fallback: 'active').toLowerCase() != 'inactive')
+        .length;
+    final inactiveCount = _items.length - activeCount;
+
+    final filtered = _items.where((it) {
+      final st = invStr(it['status'], fallback: 'active').toLowerCase();
+      if (_statusFilter == 'active') return st != 'inactive';
+      if (_statusFilter == 'inactive') return st == 'inactive';
+      return true;
+    }).toList();
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -446,28 +600,75 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
             InvModuleHeader(
               eyebrow: 'SETUP & ANALYTICS / LOCATION SKUs & METADATA',
               title: 'Inventory Items & Activity',
-              subtitle: 'Assign SKUs to ${widget.storeName}, configure reorder/cost/supplier meta & inspect cross-branch activity',
+              subtitle:
+                  'Assign SKUs to ${widget.storeName}, configure reorder/cost/supplier meta & inspect cross-branch activity.',
               loading: _loading,
               onRefresh: _load,
               actions: [
                 if (_canEdit)
                   ElevatedButton.icon(
+                    key: const ValueKey('inv-items-assign-btn'),
                     onPressed: _openAssignItemModal,
+                    style: invPrimaryButtonStyle(),
                     icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('Assign SKU', style: TextStyle(fontSize: 12.5)),
+                    label: const Text('Assign SKU'),
                   ),
               ],
-              bottomStrip: SizedBox(
-                width: 280,
-                child: TextField(
-                  controller: _searchCtrl,
-                  onSubmitted: (_) => _load(),
-                  decoration: const InputDecoration(
-                    hintText: 'Search SKU or product name...',
-                    isDense: true,
-                    prefixIcon: Icon(Icons.search_rounded, size: 16),
+              bottomStrip: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      InvTabChip(
+                        label: 'All',
+                        count: _items.length,
+                        active: _statusFilter == 'all',
+                        onTap: () => setState(() => _statusFilter = 'all'),
+                      ),
+                      InvTabChip(
+                        label: 'Active',
+                        count: activeCount,
+                        active: _statusFilter == 'active',
+                        accent: PosTheme.emerald,
+                        onTap: () => setState(() => _statusFilter = 'active'),
+                      ),
+                      InvTabChip(
+                        label: 'Inactive',
+                        count: inactiveCount,
+                        active: _statusFilter == 'inactive',
+                        accent: PosTheme.amber,
+                        onTap: () => setState(() => _statusFilter = 'inactive'),
+                      ),
+                    ],
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (ctx, box) => SizedBox(
+                      width: box.maxWidth < 460 ? box.maxWidth : 280.0,
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _load(),
+                        decoration: InputDecoration(
+                          hintText: 'Search SKU or product name...',
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                          suffixIcon: _searchCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close_rounded, size: 15),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    _load();
+                                  },
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 14),
@@ -476,74 +677,179 @@ class _InventoryItemsViewState extends State<InventoryItemsView> {
                 padding: EdgeInsets.all(36),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_items.isEmpty)
+            else if (filtered.isEmpty)
               const PosEmptyState(
                 icon: Icons.tune_rounded,
-                title: 'No SKUs assigned to this location',
-                subtitle: 'Assign an existing SKU or provision a new product above.',
+                title: 'No matching SKUs found',
+                subtitle: 'Assign an existing SKU or quick-create a new product above.',
               )
             else
               InvSectionCard(
-                title: 'Assigned SKUs (${_items.length})',
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: _items.map((it) {
-                    return Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: PosTheme.mutedSurfaceOf(context),
-                        borderRadius: BorderRadius.circular(13),
-                        border: Border.all(color: PosTheme.borderOf(context)),
-                      ),
-                      child: Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 380),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  invStr(it['name']),
-                                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
-                                ),
-                                Text(
-                                  'SKU ${invStr(it['sku'])} · On hand: ${PosFormat.qty(invDouble(it['on_hand']))} · Reorder: ${PosFormat.qty(invDouble(it['reorder_point']))} · Cost: ${PosFormat.inr(invInt(it['cost_paise']))}',
-                                  style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              OutlinedButton.icon(
-                                onPressed: () => _openActivityModal(it),
-                                icon: const Icon(Icons.timeline_rounded, size: 14),
-                                label: const Text('Activity', style: TextStyle(fontSize: 12)),
-                              ),
-                              if (_canEdit) ...[
-                                const SizedBox(width: 6),
-                                ElevatedButton.icon(
-                                  onPressed: () => _openEditMetaModal(it),
-                                  icon: const Icon(Icons.edit_outlined, size: 14),
-                                  label: const Text('Meta', style: TextStyle(fontSize: 12)),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ),
+                title: 'Assigned SKUs (${filtered.length})',
+                padding: EdgeInsets.zero,
+                child: LayoutBuilder(
+                  builder: (ctx, box) {
+                    if (box.maxWidth < 800) {
+                      return Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: filtered.map(_buildMobileItemCard).toList(),
+                        ),
+                      );
+                    }
+                    return InvFullWidthDataTable(
+                      minTableWidth: 920,
+                      columns: const [
+                        DataColumn(label: Text('PRODUCT & SKU')),
+                        DataColumn(label: Text('UNIT')),
+                        DataColumn(label: Text('ON HAND'), numeric: true),
+                        DataColumn(label: Text('REORDER PT'), numeric: true),
+                        DataColumn(label: Text('UNIT COST'), numeric: true),
+                        DataColumn(label: Text('SUPPLIER')),
+                        DataColumn(label: Text('STATUS')),
+                        DataColumn(label: Text('ACTIONS')),
+                      ],
+                      rows: filtered.map(_buildDesktopItemRow).toList(),
                     );
-                  }).toList(),
+                  },
                 ),
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  DataRow _buildDesktopItemRow(Map<String, dynamic> it) {
+    final unit = invStr(it['unit_short'], fallback: invStr(it['unit'], fallback: 'pcs'));
+    final st = invStr(it['status'], fallback: 'active');
+    return DataRow(
+      cells: [
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  invStr(it['name']),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  invStr(it['sku']),
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontFamily: 'monospace',
+                    color: PosTheme.mutedInkOf(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        DataCell(Text(unit, style: const TextStyle(fontSize: 12))),
+        DataCell(Text(
+          PosFormat.qty(invDouble(it['on_hand'])),
+          style: const TextStyle(fontWeight: FontWeight.w800),
+        )),
+        DataCell(Text(PosFormat.qty(invDouble(it['reorder_point'])))),
+        DataCell(Text(PosFormat.inr(invInt(it['cost_paise'])))),
+        DataCell(
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 140),
+            child: Text(
+              _supplierNameFor(it),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ),
+        DataCell(InvStatusPill(label: st)),
+        DataCell(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _openActivityModal(it),
+                style: invOutlinedButtonStyle(),
+                icon: const Icon(Icons.timeline_rounded, size: 14),
+                label: const Text('Activity'),
+              ),
+              if (_canEdit) ...[
+                const SizedBox(width: 6),
+                ElevatedButton.icon(
+                  onPressed: () => _openEditMetaModal(it),
+                  style: invPrimaryButtonStyle(),
+                  icon: const Icon(Icons.edit_outlined, size: 14),
+                  label: const Text('Meta'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileItemCard(Map<String, dynamic> it) {
+    final unit = invStr(it['unit_short'], fallback: invStr(it['unit'], fallback: 'pcs'));
+    final st = invStr(it['status'], fallback: 'active');
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: PosTheme.mutedSurfaceOf(context),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: PosTheme.borderOf(context)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  invStr(it['name']),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InvStatusPill(label: st),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'SKU ${invStr(it['sku'])} · On hand: ${PosFormat.qty(invDouble(it['on_hand']))} $unit · Reorder: ${PosFormat.qty(invDouble(it['reorder_point']))} · Cost: ${PosFormat.inr(invInt(it['cost_paise']))}',
+            style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                onPressed: () => _openActivityModal(it),
+                style: invOutlinedButtonStyle(),
+                icon: const Icon(Icons.timeline_rounded, size: 14),
+                label: const Text('Activity'),
+              ),
+              if (_canEdit)
+                ElevatedButton.icon(
+                  onPressed: () => _openEditMetaModal(it),
+                  style: invPrimaryButtonStyle(),
+                  icon: const Icon(Icons.edit_outlined, size: 14),
+                  label: const Text('Meta'),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -606,7 +912,8 @@ class _ItemActivityModalState extends State<_ItemActivityModal> {
     return PosGradientModal(
       eyebrow: 'ITEM ACTIVITY & CROSS-BRANCH STOCK',
       title: invStr(invMap(_data['item'])['name'], fallback: widget.fallbackName),
-      subtitle: 'On hand: ${PosFormat.qty(invDouble(_data['on_hand']))} · Cost value: ${PosFormat.inr(invInt(_data['cost_value_paise']))}',
+      subtitle:
+          'On hand: ${PosFormat.qty(invDouble(_data['on_hand']))} · Cost value: ${PosFormat.inr(invInt(_data['cost_value_paise']))}',
       icon: Icons.timeline_rounded,
       maxWidth: 560,
       maxHeight: 620,
@@ -659,7 +966,11 @@ class _ItemActivityModalState extends State<_ItemActivityModal> {
       footer: Row(
         mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          ElevatedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
+          ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(),
+            style: invPrimaryButtonStyle(),
+            child: const Text('Close'),
+          ),
         ],
       ),
     );

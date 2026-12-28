@@ -9,10 +9,13 @@ import '../../../widgets/pos_error_state.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 7: Warehouses & Hubs — Warehouse & In-Store Hub cards, Create/Edit/Delete
-/// Warehouse modal, Departments CRUD, Product/Category Routing, Quick Restock,
-/// Condition Buckets & Checklists (gracefully renders Entitlement upgrade notice
-/// on 403 `entitlement.required` / `module.warehouse` disabled).
+/// Module 9: Warehouses & Hubs — Strict Web Console parity:
+/// - Type filter tabs (`All`, `In-Store Backroom (Hub)`, `Standalone / Central`)
+/// - Responsive 1/2/3-col grid cards with exact Web stats (`Departments | Routed | Orders`, NO `Bins`)
+/// - Create/Edit Warehouse: NO invented GSTIN input (derived from Legal Entity), optional Location Code
+/// - Quick Restock strictly restricted to `in_store_hub` with a linked store (NO Target Retail Store dropdown!)
+/// - Delete confirmation modal, Edit Department support
+/// - Checklists: NO `Cycle Count Check`, payload key strictly `'checked'` (NOT `'done'`)!
 class WarehousesView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
@@ -32,6 +35,7 @@ class WarehousesView extends StatefulWidget {
 class _WarehousesViewState extends State<WarehousesView> {
   bool _loading = true;
   Object? _error;
+  String _typeFilter = 'all'; // all | in_store_hub | warehouse
   List<Map<String, dynamic>> _warehouses = const [];
   List<Map<String, dynamic>> _retailStores = const [];
   List<Map<String, dynamic>> _legalEntities = const [];
@@ -55,6 +59,34 @@ class _WarehousesViewState extends State<WarehousesView> {
   void didUpdateWidget(covariant WarehousesView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.api != widget.api) _load();
+  }
+
+  List<Map<String, dynamic>> _linkedStoresFor(Map<String, dynamic> w) {
+    final raw = w['linked_stores'];
+    if (raw is List && raw.isNotEmpty) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    final ids = <String>[];
+    if (w['linked_store_ids'] is List) {
+      for (final x in w['linked_store_ids'] as List) {
+        final s = x?.toString().trim() ?? '';
+        if (s.isNotEmpty) ids.add(s);
+      }
+    } else if (w['linked_store_id'] != null && w['linked_store_id'].toString().trim().isNotEmpty) {
+      ids.add(w['linked_store_id'].toString().trim());
+    }
+    final out = <Map<String, dynamic>>[];
+    for (final id in ids) {
+      final found = _retailStores.where((s) => invStr(s['id'], fallback: '') == id).firstOrNull;
+      if (found != null) {
+        out.add({'id': id, 'name': invStr(found['name'])});
+      } else if (invStr(w['linked_store_name'], fallback: '').isNotEmpty) {
+        out.add({'id': id, 'name': invStr(w['linked_store_name'])});
+      } else {
+        out.add({'id': id, 'name': 'Linked Store'});
+      }
+    }
+    return out;
   }
 
   Future<void> _load() async {
@@ -158,7 +190,6 @@ class _WarehousesViewState extends State<WarehousesView> {
     final nameCtrl = TextEditingController(text: invStr(existing?['name'], fallback: ''));
     final codeCtrl = TextEditingController(text: invStr(existing?['code'], fallback: ''));
     final cityCtrl = TextEditingController(text: invStr(existing?['city'], fallback: ''));
-    final gstinCtrl = TextEditingController(text: invStr(existing?['gstin'], fallback: ''));
     String whType = invStr(existing?['warehouse_type'], fallback: 'warehouse');
     String legalEntityId = invStr(existing?['legal_entity_id'], fallback: '');
     bool autoApprove = existing?['auto_approve_transfers'] == true;
@@ -166,16 +197,17 @@ class _WarehousesViewState extends State<WarehousesView> {
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [nameCtrl, codeCtrl, cityCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: isEdit ? 'EDIT WAREHOUSE / HUB' : 'NEW WAREHOUSE / HUB',
             title: isEdit ? invStr(existing['name']) : 'Create Warehouse or In-Store Hub',
             icon: Icons.warehouse_rounded,
             maxWidth: 500,
-            maxHeight: 610,
+            maxHeight: 580,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
@@ -192,7 +224,9 @@ class _WarehousesViewState extends State<WarehousesView> {
                       Expanded(
                         child: TextField(
                           controller: codeCtrl,
-                          decoration: const InputDecoration(labelText: 'Location Code *'),
+                          decoration: const InputDecoration(
+                            labelText: 'Location Code (Auto if blank)',
+                          ),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -210,15 +244,10 @@ class _WarehousesViewState extends State<WarehousesView> {
                     initialValue: whType == 'in_store_hub' ? 'in_store_hub' : 'warehouse',
                     decoration: const InputDecoration(labelText: 'Facility Type'),
                     items: const [
-                      DropdownMenuItem(value: 'warehouse', child: Text('Standalone Warehouse / Dark Store')),
-                      DropdownMenuItem(value: 'in_store_hub', child: Text('In-Store Backroom Hub')),
+                      DropdownMenuItem(value: 'warehouse', child: Text('Standalone / Central Warehouse')),
+                      DropdownMenuItem(value: 'in_store_hub', child: Text('In-Store Backroom (Hub)')),
                     ],
                     onChanged: (v) => setModal(() => whType = v ?? 'warehouse'),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: gstinCtrl,
-                    decoration: const InputDecoration(labelText: 'GSTIN (Optional)'),
                   ),
                   if (_legalEntities.isNotEmpty) ...[
                     const SizedBox(height: 12),
@@ -227,7 +256,10 @@ class _WarehousesViewState extends State<WarehousesView> {
                       initialValue: _legalEntities.any((e) => invStr(e['id'], fallback: '') == legalEntityId)
                           ? legalEntityId
                           : '',
-                      decoration: const InputDecoration(labelText: 'Legal Entity'),
+                      decoration: const InputDecoration(
+                        labelText: 'Legal Entity',
+                        helperText: 'GSTIN is derived automatically from the selected Legal Entity.',
+                      ),
                       items: [
                         const DropdownMenuItem(value: '', child: Text('Default Business Entity')),
                         ..._legalEntities.map((e) => DropdownMenuItem<String>(
@@ -264,15 +296,17 @@ class _WarehousesViewState extends State<WarehousesView> {
               children: [
                 TextButton(
                   onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
                   child: const Text('Cancel'),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
-                          if (nameCtrl.text.trim().isEmpty || codeCtrl.text.trim().isEmpty) {
-                            setModal(() => err = 'Enter both name and location code.');
+                          if (nameCtrl.text.trim().isEmpty) {
+                            setModal(() => err = 'Enter a warehouse or hub name.');
                             return;
                           }
                           setModal(() {
@@ -282,9 +316,9 @@ class _WarehousesViewState extends State<WarehousesView> {
                           try {
                             final payload = <String, dynamic>{
                               'name': nameCtrl.text.trim(),
-                              'code': codeCtrl.text.trim().toUpperCase(),
+                              if (codeCtrl.text.trim().isNotEmpty)
+                                'code': codeCtrl.text.trim().toUpperCase(),
                               'city': cityCtrl.text.trim(),
-                              'gstin': gstinCtrl.text.trim().isEmpty ? null : gstinCtrl.text.trim(),
                               'location_role': 'warehouse',
                               'warehouse_type': whType,
                               'auto_approve_transfers': autoApprove,
@@ -315,36 +349,85 @@ class _WarehousesViewState extends State<WarehousesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success(isEdit ? 'Warehouse updated.' : 'Warehouse created.');
-        widget.onLocationsChanged?.call();
-        _load();
-      }
-    } finally {
-      nameCtrl.dispose();
-      codeCtrl.dispose();
-      cityCtrl.dispose();
-      gstinCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success(isEdit ? 'Warehouse updated.' : 'Warehouse created.');
+      widget.onLocationsChanged?.call();
+      _load();
     }
   }
 
-  Future<void> _openCreateDepartmentModal(String whId) async {
-    final nameCtrl = TextEditingController();
-    final counterCtrl = TextEditingController();
-    final zoneCtrl = TextEditingController();
+  Future<void> _confirmDeleteWarehouse(Map<String, dynamic> w) async {
+    final wid = invStr(w['id'], fallback: '');
+    final name = invStr(w['name'], fallback: 'this warehouse');
+    final confirmed = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => PosGradientModal(
+        eyebrow: 'DELETE WAREHOUSE',
+        title: 'Delete $name?',
+        subtitle: 'This removes the warehouse location if it has no active stock or open orders',
+        icon: Icons.delete_forever_outlined,
+        maxWidth: 420,
+        maxHeight: 280,
+        onClose: () => Navigator.of(ctx).pop(false),
+        body: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Text(
+            'Are you sure you want to delete "$name"? This action cannot be undone.',
+            style: TextStyle(fontSize: 13, height: 1.45, color: PosTheme.inkOf(ctx)),
+          ),
+        ),
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              style: invTextButtonStyle(),
+              child: const Text('Cancel'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Delete Warehouse'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.deleteStoreOrWarehouse(wid);
+      PosToast.warning('Warehouse deleted.');
+      widget.onLocationsChanged?.call();
+      _load();
+    } catch (e) {
+      PosToast.error(humanizePosError(e));
+    }
+  }
+
+  Future<void> _openCreateOrEditDepartmentModal(
+    String whId, {
+    WarehouseDepartmentDto? existing,
+  }) async {
+    final isEdit = existing != null;
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final counterCtrl = TextEditingController(text: existing?.counterName ?? '');
+    final codeCtrl = TextEditingController(text: existing?.code ?? '');
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [nameCtrl, counterCtrl, codeCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'WAREHOUSE DEPARTMENT',
-            title: 'Add Packing / Dispatch Department',
+            title: isEdit ? 'Edit Department' : 'Add Packing / Dispatch Department',
             icon: Icons.workspaces_outlined,
             maxWidth: 440,
-            maxHeight: 400,
+            maxHeight: 410,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: Padding(
               padding: const EdgeInsets.all(18),
@@ -362,8 +445,8 @@ class _WarehousesViewState extends State<WarehousesView> {
                   ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: zoneCtrl,
-                    decoration: const InputDecoration(labelText: 'Zone (Optional)'),
+                    controller: codeCtrl,
+                    decoration: const InputDecoration(labelText: 'Code (Optional)'),
                   ),
                   if (err != null) ...[
                     const SizedBox(height: 10),
@@ -375,9 +458,14 @@ class _WarehousesViewState extends State<WarehousesView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -387,11 +475,16 @@ class _WarehousesViewState extends State<WarehousesView> {
                           }
                           setModal(() => saving = true);
                           try {
-                            await widget.api.createWarehouseDepartment(whId, {
+                            final payload = <String, dynamic>{
                               'name': nameCtrl.text.trim(),
                               'counter_name': counterCtrl.text.trim(),
-                              if (zoneCtrl.text.trim().isNotEmpty) 'zone': zoneCtrl.text.trim(),
-                            });
+                              if (codeCtrl.text.trim().isNotEmpty) 'code': codeCtrl.text.trim(),
+                            };
+                            if (isEdit) {
+                              await widget.api.updateWarehouseDepartment(whId, existing.id, payload);
+                            } else {
+                              await widget.api.createWarehouseDepartment(whId, payload);
+                            }
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
                           } catch (e) {
                             if (ctx.mounted) {
@@ -402,67 +495,59 @@ class _WarehousesViewState extends State<WarehousesView> {
                             }
                           }
                         },
-                  child: Text(saving ? 'Saving...' : 'Create Department'),
+                  child: Text(saving ? 'Saving...' : (isEdit ? 'Save Department' : 'Create Department')),
                 ),
               ],
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Department added.');
-        _loadWarehouseOps(whId);
-      }
-    } finally {
-      nameCtrl.dispose();
-      counterCtrl.dispose();
-      zoneCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success(isEdit ? 'Department updated.' : 'Department added.');
+      _loadWarehouseOps(whId);
     }
   }
 
-  Future<void> _openQuickRestockModal(String whId) async {
-    String targetStoreId = _retailStores.isNotEmpty
-        ? invStr(_retailStores.first['id'], fallback: '')
-        : '';
+  Future<void> _openQuickRestockModal(
+    Map<String, dynamic> hub,
+    Map<String, dynamic> linkedStore,
+  ) async {
+    final whId = invStr(hub['id'], fallback: '');
+    final targetStoreId = invStr(linkedStore['id'], fallback: '');
+    final targetStoreName = invStr(linkedStore['name'], fallback: 'Linked Store');
+    if (whId != _selectedWhId) {
+      await _loadWarehouseOps(whId);
+    }
+    if (!mounted) return;
     String itemId = _whItems.isNotEmpty ? invStr(_whItems.first['id'], fallback: '') : '';
     final qtyCtrl = TextEditingController(text: '10');
-    final notesCtrl = TextEditingController(text: 'Quick restock from warehouse');
+    final notesCtrl = TextEditingController();
     bool saving = false;
     String? err;
 
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [qtyCtrl, notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'QUICK RESTOCK',
-            title: 'Instant Branch Restock',
-            subtitle: 'Transfers warehouse stock directly to a linked retail store',
+            eyebrow: 'QUICK RESTOCK · IN-STORE HUB',
+            title: 'Restock $targetStoreName',
+            subtitle: 'Move backroom stock from ${invStr(hub['name'])} directly to $targetStoreName',
             icon: Icons.bolt_rounded,
             maxWidth: 460,
-            maxHeight: 470,
+            maxHeight: 440,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
                     isExpanded: true,
-                    initialValue: targetStoreId.isEmpty ? null : targetStoreId,
-                    decoration: const InputDecoration(labelText: 'Target Retail Store *'),
-                    items: _retailStores
-                        .map((s) => DropdownMenuItem<String>(
-                              value: invStr(s['id'], fallback: ''),
-                              child: Text(invStr(s['name'])),
-                            ))
-                        .toList(),
-                    onChanged: (v) => setModal(() => targetStoreId = v ?? ''),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
                     initialValue: itemId.isEmpty ? null : itemId,
-                    decoration: const InputDecoration(labelText: 'Warehouse Item *'),
+                    decoration: const InputDecoration(labelText: 'Hub Item *'),
                     items: _whItems
                         .map((i) => DropdownMenuItem<String>(
                               value: invStr(i['id'], fallback: ''),
@@ -483,7 +568,7 @@ class _WarehousesViewState extends State<WarehousesView> {
                   const SizedBox(height: 12),
                   TextField(
                     controller: notesCtrl,
-                    decoration: const InputDecoration(labelText: 'Notes'),
+                    decoration: const InputDecoration(labelText: 'Notes (Optional)'),
                   ),
                   if (err != null) ...[
                     const SizedBox(height: 10),
@@ -495,9 +580,14 @@ class _WarehousesViewState extends State<WarehousesView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -509,8 +599,8 @@ class _WarehousesViewState extends State<WarehousesView> {
                           setModal(() => saving = true);
                           try {
                             await widget.api.warehouseQuickRestock(whId, {
-                              if (targetStoreId.isNotEmpty) 'target_store_id': targetStoreId,
-                              'notes': notesCtrl.text.trim(),
+                              'target_store_id': targetStoreId,
+                              if (notesCtrl.text.trim().isNotEmpty) 'notes': notesCtrl.text.trim(),
                               'lines': [
                                 {'store_item_id': itemId, 'qty': q},
                               ],
@@ -531,14 +621,11 @@ class _WarehousesViewState extends State<WarehousesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Quick restock completed.');
-        _loadWarehouseOps(whId);
-      }
-    } finally {
-      qtyCtrl.dispose();
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Quick restock completed for $targetStoreName.');
+      _loadWarehouseOps(whId);
     }
   }
 
@@ -549,10 +636,11 @@ class _WarehousesViewState extends State<WarehousesView> {
     final reasonCtrl = TextEditingController();
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [qtyCtrl, reasonCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'SEGREGATE CONDITION BUCKET',
             title: 'Record Stock Condition',
@@ -611,9 +699,14 @@ class _WarehousesViewState extends State<WarehousesView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -646,14 +739,11 @@ class _WarehousesViewState extends State<WarehousesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Condition bucket logged.');
-        _loadWarehouseOps(whId);
-      }
-    } finally {
-      qtyCtrl.dispose();
-      reasonCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Condition bucket logged.');
+      _loadWarehouseOps(whId);
     }
   }
 
@@ -669,10 +759,11 @@ class _WarehousesViewState extends State<WarehousesView> {
     };
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [shiftCtrl, notesCtrl],
+        child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
             eyebrow: 'WAREHOUSE OPS CHECKLIST',
             title: 'Log Warehouse Checklist',
@@ -692,7 +783,6 @@ class _WarehousesViewState extends State<WarehousesView> {
                       DropdownMenuItem(value: 'opening', child: Text('Opening Checklist')),
                       DropdownMenuItem(value: 'closing', child: Text('Closing Checklist')),
                       DropdownMenuItem(value: 'shift_handover', child: Text('Shift Handover')),
-                      DropdownMenuItem(value: 'cycle_count', child: Text('Cycle Count Check')),
                     ],
                     onChanged: (v) => setModal(() => type = v ?? 'opening'),
                   ),
@@ -723,9 +813,15 @@ class _WarehousesViewState extends State<WarehousesView> {
             footer: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
                 const SizedBox(width: 8),
                 ElevatedButton(
+                  key: const ValueKey('wh-checklist-submit-btn'),
+                  style: invPrimaryButtonStyle(),
                   onPressed: saving
                       ? null
                       : () async {
@@ -736,8 +832,9 @@ class _WarehousesViewState extends State<WarehousesView> {
                               'shift_label': shiftCtrl.text.trim(),
                               'status': 'completed',
                               'notes': notesCtrl.text.trim(),
+                              // Backend strictly expects 'checked' (NOT 'done')!
                               'items': checks.entries
-                                  .map((e) => {'label': e.key, 'done': e.value})
+                                  .map((e) => {'label': e.key, 'checked': e.value})
                                   .toList(),
                             });
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
@@ -756,14 +853,11 @@ class _WarehousesViewState extends State<WarehousesView> {
             ),
           ),
         ),
-      );
-      if (done == true) {
-        PosToast.success('Warehouse checklist submitted.');
-        _loadWarehouseOps(whId);
-      }
-    } finally {
-      shiftCtrl.dispose();
-      notesCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Warehouse checklist submitted.');
+      _loadWarehouseOps(whId);
     }
   }
 
@@ -784,9 +878,19 @@ class _WarehousesViewState extends State<WarehousesView> {
       );
     }
 
-    final selectedWh = _warehouses
-        .where((w) => invStr(w['id'], fallback: '') == _selectedWhId)
-        .firstOrNull;
+    final hubCount = _warehouses.where((w) => invStr(w['warehouse_type']) == 'in_store_hub').length;
+    final standaloneCount = _warehouses.length - hubCount;
+    final filteredWhs = _warehouses.where((w) {
+      final isHub = invStr(w['warehouse_type']) == 'in_store_hub';
+      if (_typeFilter == 'in_store_hub') return isHub;
+      if (_typeFilter == 'warehouse') return !isHub;
+      return true;
+    }).toList();
+
+    final selectedWh = filteredWhs
+            .where((w) => invStr(w['id'], fallback: '') == _selectedWhId)
+            .firstOrNull ??
+        _warehouses.where((w) => invStr(w['id'], fallback: '') == _selectedWhId).firstOrNull;
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -800,17 +904,45 @@ class _WarehousesViewState extends State<WarehousesView> {
             InvModuleHeader(
               eyebrow: 'TRANSFERS & FULFILLMENT / WAREHOUSE NETWORK',
               title: 'Warehouses & Hubs',
-              subtitle: 'Manage dark stores, backroom hubs, packing departments, category routing & checklists',
+              subtitle:
+                  'Manage central warehouses, in-store backroom hubs, packing departments, category routing & checklists.',
               loading: _loading,
               onRefresh: _load,
               actions: [
                 ElevatedButton.icon(
                   key: const ValueKey('warehouse-create-btn'),
                   onPressed: () => _openCreateOrEditWarehouseModal(),
+                  style: invPrimaryButtonStyle(),
                   icon: const Icon(Icons.add_business_outlined, size: 16),
-                  label: const Text('New Warehouse', style: TextStyle(fontSize: 12.5)),
+                  label: const Text('New Warehouse'),
                 ),
               ],
+              bottomStrip: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  InvTabChip(
+                    label: 'All',
+                    count: _warehouses.length,
+                    active: _typeFilter == 'all',
+                    onTap: () => setState(() => _typeFilter = 'all'),
+                  ),
+                  InvTabChip(
+                    label: 'In-Store Backroom (Hub)',
+                    count: hubCount,
+                    active: _typeFilter == 'in_store_hub',
+                    accent: PosTheme.sky,
+                    onTap: () => setState(() => _typeFilter = 'in_store_hub'),
+                  ),
+                  InvTabChip(
+                    label: 'Standalone / Central',
+                    count: standaloneCount,
+                    active: _typeFilter == 'warehouse',
+                    accent: PosTheme.accentPurple,
+                    onTap: () => setState(() => _typeFilter = 'warehouse'),
+                  ),
+                ],
+              ),
             ),
             const SizedBox(height: 14),
             if (_loading && _warehouses.isEmpty)
@@ -818,121 +950,140 @@ class _WarehousesViewState extends State<WarehousesView> {
                 padding: EdgeInsets.all(36),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_warehouses.isEmpty)
+            else if (filteredWhs.isEmpty)
               PosEmptyState(
                 icon: Icons.warehouse_outlined,
-                title: 'No warehouses configured yet',
-                subtitle: 'Create a central warehouse or in-store hub to enable replenishment & bin ops.',
-                action: ElevatedButton.icon(
-                  onPressed: () => _openCreateOrEditWarehouseModal(),
-                  icon: const Icon(Icons.add_rounded, size: 16),
-                  label: const Text('Create Warehouse'),
-                ),
+                title: _warehouses.isEmpty
+                    ? 'No warehouses configured yet'
+                    : 'No warehouses in this filter',
+                subtitle:
+                    'Create a central warehouse or in-store hub to enable replenishment & bin ops.',
+                action: _warehouses.isEmpty
+                    ? ElevatedButton.icon(
+                        onPressed: () => _openCreateOrEditWarehouseModal(),
+                        style: invPrimaryButtonStyle(),
+                        icon: const Icon(Icons.add_rounded, size: 16),
+                        label: const Text('Create Warehouse'),
+                      )
+                    : null,
               )
             else ...[
-              Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: _warehouses.map((w) {
-                  final wid = invStr(w['id'], fallback: '');
-                  final isSel = wid == _selectedWhId;
-                  final isHub = invStr(w['warehouse_type']) == 'in_store_hub';
-                  return InkWell(
-                    onTap: () {
-                      setState(() => _selectedWhId = wid);
-                      _loadWarehouseOps(wid);
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Container(
-                      width: 295,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: PosTheme.surfaceOf(context),
+              LayoutBuilder(
+                builder: (ctx, box) {
+                  final cardW = invResponsiveCardWidth(box.maxWidth);
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: filteredWhs.map((w) {
+                      final wid = invStr(w['id'], fallback: '');
+                      final isSel = wid == _selectedWhId;
+                      final isHub = invStr(w['warehouse_type']) == 'in_store_hub';
+                      final linkedStores = _linkedStoresFor(w);
+                      final canQuickRestock = isHub && linkedStores.isNotEmpty;
+                      final routedCount = invInt(
+                        w['routed_count'] ??
+                            w['routed_categories_count'] ??
+                            w['routes_count'],
+                      );
+
+                      return InkWell(
+                        onTap: () {
+                          setState(() => _selectedWhId = wid);
+                          _loadWarehouseOps(wid);
+                        },
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: isSel ? PosTheme.accentViolet : PosTheme.borderOf(context),
-                          width: isSel ? 1.8 : 1,
+                        child: Container(
+                          width: cardW,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: PosTheme.surfaceOf(ctx),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: isSel ? PosTheme.accentViolet : PosTheme.borderOf(ctx),
+                              width: isSel ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      invStr(w['name']),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  InvStatusPill(
+                                    label: isHub ? 'In-Store Hub' : 'Warehouse',
+                                    color: isHub ? PosTheme.sky : PosTheme.accentPurple,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Code ${invStr(w['code'])} · ${invStr(w['city'], fallback: 'Main Hub')}',
+                                style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(ctx)),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                '${invInt(w['departments_count'])} Departments · $routedCount Routed · ${invInt(w['open_orders_count'])} Orders',
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  if (canQuickRestock)
+                                    OutlinedButton(
+                                      key: ValueKey('wh-quick-restock-$wid'),
+                                      onPressed: () =>
+                                          _openQuickRestockModal(w, linkedStores.first),
+                                      style: invOutlinedButtonStyle(),
+                                      child: const Text('Quick Restock'),
+                                    ),
+                                  OutlinedButton(
+                                    onPressed: () => _openCreateOrEditWarehouseModal(existing: w),
+                                    style: invOutlinedButtonStyle(),
+                                    child: const Text('Edit'),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Delete warehouse',
+                                    onPressed: () => _confirmDeleteWarehouse(w),
+                                    icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 18,
+                                      color: PosTheme.rose,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  invStr(w['name']),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
-                                ),
-                              ),
-                              InvStatusPill(
-                                label: isHub ? 'In-Store Hub' : 'Warehouse',
-                                color: isHub ? PosTheme.sky : PosTheme.accentPurple,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Code ${invStr(w['code'])} · ${invStr(w['city'], fallback: 'Main Hub')}',
-                            style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            '${invInt(w['departments_count'])} Depts · ${invInt(w['bins_count'])} Bins · ${invInt(w['open_orders_count'])} Open Orders',
-                            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              OutlinedButton(
-                                onPressed: () => _openQuickRestockModal(wid),
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  minimumSize: Size.zero,
-                                ),
-                                child: const Text('Quick Restock', style: TextStyle(fontSize: 11.5)),
-                              ),
-                              OutlinedButton(
-                                onPressed: () => _openCreateOrEditWarehouseModal(existing: w),
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  minimumSize: Size.zero,
-                                ),
-                                child: const Text('Edit', style: TextStyle(fontSize: 11.5)),
-                              ),
-                              IconButton(
-                                tooltip: 'Delete warehouse',
-                                visualDensity: VisualDensity.compact,
-                                onPressed: () async {
-                                  try {
-                                    await widget.api.deleteStoreOrWarehouse(wid);
-                                    PosToast.warning('Warehouse deletion submitted.');
-                                    widget.onLocationsChanged?.call();
-                                    _load();
-                                  } catch (e) {
-                                    PosToast.error(humanizePosError(e));
-                                  }
-                                },
-                                icon: const Icon(Icons.delete_outline_rounded, size: 17, color: PosTheme.rose),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
+                      );
+                    }).toList(),
                   );
-                }).toList(),
+                },
               ),
               if (selectedWh != null) ...[
                 const SizedBox(height: 16),
                 InvSectionCard(
                   title: '${invStr(selectedWh['name'])} Operations',
                   trailing: _opsLoading
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : null,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -961,6 +1112,7 @@ class _WarehousesViewState extends State<WarehousesView> {
                             onTap: () => setState(() => _opsTab = 'buckets'),
                           ),
                           InvTabChip(
+                            key: const ValueKey('wh-ops-tab-checklists'),
                             label: 'Checklists',
                             count: _checklists.length,
                             active: _opsTab == 'checklists',
@@ -996,9 +1148,10 @@ class _WarehousesViewState extends State<WarehousesView> {
         Align(
           alignment: Alignment.centerRight,
           child: ElevatedButton.icon(
-            onPressed: () => _openCreateDepartmentModal(whId),
+            onPressed: () => _openCreateOrEditDepartmentModal(whId),
+            style: invPrimaryButtonStyle(),
             icon: const Icon(Icons.add_rounded, size: 15),
-            label: const Text('Add Department', style: TextStyle(fontSize: 12)),
+            label: const Text('Add Department'),
           ),
         ),
         const SizedBox(height: 10),
@@ -1020,18 +1173,28 @@ class _WarehousesViewState extends State<WarehousesView> {
                 subtitle: Text(
                   'Counter: ${d.counterName}${d.isDefault ? ' · Default' : ''}',
                 ),
-                trailing: IconButton(
-                  tooltip: 'Delete department',
-                  onPressed: () async {
-                    try {
-                      await widget.api.deleteWarehouseDepartment(whId, d.id);
-                      PosToast.info('Department removed.');
-                      _loadWarehouseOps(whId);
-                    } catch (e) {
-                      PosToast.error(humanizePosError(e));
-                    }
-                  },
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18, color: PosTheme.rose),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Edit department',
+                      onPressed: () => _openCreateOrEditDepartmentModal(whId, existing: d),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete department',
+                      onPressed: () async {
+                        try {
+                          await widget.api.deleteWarehouseDepartment(whId, d.id);
+                          PosToast.info('Department removed.');
+                          _loadWarehouseOps(whId);
+                        } catch (e) {
+                          PosToast.error(humanizePosError(e));
+                        }
+                      },
+                      icon: const Icon(Icons.delete_outline_rounded, size: 18, color: PosTheme.rose),
+                    ),
+                  ],
                 ),
               )),
       ],
@@ -1049,51 +1212,67 @@ class _WarehousesViewState extends State<WarehousesView> {
       );
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: categories.take(25).map((cat) {
         final catId = invStr(cat['id'], fallback: '');
         final currentDept = invStr(cat['department_id'], fallback: '');
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  invStr(cat['name']),
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          child: LayoutBuilder(
+            builder: (ctx, box) {
+              final drop = DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _departments.any((d) => d.id == currentDept) ? currentDept : '',
+                isDense: true,
+                decoration: const InputDecoration(
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 ),
-              ),
-              SizedBox(
-                width: 210,
-                child: DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: _departments.any((d) => d.id == currentDept) ? currentDept : '',
-                  isDense: true,
-                  decoration: const InputDecoration(
-                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  items: [
-                    const DropdownMenuItem(value: '', child: Text('Default Department')),
-                    ..._departments.map((d) => DropdownMenuItem(value: d.id, child: Text(d.name))),
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('Default Department')),
+                  ..._departments.map((d) => DropdownMenuItem(value: d.id, child: Text(d.name))),
+                ],
+                onChanged: (deptId) async {
+                  try {
+                    await widget.api.updateWarehouseRouting(whId, {
+                      'category_routes': [
+                        {
+                          'category_id': catId,
+                          'department_id': (deptId == null || deptId.isEmpty) ? null : deptId,
+                        },
+                      ],
+                    });
+                    PosToast.success('Saved routing for ${invStr(cat['name'])}.');
+                    _loadWarehouseOps(whId);
+                  } catch (e) {
+                    PosToast.error(humanizePosError(e));
+                  }
+                },
+              );
+              if (box.maxWidth < 420) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      invStr(cat['name']),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    drop,
                   ],
-                  onChanged: (deptId) async {
-                    try {
-                      await widget.api.updateWarehouseRouting(whId, {
-                        'category_routes': [
-                          {
-                            'category_id': catId,
-                            'department_id': (deptId == null || deptId.isEmpty) ? null : deptId,
-                          },
-                        ],
-                      });
-                      PosToast.success('Saved routing for ${invStr(cat['name'])}.');
-                      _loadWarehouseOps(whId);
-                    } catch (e) {
-                      PosToast.error(humanizePosError(e));
-                    }
-                  },
-                ),
-              ),
-            ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      invStr(cat['name']),
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  SizedBox(width: 210, child: drop),
+                ],
+              );
+            },
           ),
         );
       }).toList(),
@@ -1108,8 +1287,9 @@ class _WarehousesViewState extends State<WarehousesView> {
           alignment: Alignment.centerRight,
           child: ElevatedButton.icon(
             onPressed: () => _openConditionBucketModal(whId),
+            style: invPrimaryButtonStyle(),
             icon: const Icon(Icons.add_rounded, size: 15),
-            label: const Text('Segregate Stock', style: TextStyle(fontSize: 12)),
+            label: const Text('Segregate Stock'),
           ),
         ),
         const SizedBox(height: 10),
@@ -1152,9 +1332,11 @@ class _WarehousesViewState extends State<WarehousesView> {
         Align(
           alignment: Alignment.centerRight,
           child: ElevatedButton.icon(
+            key: const ValueKey('wh-log-checklist-btn'),
             onPressed: () => _openChecklistModal(whId),
+            style: invPrimaryButtonStyle(),
             icon: const Icon(Icons.checklist_rounded, size: 15),
-            label: const Text('Log Checklist', style: TextStyle(fontSize: 12)),
+            label: const Text('Log Checklist'),
           ),
         ),
         const SizedBox(height: 10),

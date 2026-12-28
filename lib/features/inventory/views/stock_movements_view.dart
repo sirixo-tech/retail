@@ -9,18 +9,25 @@ import '../../reports/widgets/pos_report_shell.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 4: Stock Movements Ledger — Tenant-wide immutable stock ledger with
-/// 8 movement type tabs, location/date/search filters, and Deep Movement Detail Modal.
+/// Module 3: Stock Movements Ledger — Strict Web Console parity:
+/// - Full-width ledger table: `Date / Time`, `Product / SKU`, `Type`, `Qty`, `Balance`, `Source`, `Note`, `Actions` (Eye icon)
+/// - Removed invented `UNIT COST` column
+/// - Counts shown on type filter tabs; tabs with 0 count hidden (except `All` and active tab)
+/// - Supports item filter chip (`initialItemId`) when navigating from Stock Levels History button
 class StockMovementsView extends StatefulWidget {
   final PosApiClient api;
   final List<PosStore> locations;
   final String initialStoreId;
+  final String? initialItemId;
+  final String? initialItemLabel;
 
   const StockMovementsView({
     super.key,
     required this.api,
     required this.locations,
     this.initialStoreId = 'ALL',
+    this.initialItemId,
+    this.initialItemLabel,
   });
 
   @override
@@ -43,10 +50,13 @@ class _StockMovementsViewState extends State<StockMovementsView> {
   bool _loading = true;
   Object? _error;
   List<Map<String, dynamic>> _items = const [];
+  Map<String, int> _counts = const {};
   int _total = 0;
   int _page = 1;
   String _type = 'all';
   String _storeFilter = 'ALL';
+  String _itemIdFilter = '';
+  String _itemLabelFilter = '';
   String _fromIso = '';
   String _toIso = '';
 
@@ -54,13 +64,21 @@ class _StockMovementsViewState extends State<StockMovementsView> {
   void initState() {
     super.initState();
     _storeFilter = widget.initialStoreId;
+    _itemIdFilter = widget.initialItemId ?? '';
+    _itemLabelFilter = widget.initialItemLabel ?? '';
     _load();
   }
 
   @override
   void didUpdateWidget(covariant StockMovementsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.api != widget.api) {
+    if (oldWidget.api != widget.api ||
+        oldWidget.initialItemId != widget.initialItemId ||
+        oldWidget.initialStoreId != widget.initialStoreId) {
+      _storeFilter = widget.initialStoreId;
+      _itemIdFilter = widget.initialItemId ?? '';
+      _itemLabelFilter = widget.initialItemLabel ?? '';
+      _page = 1;
       _load();
     }
   }
@@ -79,6 +97,7 @@ class _StockMovementsViewState extends State<StockMovementsView> {
     try {
       final res = await widget.api.fetchStockMovements(
         storeId: _storeFilter,
+        storeItemId: _itemIdFilter.isNotEmpty ? _itemIdFilter : null,
         type: _type,
         q: _searchCtrl.text.trim(),
         from: _fromIso.isNotEmpty ? _fromIso : null,
@@ -87,10 +106,30 @@ class _StockMovementsViewState extends State<StockMovementsView> {
         perPage: 40,
       );
       if (!mounted) return;
-      final list = invList(res['items'].runtimeType == List ? res['items'] : res['data']);
+      final list = invList(res['items'] is List ? res['items'] : res['data']);
+      final rawCounts = invMap(res['counts']);
+      final parsedCounts = <String, int>{};
+      if (rawCounts.isNotEmpty) {
+        for (final tab in _typeTabs) {
+          parsedCounts[tab.$1] = invInt(rawCounts[tab.$1]);
+        }
+      } else {
+        parsedCounts['all'] = invInt(res['total']) > 0 ? invInt(res['total']) : list.length;
+        for (final m in list) {
+          final tk = invStr(m['type_key'] ?? m['type'], fallback: '').toLowerCase();
+          if (tk.isNotEmpty) {
+            parsedCounts[tk] = (parsedCounts[tk] ?? 0) + 1;
+          }
+        }
+      }
+      final itemFilter = invMap(res['item_filter']);
       setState(() {
         _items = list;
+        _counts = parsedCounts;
         _total = invInt(res['total']) > 0 ? invInt(res['total']) : list.length;
+        if (itemFilter.isNotEmpty && _itemLabelFilter.isEmpty) {
+          _itemLabelFilter = invStr(itemFilter['name'], fallback: invStr(itemFilter['sku'], fallback: ''));
+        }
         _loading = false;
       });
     } catch (e) {
@@ -138,8 +177,10 @@ class _StockMovementsViewState extends State<StockMovementsView> {
           children: [
             InvModuleHeader(
               eyebrow: 'STOCK & CONTROL / IMMUTABLE LEDGER',
-              title: 'Stock Movements Ledger',
-              subtitle: 'Every unit in & out with running balance, unit cost & source audit trail',
+              title: 'Stock Movements',
+              subtitle: _itemLabelFilter.isNotEmpty
+                  ? 'Immutable stock ledger entries for $_itemLabelFilter.'
+                  : 'Immutable audit trail of every stock change across warehouses and retail stores.',
               loading: _loading,
               onRefresh: _load,
               bottomStrip: Column(
@@ -148,12 +189,18 @@ class _StockMovementsViewState extends State<StockMovementsView> {
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      children: _typeTabs.map((t) {
+                      children: _typeTabs.where((t) {
+                        if (t.$1 == 'all' || _type == t.$1) return true;
+                        final c = _counts[t.$1] ?? 0;
+                        return c > 0;
+                      }).map((t) {
+                        final c = _counts[t.$1] ?? (t.$1 == 'all' ? _total : 0);
                         return Padding(
                           padding: const EdgeInsets.only(right: 6),
                           child: InvTabChip(
                             key: ValueKey('mov-type-${t.$1}'),
                             label: t.$2,
+                            count: c,
                             active: _type == t.$1,
                             onTap: () {
                               setState(() {
@@ -168,91 +215,120 @@ class _StockMovementsViewState extends State<StockMovementsView> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      PosReportFilterDropdown<String>(
-                        value: validStore,
-                        items: [
-                          const DropdownMenuItem(value: 'ALL', child: Text('All Locations')),
-                          ...widget.locations.map((l) => DropdownMenuItem(
-                                value: l.id,
-                                child: Text('${l.isWarehouse ? 'WH · ' : ''}${l.name}'),
-                              )),
-                        ],
-                        onChanged: (v) {
-                          if (v == null) return;
-                          setState(() {
-                            _storeFilter = v;
-                            _page = 1;
-                          });
-                          _load();
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked = await pickInvDateIso(context, initialIso: _fromIso);
-                          if (picked != null) {
-                            setState(() {
-                              _fromIso = picked;
-                              _page = 1;
-                            });
-                            _load();
-                          }
-                        },
-                        icon: const Icon(Icons.calendar_today_outlined, size: 14),
-                        label: Text(
-                          _fromIso.isEmpty ? 'From Date' : 'From: $_fromIso',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked = await pickInvDateIso(context, initialIso: _toIso);
-                          if (picked != null) {
-                            setState(() {
-                              _toIso = picked;
-                              _page = 1;
-                            });
-                            _load();
-                          }
-                        },
-                        icon: const Icon(Icons.event_outlined, size: 14),
-                        label: Text(
-                          _toIso.isEmpty ? 'To Date' : 'To: $_toIso',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      if (_fromIso.isNotEmpty || _toIso.isNotEmpty)
-                        TextButton(
-                          onPressed: () {
-                            setState(() {
-                              _fromIso = '';
-                              _toIso = '';
-                              _page = 1;
-                            });
-                            _load();
-                          },
-                          child: const Text('Clear dates'),
-                        ),
-                      SizedBox(
-                        width: 220,
-                        child: TextField(
-                          controller: _searchCtrl,
-                          onSubmitted: (_) {
-                            _page = 1;
-                            _load();
-                          },
-                          decoration: const InputDecoration(
-                            hintText: 'Search item, SKU, ref...',
-                            isDense: true,
-                            prefixIcon: Icon(Icons.search_rounded, size: 16),
+                  LayoutBuilder(
+                    builder: (ctx, box) {
+                      final searchW = box.maxWidth < 460 ? box.maxWidth : 230.0;
+                      return Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: searchW,
+                            child: TextField(
+                              controller: _searchCtrl,
+                              onChanged: (_) => setState(() {}),
+                              onSubmitted: (_) {
+                                _page = 1;
+                                _load();
+                              },
+                              decoration: InputDecoration(
+                                hintText: 'Search item, SKU, or note...',
+                                isDense: true,
+                                prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                                suffixIcon: _searchCtrl.text.isNotEmpty
+                                    ? IconButton(
+                                        icon: const Icon(Icons.close_rounded, size: 15),
+                                        onPressed: () {
+                                          _searchCtrl.clear();
+                                          setState(() => _page = 1);
+                                          _load();
+                                        },
+                                      )
+                                    : null,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
+                          PosReportFilterDropdown<String>(
+                            value: validStore,
+                            items: [
+                              const DropdownMenuItem(value: 'ALL', child: Text('All Locations')),
+                              ...widget.locations.map((l) => DropdownMenuItem(
+                                    value: l.id,
+                                    child: Text('${l.isWarehouse ? 'WH · ' : ''}${l.name}'),
+                                  )),
+                            ],
+                            onChanged: (v) {
+                              if (v == null) return;
+                              setState(() {
+                                _storeFilter = v;
+                                _page = 1;
+                              });
+                              _load();
+                            },
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await pickInvDateIso(context, initialIso: _fromIso);
+                              if (picked != null) {
+                                setState(() {
+                                  _fromIso = picked;
+                                  _page = 1;
+                                });
+                                _load();
+                              }
+                            },
+                            style: invOutlinedButtonStyle(),
+                            icon: const Icon(Icons.calendar_today_outlined, size: 14),
+                            label: Text(_fromIso.isEmpty ? 'From Date' : 'From: $_fromIso'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await pickInvDateIso(context, initialIso: _toIso);
+                              if (picked != null) {
+                                setState(() {
+                                  _toIso = picked;
+                                  _page = 1;
+                                });
+                                _load();
+                              }
+                            },
+                            style: invOutlinedButtonStyle(),
+                            icon: const Icon(Icons.event_outlined, size: 14),
+                            label: Text(_toIso.isEmpty ? 'To Date' : 'To: $_toIso'),
+                          ),
+                          if (_itemIdFilter.isNotEmpty)
+                            InputChip(
+                              key: const ValueKey('mov-item-filter-chip'),
+                              label: Text(
+                                _itemLabelFilter.isNotEmpty ? _itemLabelFilter : _itemIdFilter,
+                                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                              ),
+                              onDeleted: () {
+                                setState(() {
+                                  _itemIdFilter = '';
+                                  _itemLabelFilter = '';
+                                  _page = 1;
+                                });
+                                _load();
+                              },
+                            ),
+                          if (_fromIso.isNotEmpty || _toIso.isNotEmpty)
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  _fromIso = '';
+                                  _toIso = '';
+                                  _page = 1;
+                                });
+                                _load();
+                              },
+                              style: invTextButtonStyle(),
+                              child: const Text('Clear dates'),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -272,107 +348,137 @@ class _StockMovementsViewState extends State<StockMovementsView> {
             else
               InvSectionCard(
                 title: 'Ledger Entries ($_total)',
-                subtitle: 'Tap any movement row to inspect before/after balance, unit cost & source document',
+                subtitle: 'Click a row or Eye icon to inspect before/after balance & source document',
                 padding: EdgeInsets.zero,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: DataTable(
-                        showCheckboxColumn: false,
-                        headingRowHeight: 40,
-                        dataRowMinHeight: 46,
-                        dataRowMaxHeight: 58,
-                        headingRowColor: WidgetStatePropertyAll<Color>(
-                          PosTheme.mutedSurfaceOf(context),
-                        ),
-                        columns: const [
-                          DataColumn(label: Text('TIME (IST)')),
-                          DataColumn(label: Text('PRODUCT / SKU')),
-                          DataColumn(label: Text('LOCATION')),
-                          DataColumn(label: Text('TYPE')),
-                          DataColumn(label: Text('DELTA'), numeric: true),
-                          DataColumn(label: Text('UNIT COST'), numeric: true),
-                          DataColumn(label: Text('ACTOR / REASON')),
-                        ],
-                        rows: _items.map((m) {
-                          final delta = invDouble(m['qty_delta']);
-                          final pos = delta >= 0;
-                          return DataRow(
-                            onSelectChanged: (_) => _openDetail(m),
-                            cells: [
-                              DataCell(Text(
-                                invFormatDateTime(m['occurred_at'] ?? m['created_at']),
-                                style: const TextStyle(fontSize: 12),
-                              )),
-                              DataCell(
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 200),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        invStr(m['item_name']),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                        ),
+                    InvFullWidthDataTable(
+                      minTableWidth: 880,
+                      columns: const [
+                        DataColumn(label: Text('DATE / TIME')),
+                        DataColumn(label: Text('PRODUCT / SKU')),
+                        DataColumn(label: Text('TYPE')),
+                        DataColumn(label: Text('QTY'), numeric: true),
+                        DataColumn(label: Text('BALANCE'), numeric: true),
+                        DataColumn(label: Text('SOURCE')),
+                        DataColumn(label: Text('NOTE')),
+                        DataColumn(label: Text('ACTIONS')),
+                      ],
+                      rows: _items.map((m) {
+                        final delta = invDouble(m['qty_delta']);
+                        final pos = delta >= 0;
+                        final unit = invStr(m['unit_short'], fallback: '');
+                        final balRaw = m['balance_after'] ?? m['running_balance'];
+                        final balText = balRaw != null
+                            ? '${PosFormat.qty(invDouble(balRaw))}${unit.isNotEmpty ? ' $unit' : ''}'
+                            : '—';
+                        final source = invStr(
+                          m['source_label'],
+                          fallback: invStr(m['location_name'] ?? m['store_name']),
+                        );
+                        final note = invStr(m['note'], fallback: invStr(m['reason']));
+                        return DataRow(
+                          onSelectChanged: (_) => _openDetail(m),
+                          cells: [
+                            DataCell(Text(
+                              invFormatDateTime(m['occurred_at'] ?? m['created_at']),
+                              style: const TextStyle(fontSize: 12),
+                            )),
+                            DataCell(
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 210),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      invStr(m['item_name']),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
                                       ),
-                                      Text(
-                                        invStr(m['sku']),
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: PosTheme.mutedInkOf(context),
-                                        ),
+                                    ),
+                                    Text(
+                                      '${invStr(m['sku'])} · ${invStr(m['location_name'] ?? m['store_name'], fallback: '')}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: PosTheme.mutedInkOf(context),
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              DataCell(Text(invStr(m['store_name']))),
-                              DataCell(InvStatusPill(label: invStr(m['kind'], fallback: invStr(m['type'])))),
-                              DataCell(
-                                Text(
-                                  '${pos ? '+' : ''}${PosFormat.qty(delta)}',
+                            ),
+                            DataCell(
+                              InvStatusPill(label: invStr(m['kind'], fallback: invStr(m['type']))),
+                            ),
+                            DataCell(
+                              Text(
+                                '${pos ? '+' : ''}${PosFormat.qty(delta)}${unit.isNotEmpty ? ' $unit' : ''}',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w900,
+                                  color: pos ? PosTheme.emerald : PosTheme.rose,
+                                ),
+                              ),
+                            ),
+                            DataCell(
+                              Text(
+                                balText,
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                              ),
+                            ),
+                            DataCell(
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 140),
+                                child: Text(
+                                  source,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ),
+                            DataCell(
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 180),
+                                child: Text(
+                                  note,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontWeight: FontWeight.w900,
-                                    color: pos ? PosTheme.emerald : PosTheme.rose,
+                                    fontSize: 11.5,
+                                    color: PosTheme.mutedInkOf(context),
                                   ),
                                 ),
                               ),
-                              DataCell(Text(
-                                m['unit_cost_paise'] != null
-                                    ? PosFormat.inr(invInt(m['unit_cost_paise']))
-                                    : '—',
-                              )),
-                              DataCell(
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 200),
-                                  child: Text(
-                                    '${invStr(m['actor_name'], fallback: 'System')} · ${invStr(m['reason'])}',
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11.5),
-                                  ),
-                                ),
+                            ),
+                            DataCell(
+                              IconButton(
+                                key: ValueKey('mov-detail-btn-${invStr(m['id'], fallback: '')}'),
+                                tooltip: 'View movement details',
+                                icon: const Icon(Icons.visibility_outlined, size: 18, color: PosTheme.amber),
+                                onPressed: () => _openDetail(m),
                               ),
-                            ],
-                          );
-                        }).toList(),
-                      ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
                     ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       child: Row(
                         children: [
-                          Text(
-                            'Page $_page · Showing ${_items.length} of $_total',
-                            style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
+                          Expanded(
+                            child: Text(
+                              'Page $_page · Showing ${_items.length} of $_total',
+                              style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
+                            ),
                           ),
-                          const Spacer(),
                           IconButton(
                             onPressed: _page > 1
                                 ? () {
@@ -467,7 +573,8 @@ class _MovementDetailModalState extends State<_MovementDetailModal> {
     return PosGradientModal(
       eyebrow: 'STOCK MOVEMENT AUDIT DETAIL',
       title: invStr(item['name'], fallback: invStr(widget.summaryRow['item_name'])),
-      subtitle: 'SKU ${invStr(item['sku'], fallback: invStr(widget.summaryRow['sku']))} · ${invFormatDateTime(mov['occurred_at'] ?? widget.summaryRow['occurred_at'])}',
+      subtitle:
+          'SKU ${invStr(item['sku'], fallback: invStr(widget.summaryRow['sku']))} · ${invFormatDateTime(mov['occurred_at'] ?? widget.summaryRow['occurred_at'])}',
       icon: Icons.receipt_long_outlined,
       maxWidth: 540,
       maxHeight: 620,
@@ -483,7 +590,6 @@ class _MovementDetailModalState extends State<_MovementDetailModal> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // Before -> Delta -> After Strip
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -511,8 +617,22 @@ class _MovementDetailModalState extends State<_MovementDetailModal> {
                       _kv(context, 'Location', invStr(loc['name'], fallback: invStr(widget.summaryRow['store_name']))),
                       _kv(context, 'Unit Cost', PosFormat.inr(unitCost)),
                       _kv(context, 'Total Value Impact', PosFormat.inr(totalImpact)),
-                      _kv(context, 'Reason / Notes', invStr(mov['notes'], fallback: invStr(mov['reason'], fallback: invStr(widget.summaryRow['reason'])))),
-                      _kv(context, 'Recorded By', invStr(mov['actor_name'], fallback: invStr(widget.summaryRow['actor_name'], fallback: 'System'))),
+                      _kv(
+                        context,
+                        'Reason / Notes',
+                        invStr(
+                          mov['notes'],
+                          fallback: invStr(mov['reason'], fallback: invStr(widget.summaryRow['reason'])),
+                        ),
+                      ),
+                      _kv(
+                        context,
+                        'Recorded By',
+                        invStr(
+                          mov['actor_name'],
+                          fallback: invStr(widget.summaryRow['actor_name'], fallback: 'System'),
+                        ),
+                      ),
                       _kv(context, 'Timestamp (IST)', invFormatDateTime(mov['occurred_at'] ?? widget.summaryRow['occurred_at'])),
                       if (doc.isNotEmpty || mov['reference_type'] != null) ...[
                         const Divider(height: 22),
@@ -545,6 +665,7 @@ class _MovementDetailModalState extends State<_MovementDetailModal> {
         children: [
           ElevatedButton(
             onPressed: () => Navigator.of(context).pop(),
+            style: invPrimaryButtonStyle(),
             child: const Text('Close'),
           ),
         ],

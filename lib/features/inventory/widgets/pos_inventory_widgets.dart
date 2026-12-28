@@ -1,7 +1,113 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme.dart';
 import '../../pos/barcode_scanner_sheet.dart';
+
+/// Shared crisp action button styles (never vertically squashed / never `Size.zero`).
+ButtonStyle invPrimaryButtonStyle({Color? backgroundColor, Color? foregroundColor}) =>
+    ElevatedButton.styleFrom(
+      backgroundColor: backgroundColor ?? PosTheme.accentViolet,
+      foregroundColor: foregroundColor ?? Colors.white,
+      minimumSize: const Size(0, 34),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      visualDensity: VisualDensity.standard,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    );
+
+ButtonStyle invOutlinedButtonStyle({Color? foregroundColor, Color? borderColor}) =>
+    OutlinedButton.styleFrom(
+      foregroundColor: foregroundColor,
+      side: borderColor != null ? BorderSide(color: borderColor) : null,
+      minimumSize: const Size(0, 34),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      visualDensity: VisualDensity.standard,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    );
+
+ButtonStyle invTextButtonStyle({Color? foregroundColor}) =>
+    TextButton.styleFrom(
+      foregroundColor: foregroundColor,
+      minimumSize: const Size(0, 34),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      visualDensity: VisualDensity.standard,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    );
+
+/// Computes responsive grid item width for 1-col mobile, 2-col tablet, 3-col desktop.
+double invResponsiveCardWidth(
+  double maxWidth, {
+  int mobileCols = 1,
+  int tabletCols = 2,
+  int desktopCols = 3,
+  double tabletBreakpoint = 680,
+  double desktopBreakpoint = 1040,
+  double spacing = 12,
+}) {
+  final cols = maxWidth >= desktopBreakpoint
+      ? desktopCols
+      : maxWidth >= tabletBreakpoint
+          ? tabletCols
+          : mobileCols;
+  final safeCols = cols.clamp(1, 6);
+  final raw = (maxWidth - spacing * (safeCols - 1)) / safeCols;
+  return math.max(120.0, raw);
+}
+
+/// Full-width horizontally scrollable wrapper for every Inventory `DataTable`.
+class InvFullWidthDataTable extends StatelessWidget {
+  final double minTableWidth;
+  final List<DataColumn> columns;
+  final List<DataRow> rows;
+  final double headingRowHeight;
+  final double dataRowMinHeight;
+  final double dataRowMaxHeight;
+  final double horizontalMargin;
+  final double columnSpacing;
+
+  const InvFullWidthDataTable({
+    super.key,
+    required this.columns,
+    required this.rows,
+    this.minTableWidth = 760,
+    this.headingRowHeight = 40,
+    this.dataRowMinHeight = 50,
+    this.dataRowMaxHeight = double.infinity,
+    this.horizontalMargin = 14,
+    this.columnSpacing = 18,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (ctx, constraints) {
+        final targetWidth = math.max(constraints.maxWidth, minTableWidth);
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: targetWidth),
+            child: DataTable(
+              showCheckboxColumn: false,
+              headingRowHeight: headingRowHeight,
+              dataRowMinHeight: dataRowMinHeight,
+              dataRowMaxHeight: dataRowMaxHeight,
+              horizontalMargin: horizontalMargin,
+              columnSpacing: columnSpacing,
+              headingRowColor: WidgetStatePropertyAll<Color>(
+                PosTheme.mutedSurfaceOf(ctx),
+              ),
+              columns: columns,
+              rows: rows,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
 /// Shared page header card for all Inventory & Procurement views,
 /// providing consistent breadcrumb, title, subtitle, Refresh button, and action slots.
@@ -293,11 +399,11 @@ class InvSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: PosTheme.surfaceOf(context),
+    return Material(
+      color: PosTheme.surfaceOf(context),
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: PosTheme.borderOf(context)),
+        side: BorderSide(color: PosTheme.borderOf(context)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -307,36 +413,60 @@ class InvSectionCard extends StatelessWidget {
           if (title != null || trailing != null) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 13, 16, 11),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (title != null)
-                          Text(
-                            title!,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: PosTheme.inkOf(context),
-                            ),
+              child: LayoutBuilder(
+                builder: (ctx, box) {
+                  final titleBlock = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (title != null)
+                        Text(
+                          title!,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: PosTheme.inkOf(ctx),
                           ),
-                        if (subtitle != null && subtitle!.isNotEmpty) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle!,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: PosTheme.mutedInkOf(context),
-                            ),
+                        ),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle!,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: PosTheme.mutedInkOf(ctx),
                           ),
-                        ],
+                        ),
                       ],
-                    ),
-                  ),
-                  ?trailing,
-                ],
+                    ],
+                  );
+                  if (trailing == null) return titleBlock;
+                  if (box.maxWidth < 560) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        titleBlock,
+                        const SizedBox(height: 10),
+                        Align(alignment: Alignment.centerLeft, child: trailing!),
+                      ],
+                    );
+                  }
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: math.max(180.0, box.maxWidth * 0.55),
+                        ),
+                        child: titleBlock,
+                      ),
+                      trailing!,
+                    ],
+                  );
+                },
               ),
             ),
             Divider(height: 1, color: PosTheme.borderOf(context)),
@@ -374,4 +504,34 @@ Future<String?> pickInvDateIso(BuildContext context, {String? initialIso}) async
   );
   if (picked == null) return null;
   return DateFormat('yyyy-MM-dd').format(picked);
+}
+
+/// Owns modal [ChangeNotifier]s (e.g. [TextEditingController]s) for the full
+/// lifetime of a dialog/sheet route and disposes them cleanly inside
+/// [State.dispose] ONLY after the route's exit transition has completed.
+class InvModalScope extends StatefulWidget {
+  final List<ChangeNotifier> disposables;
+  final Widget child;
+
+  const InvModalScope({
+    super.key,
+    required this.disposables,
+    required this.child,
+  });
+
+  @override
+  State<InvModalScope> createState() => _InvModalScopeState();
+}
+
+class _InvModalScopeState extends State<InvModalScope> {
+  @override
+  void dispose() {
+    for (final d in widget.disposables) {
+      d.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

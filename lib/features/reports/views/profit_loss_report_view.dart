@@ -224,7 +224,10 @@ class _ProfitLossReportViewState extends State<ProfitLossReportView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         'COGS Method:',
@@ -234,13 +237,11 @@ class _ProfitLossReportViewState extends State<ProfitLossReportView> {
                           color: PosTheme.inkOf(ctx),
                         ),
                       ),
-                      const SizedBox(width: 10),
                       ChoiceChip(
                         label: const Text('Average Cost'),
                         selected: draft.cogsMethod == 'avg',
                         onSelected: (_) => setModal(() => draft = draft.copyWith(cogsMethod: 'avg')),
                       ),
-                      const SizedBox(width: 8),
                       ChoiceChip(
                         label: const Text('FIFO'),
                         selected: draft.cogsMethod == 'fifo',
@@ -274,21 +275,29 @@ class _ProfitLossReportViewState extends State<ProfitLossReportView> {
                 ],
               ),
             ),
-            footer: Row(
+            footer: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 TextButton(
                   onPressed: () => setModal(() => draft = const _PnlBuilderConfig()),
                   child: const Text('Reset Default'),
                 ),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(draft),
-                  child: const Text('Apply Formula'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () => Navigator.of(ctx).pop(draft),
+                      child: const Text('Apply Formula'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -381,36 +390,48 @@ class _ProfitLossReportViewState extends State<ProfitLossReportView> {
                     onChanged: (v) => setModal(() => categoryId = v ?? categoryId),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: amountCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: 'Amount (₹) *',
-                            prefixText: '₹ ',
-                          ),
+                  LayoutBuilder(
+                    builder: (c, box) {
+                      final amountField = TextField(
+                        controller: amountCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Amount (₹) *',
+                          prefixText: '₹ ',
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: paymentMode,
-                          dropdownColor: PosTheme.surfaceOf(ctx),
-                          borderRadius: BorderRadius.circular(12),
-                          decoration: const InputDecoration(labelText: 'Payment Mode'),
-                          items: const [
-                            DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                            DropdownMenuItem(value: 'upi', child: Text('UPI')),
-                            DropdownMenuItem(value: 'bank_transfer', child: Text('Bank Transfer')),
-                            DropdownMenuItem(value: 'card', child: Text('Card')),
-                            DropdownMenuItem(value: 'cheque', child: Text('Cheque')),
+                      );
+                      final modeField = DropdownButtonFormField<String>(
+                        initialValue: paymentMode,
+                        dropdownColor: PosTheme.surfaceOf(ctx),
+                        borderRadius: BorderRadius.circular(12),
+                        decoration: const InputDecoration(labelText: 'Payment Mode'),
+                        items: const [
+                          DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                          DropdownMenuItem(value: 'upi', child: Text('UPI')),
+                          DropdownMenuItem(value: 'bank_transfer', child: Text('Bank Transfer')),
+                          DropdownMenuItem(value: 'card', child: Text('Card')),
+                          DropdownMenuItem(value: 'cheque', child: Text('Cheque')),
+                        ],
+                        onChanged: (v) => setModal(() => paymentMode = v ?? 'cash'),
+                      );
+                      if (box.maxWidth < 380) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            amountField,
+                            const SizedBox(height: 10),
+                            modeField,
                           ],
-                          onChanged: (v) => setModal(() => paymentMode = v ?? 'cash'),
-                        ),
-                      ),
-                    ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: amountField),
+                          const SizedBox(width: 10),
+                          Expanded(child: modeField),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   InkWell(
@@ -744,16 +765,18 @@ class _ProfitLossReportViewState extends State<ProfitLossReportView> {
                     ),
                   ),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Net Profit ($methodLabel · $activeNetMargin%)',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: activeNetProfit >= 0 ? PosTheme.emerald : PosTheme.rose,
+                      Expanded(
+                        child: Text(
+                          'Net Profit ($methodLabel · $activeNetMargin%)',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: activeNetProfit >= 0 ? PosTheme.emerald : PosTheme.rose,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         PosFormat.inr(activeNetProfit),
                         style: TextStyle(

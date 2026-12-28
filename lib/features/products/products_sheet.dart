@@ -605,7 +605,12 @@ class _ProductsManagementSheetState extends State<ProductsManagementSheet> {
                     onPressed: widget.onBackToWorkspaces ?? () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.arrow_back_rounded, size: 16),
                     label: Text(widget.onBackToWorkspaces != null ? 'Home' : 'Back to POS', style: const TextStyle(fontSize: 12.5)),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), minimumSize: Size.zero),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      minimumSize: const Size(0, 34),
+                      visualDensity: VisualDensity.standard,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
                   ),
                   const SizedBox(width: 14),
                   Container(

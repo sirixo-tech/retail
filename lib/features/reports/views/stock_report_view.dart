@@ -179,22 +179,32 @@ class _StockReportViewState extends State<StockReportView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      NumberFormat('#,##,##0.##', 'en_IN').format(reportDouble(k['total_units'])),
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
-                        color: PosTheme.inkOf(context),
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          NumberFormat('#,##,##0.##', 'en_IN').format(reportDouble(k['total_units'])),
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900,
+                            color: PosTheme.inkOf(context),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'units on hand',
+                          style: TextStyle(fontSize: 12.5, color: PosTheme.mutedInkOf(context)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'units on hand',
-                      style: TextStyle(fontSize: 12.5, color: PosTheme.mutedInkOf(context)),
-                    ),
-                    const Spacer(),
                     Text(
                       '${reportInt(k['total_products'])} Products',
                       style: TextStyle(
@@ -363,36 +373,49 @@ class _StockReportViewState extends State<StockReportView> {
                       ),
                     )
                   else
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (var i = 0; i < byCat.take(8).length; i++)
-                          Container(
-                            width: 132,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: kReportChartPalette[i % kReportChartPalette.length],
-                              borderRadius: BorderRadius.circular(13),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  reportStr(byCat[i]['category']),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+                    LayoutBuilder(
+                      builder: (ctx, box) {
+                        final cols = box.maxWidth >= 600
+                            ? 4
+                            : box.maxWidth >= 420
+                                ? 3
+                                : box.maxWidth >= 260
+                                    ? 2
+                                    : 1;
+                        const spacing = 8.0;
+                        final tileW = (box.maxWidth - spacing * (cols - 1)) / cols;
+                        return Wrap(
+                          spacing: spacing,
+                          runSpacing: spacing,
+                          children: [
+                            for (var i = 0; i < byCat.take(8).length; i++)
+                              Container(
+                                width: tileW,
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: kReportChartPalette[i % kReportChartPalette.length],
+                                  borderRadius: BorderRadius.circular(13),
                                 ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  NumberFormat('#,##,##0.##', 'en_IN').format(reportDouble(byCat[i]['units'])),
-                                  style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w900),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      reportStr(byCat[i]['category']),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w700),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      NumberFormat('#,##,##0.##', 'en_IN').format(reportDouble(byCat[i]['units'])),
+                                      style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w900),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
-                          ),
-                      ],
+                              ),
+                          ],
+                        );
+                      },
                     ),
                 ],
               ),

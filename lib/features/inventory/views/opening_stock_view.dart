@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../../core/formatters.dart';
 import '../../../core/models.dart';
@@ -13,15 +11,21 @@ import '../../../widgets/pos_error_state.dart';
 import '../pos_inventory_models.dart';
 import '../widgets/pos_inventory_widgets.dart';
 
-/// Module 13: Opening Stock & Bulk Import — Per-location Opening Stock editor
-/// + Bulk Excel/CSV Import tab (Download Example `.xlsx`/`.csv`, Pick or Paste
-/// Dry-Run Preview, Commit, Reverse, Download Errors `.xlsx`).
+/// Module 13: Opening Stock — Strict 1:1 Web Console `products/opening/page.tsx`
+/// Bulk Excel Importer parity: Single/Variant sheet tabs, `Download example (.xlsx)`,
+/// Target Location selector, Error Policy, Owner override checkbox, File Picker,
+/// `Preview & Validate`, `Import now`, `Reset`, `Expected file format` card,
+/// full-width Preview & Import History `DataTable`s, and blank Reverse reason
+/// requiring >= 3 characters.
 class OpeningStockView extends StatefulWidget {
   final PosApiClient api;
   final PosUser user;
   final String storeId;
   final String storeName;
   final List<PosStore> locations;
+
+  /// Optional test hook for picking a spreadsheet file without OS dialogs.
+  final Future<PickedImportFile?> Function()? filePicker;
 
   const OpeningStockView({
     super.key,
@@ -30,6 +34,7 @@ class OpeningStockView extends StatefulWidget {
     required this.storeId,
     required this.storeName,
     required this.locations,
+    this.filePicker,
   });
 
   @override
@@ -37,43 +42,29 @@ class OpeningStockView extends StatefulWidget {
 }
 
 class _OpeningStockViewState extends State<OpeningStockView> {
-  String _tab = 'editor'; // editor | import
+  static const int _maxFileBytes = 20 * 1024 * 1024;
+
   bool _loading = true;
   Object? _error;
 
-  // Manual opening stock editor
-  List<Map<String, dynamic>> _openingRows = const [];
-  List<Map<String, dynamic>> _catalog = const [];
-  final TextEditingController _skuCtrl = TextEditingController();
-  final TextEditingController _qtyCtrl = TextEditingController();
-  final TextEditingController _costCtrl = TextEditingController();
-  final TextEditingController _binCtrl = TextEditingController();
-  bool _savingManual = false;
-
-  // Bulk import state
   String _importType = 'single'; // single | variant
+  String _targetStoreId = '';
   String _policy = 'all_or_nothing'; // all_or_nothing | skip_invalid
   bool _allowOverride = false;
+  bool _batchEnabled = false;
+
+  List<Map<String, dynamic>> _locations = const [];
   List<Map<String, dynamic>> _history = const [];
+
+  PickedImportFile? _selectedFile;
   Map<String, dynamic>? _preview;
   bool _previewing = false;
   bool _committing = false;
-  final TextEditingController _pathCtrl = TextEditingController();
-  final TextEditingController _csvPasteCtrl = TextEditingController();
-
-  bool get _canOpening => widget.user.canAny(const [
-        'inventory.opening_stock',
-        'inventory.adjust',
-      ]);
-  bool get _canImport => widget.user.canAny(const [
-        'opening_stock.import',
-        'inventory.opening_stock',
-      ]);
 
   @override
   void initState() {
     super.initState();
-    _tab = _canOpening ? 'editor' : 'import';
+    _targetStoreId = widget.storeId;
     _load();
   }
 
@@ -81,19 +72,9 @@ class _OpeningStockViewState extends State<OpeningStockView> {
   void didUpdateWidget(covariant OpeningStockView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.api != widget.api || oldWidget.storeId != widget.storeId) {
+      _targetStoreId = widget.storeId;
       _load();
     }
-  }
-
-  @override
-  void dispose() {
-    _skuCtrl.dispose();
-    _qtyCtrl.dispose();
-    _costCtrl.dispose();
-    _binCtrl.dispose();
-    _pathCtrl.dispose();
-    _csvPasteCtrl.dispose();
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -102,40 +83,34 @@ class _OpeningStockViewState extends State<OpeningStockView> {
       _error = null;
     });
     try {
-      final results = await Future.wait<dynamic>([
-        widget.api
-            .fetchOpeningStock(storeId: widget.storeId)
-            .catchError((_) => <String, dynamic>{}),
-        widget.api
-            .fetchOpeningStockImports()
-            .catchError((_) => <String, dynamic>{}),
-        widget.api
-            .fetchStoreItemsPaginated(widget.storeId, page: 1, perPage: 120)
-            .catchError((_) => (
-                  items: <Map<String, dynamic>>[],
-                  total: 0,
-                  page: 1,
-                  lastPage: 1,
-                  hasMore: false,
-                  meta: <String, dynamic>{},
-                )),
-      ]);
+      final impRes = await widget.api.fetchOpeningStockImports();
       if (!mounted) return;
-      final openRes = results[0] as Map<String, dynamic>;
-      final impRes = results[1] as Map<String, dynamic>;
-      final catRes = results[2] as ({
-        List<Map<String, dynamic>> items,
-        int total,
-        int page,
-        int lastPage,
-        bool hasMore,
-        Map<String, dynamic> meta,
-      });
+      final apiLocs = invList(impRes['locations']);
+      final locs = apiLocs.isNotEmpty
+          ? apiLocs
+          : widget.locations
+              .map((l) => {
+                    'id': l.id,
+                    'name': l.name,
+                    'code': l.code,
+                    'location_role': l.locationRole,
+                    'is_default': l.isDefault,
+                  })
+              .toList();
+
+      String nextStore = _targetStoreId;
+      if (nextStore.isEmpty ||
+          !locs.any((l) => invStr(l['id'], fallback: '') == nextStore)) {
+        nextStore = locs.isNotEmpty
+            ? invStr(locs.first['id'], fallback: widget.storeId)
+            : widget.storeId;
+      }
 
       setState(() {
-        _openingRows = invList(openRes['items'] ?? openRes['rows'] ?? openRes['entries']);
+        _locations = locs;
+        _targetStoreId = nextStore;
         _history = invList(impRes['imports']);
-        _catalog = catRes.items;
+        _batchEnabled = impRes['batch_tracking_enabled'] == true;
         _loading = false;
       });
     } catch (e) {
@@ -147,47 +122,20 @@ class _OpeningStockViewState extends State<OpeningStockView> {
     }
   }
 
-  Future<void> _saveManualOpeningLine() async {
-    final sku = _skuCtrl.text.trim();
-    final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 0;
-    if (sku.isEmpty || qty <= 0) {
-      PosToast.error('Enter a valid SKU and positive opening quantity.');
-      return;
-    }
-    setState(() => _savingManual = true);
-    try {
-      await widget.api.saveOpeningStock({
-        'store_id': widget.storeId,
-        'lines': [
-          {
-            'sku': sku,
-            'qty': qty,
-            if (_costCtrl.text.trim().isNotEmpty)
-              'unit_cost_paise': invPaiseFromRupees(_costCtrl.text),
-            if (_binCtrl.text.trim().isNotEmpty) 'bin_code': _binCtrl.text.trim(),
-          },
-        ],
-      });
-      if (!mounted) return;
-      PosToast.success('Posted opening stock for SKU $sku.');
-      _skuCtrl.clear();
-      _qtyCtrl.clear();
-      _costCtrl.clear();
-      _binCtrl.clear();
-      setState(() => _savingManual = false);
-      _load();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _savingManual = false);
-      PosToast.error(humanizePosError(e));
-    }
+  void _handleReset() {
+    setState(() {
+      _selectedFile = null;
+      _preview = null;
+      _policy = 'all_or_nothing';
+      _allowOverride = false;
+    });
   }
 
-  Future<void> _downloadExample({String format = 'xlsx'}) async {
+  Future<void> _downloadExampleXlsx() async {
     try {
       final dl = await widget.api.downloadOpeningStockExample(
         type: _importType,
-        format: format,
+        format: 'xlsx',
       );
       final saved = await ReportExportService.saveBytes(
         bytes: dl.bytes,
@@ -200,25 +148,68 @@ class _OpeningStockViewState extends State<OpeningStockView> {
     }
   }
 
-  Future<void> _runPreviewBytes(Uint8List bytes, String filename) async {
+  Future<void> _pickFile() async {
+    try {
+      final picker = widget.filePicker ?? PosFileReader.pickSpreadsheetFile;
+      if (widget.filePicker == null && !PosFileReader.supportsNativePicker) {
+        PosToast.info(
+          'Native file picker is available on desktop builds. Use Web Console on mobile or browser.',
+        );
+        return;
+      }
+      final picked = await picker();
+      if (picked == null) return;
+      if (picked.bytes.length > _maxFileBytes) {
+        PosToast.error('File exceeds the 20 MB maximum upload size.');
+        return;
+      }
+      if (!mounted) return;
+      setState(() {
+        _selectedFile = picked;
+        _preview = null;
+      });
+    } catch (e) {
+      PosToast.error(humanizePosError(e));
+    }
+  }
+
+  Future<void> _handlePreview() async {
+    if (_targetStoreId.isEmpty) {
+      PosToast.error('Select a target warehouse or store location first.');
+      return;
+    }
+    final file = _selectedFile;
+    if (file == null) {
+      PosToast.error('Upload an .xlsx or .csv spreadsheet first.');
+      return;
+    }
+
     setState(() => _previewing = true);
     try {
       final res = await widget.api.previewOpeningStockImport(
-        bytes,
-        filename,
-        storeId: widget.storeId,
+        file.bytes,
+        file.filename,
+        storeId: _targetStoreId,
         importType: _importType,
         policy: _policy,
-        allowOverrideExisting: _allowOverride,
+        allowOverrideExisting: widget.user.isOwner && _allowOverride,
       );
       if (!mounted) return;
       setState(() {
         _preview = res;
         _previewing = false;
       });
-      PosToast.info(
-        'Dry-run complete: ${invInt(res['valid_rows'])} valid, ${invInt(res['failed_rows'])} failed.',
-      );
+      final validRows = invInt(res['valid_rows']);
+      final failedRows = invInt(res['failed_rows']);
+      if (failedRows > 0) {
+        PosToast.warning(
+          'Dry-run complete: $validRows valid, $failedRows invalid row(s). Review errors before committing.',
+        );
+      } else {
+        PosToast.success(
+          'All $validRows row(s) validated cleanly. Ready to import.',
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _previewing = false);
@@ -226,48 +217,28 @@ class _OpeningStockViewState extends State<OpeningStockView> {
     }
   }
 
-  Future<void> _pickAndPreviewFile() async {
-    try {
-      final picked = await PosFileReader.pickSpreadsheetFile();
-      if (picked == null) return;
-      _pathCtrl.text = picked.sourcePath ?? picked.filename;
-      await _runPreviewBytes(picked.bytes, picked.filename);
-    } catch (e) {
-      PosToast.error(humanizePosError(e));
-    }
-  }
+  Future<void> _handleCommit() async {
+    final preview = _preview;
+    if (preview == null || _committing) return;
+    final impId = invStr(preview['import_id'], fallback: '');
+    if (impId.isEmpty) return;
 
-  Future<void> _previewFromPath() async {
-    try {
-      final picked = await PosFileReader.readFileFromPath(_pathCtrl.text);
-      await _runPreviewBytes(picked.bytes, picked.filename);
-    } catch (e) {
-      PosToast.error(humanizePosError(e));
-    }
-  }
-
-  Future<void> _previewPastedCsv() async {
-    final text = _csvPasteCtrl.text.trim();
-    if (text.isEmpty) {
-      PosToast.error('Paste CSV rows with header (product_code,qty,unit_cost) first.');
-      return;
-    }
-    final bytes = Uint8List.fromList(utf8.encode(text));
-    await _runPreviewBytes(bytes, 'opening-stock-$_importType.csv');
-  }
-
-  Future<void> _commitPreview() async {
-    final impId = invStr(_preview?['import_id'], fallback: '');
-    if (impId.isEmpty || _committing) return;
     setState(() => _committing = true);
     try {
-      await widget.api.commitOpeningStockImport(impId, policy: _policy);
+      final res =
+          await widget.api.commitOpeningStockImport(impId, policy: _policy);
       if (!mounted) return;
-      PosToast.success('Opening stock import committed!');
-      setState(() {
-        _preview = null;
-        _committing = false;
-      });
+      if (res['queued'] == true) {
+        PosToast.info(
+          'Opening stock import queued — processing in the background',
+        );
+      } else {
+        PosToast.success(
+          'Posted opening stock for ${invInt(res['imported_rows'])} item(s) (${PosFormat.qty(invDouble(res['total_qty']))} total units).',
+        );
+      }
+      _handleReset();
+      setState(() => _committing = false);
       _load();
     } catch (e) {
       if (!mounted) return;
@@ -277,76 +248,106 @@ class _OpeningStockViewState extends State<OpeningStockView> {
   }
 
   Future<void> _openReverseModal(Map<String, dynamic> imp) async {
-    final reasonCtrl = TextEditingController(text: 'Incorrect opening balance sheet');
+    // Strictly blank initially — user must enter a reason >= 3 characters
+    final reasonCtrl = TextEditingController();
     bool saving = false;
     String? err;
-    try {
-      final done = await PosModal.show<bool>(
-        context: context,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'COMPENSATING LEDGER REVERSAL',
-            title: 'Reverse ${invStr(imp['filename'], fallback: 'Import')}',
-            subtitle: 'Posts offsetting negative opening_reversal ledger entries cleanly',
-            icon: Icons.undo_rounded,
-            maxWidth: 440,
-            maxHeight: 350,
-            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
-            body: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: reasonCtrl,
-                    decoration: const InputDecoration(labelText: 'Reversal Reason *'),
-                  ),
-                  if (err != null) ...[
-                    const SizedBox(height: 10),
-                    PosErrorBanner(message: err!),
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [reasonCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) {
+            final validReason = reasonCtrl.text.trim().length >= 3;
+            return PosGradientModal(
+              eyebrow: 'COMPENSATING LEDGER REVERSAL',
+              title: 'Reverse Opening Stock Import',
+              subtitle:
+                  'Posts offsetting negative opening_reversal ledger entries for all ${invInt(imp['imported_rows'])} row(s) in ${invStr(imp['filename'], fallback: 'Import')}',
+              icon: Icons.undo_rounded,
+              maxWidth: 460,
+              maxHeight: 390,
+              onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+              body: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      key: const ValueKey('opening-reverse-reason-field'),
+                      controller: reasonCtrl,
+                      maxLines: 3,
+                      onChanged: (_) => setModal(() => err = null),
+                      decoration: const InputDecoration(
+                        labelText: 'Reversal Reason *',
+                        hintText: 'e.g., Uploaded wrong warehouse sheet',
+                        helperText: 'Minimum 3 characters required',
+                      ),
+                    ),
+                    if (err != null) ...[
+                      const SizedBox(height: 10),
+                      PosErrorBanner(message: err!),
+                    ],
                   ],
+                ),
+              ),
+              footer: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  TextButton(
+                    style: invTextButtonStyle(),
+                    onPressed:
+                        saving ? null : () => Navigator.of(ctx).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  ElevatedButton(
+                    key: const ValueKey('opening-reverse-confirm-btn'),
+                    style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+                    onPressed: saving || !validReason
+                        ? null
+                        : () async {
+                            final reason = reasonCtrl.text.trim();
+                            if (reason.length < 3) {
+                              setModal(
+                                () => err =
+                                    'Enter a clear reversal reason (minimum 3 characters).',
+                              );
+                              return;
+                            }
+                            setModal(() {
+                              saving = true;
+                              err = null;
+                            });
+                            try {
+                              await widget.api.reverseOpeningStockImport(
+                                invStr(imp['id'], fallback: ''),
+                                reason: reason,
+                              );
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setModal(() {
+                                  saving = false;
+                                  err = humanizePosError(e);
+                                });
+                              }
+                            }
+                          },
+                    child: Text(saving ? 'Reversing...' : 'Confirm Reversal'),
+                  ),
                 ],
               ),
-            ),
-            footer: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: PosTheme.rose),
-                  onPressed: saving
-                      ? null
-                      : () async {
-                          setModal(() => saving = true);
-                          try {
-                            await widget.api.reverseOpeningStockImport(
-                              invStr(imp['id'], fallback: ''),
-                              reason: reasonCtrl.text.trim(),
-                            );
-                            if (ctx.mounted) Navigator.of(ctx).pop(true);
-                          } catch (e) {
-                            if (ctx.mounted) {
-                              setModal(() {
-                                saving = false;
-                                err = humanizePosError(e);
-                              });
-                            }
-                          }
-                        },
-                  child: Text(saving ? 'Reversing...' : 'Confirm Reversal'),
-                ),
-              ],
-            ),
-          ),
+            );
+          },
         ),
-      );
-      if (done == true) {
-        PosToast.warning('Opening stock import reversed.');
-        _load();
-      }
-    } finally {
-      reasonCtrl.dispose();
+      ),
+    );
+    if (done == true) {
+      PosToast.warning('Opening stock import reversed.');
+      _load();
     }
   }
 
@@ -364,11 +365,28 @@ class _OpeningStockViewState extends State<OpeningStockView> {
     }
   }
 
+  String _formatRoleLabel(Map<String, dynamic> loc) {
+    final whType = invStr(loc['warehouse_type'], fallback: '').toLowerCase();
+    final role = invStr(loc['location_role'], fallback: '').toLowerCase();
+    if (whType == 'in_store_hub') return 'In-store hub';
+    if (role == 'warehouse' || whType == 'warehouse') return 'Warehouse';
+    return loc['is_default'] == true ? 'Default Store' : 'Store Branch';
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_error != null && _openingRows.isEmpty && _history.isEmpty) {
+    if (_error != null && _history.isEmpty) {
       return PosErrorState(error: _error, onRetry: _load);
     }
+
+    final preview = _preview;
+    final previewRows =
+        preview != null ? invList(preview['rows']) : const <Map<String, dynamic>>[];
+    final canCommit = preview != null &&
+        !_committing &&
+        invInt(preview['valid_rows']) > 0 &&
+        preview['can_commit'] != false &&
+        !(_policy == 'all_or_nothing' && invInt(preview['failed_rows']) > 0);
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -380,381 +398,609 @@ class _OpeningStockViewState extends State<OpeningStockView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             InvModuleHeader(
-              eyebrow: 'SETUP & ANALYTICS / OPENING BALANCES',
-              title: 'Opening Stock & Bulk Import',
-              subtitle: 'Post initial stock balances for ${widget.storeName} or dry-run Excel/CSV workbooks',
+              eyebrow: 'SETUP & ANALYTICS / OPENING STOCK',
+              title: 'Opening Stock',
+              subtitle:
+                  'Import initial opening stock quantities for existing products into a chosen warehouse or store via Excel',
               loading: _loading,
               onRefresh: _load,
-              bottomStrip: Row(
+              actions: [
+                OutlinedButton.icon(
+                  key: const ValueKey('opening-download-xlsx-btn'),
+                  style: invOutlinedButtonStyle(),
+                  onPressed: _downloadExampleXlsx,
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Download example (.xlsx)'),
+                ),
+              ],
+              bottomStrip: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  if (_canOpening) ...[
-                    InvTabChip(
-                      label: 'Opening Stock Editor',
-                      active: _tab == 'editor',
-                      onTap: () => setState(() => _tab = 'editor'),
+                  InvTabChip(
+                    label: 'Single Products',
+                    active: _importType == 'single',
+                    onTap: () => setState(() {
+                      _importType = 'single';
+                      _preview = null;
+                    }),
+                  ),
+                  InvTabChip(
+                    label: 'Variant Products',
+                    active: _importType == 'variant',
+                    onTap: () => setState(() {
+                      _importType = 'variant';
+                      _preview = null;
+                    }),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Info Banner (matches Web Console)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: PosTheme.accent.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: PosTheme.accent.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 18,
+                      color: PosTheme.accent,
                     ),
-                    const SizedBox(width: 8),
-                  ],
-                  if (_canImport)
-                    InvTabChip(
-                      label: 'Bulk Excel / CSV Import',
-                      count: _history.length,
-                      active: _tab == 'import',
-                      accent: PosTheme.amber,
-                      onTap: () => setState(() => _tab = 'import'),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Codes must match products already in the system',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Use this Excel importer to load initial balances in bulk into any warehouse or in-store hub. Every row writes an immutable opening stock-ledger entry and can be reversed with compensating entries if needed.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: PosTheme.mutedInkOf(context),
+                          ),
+                        ),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 14),
-            if (_tab == 'editor' && _canOpening)
-              _buildManualEditor(context)
-            else
-              _buildBulkImport(context),
+
+            // Upload + Expected Format (2-col on wide, stacked on narrow)
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final wide = box.maxWidth >= 860;
+                final uploaderCard = _buildUploaderCard(ctx, canCommit);
+                final formatCard = _buildExpectedFormatCard(ctx);
+                if (wide) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: 7, child: uploaderCard),
+                      const SizedBox(width: 14),
+                      Expanded(flex: 5, child: formatCard),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    uploaderCard,
+                    const SizedBox(height: 14),
+                    formatCard,
+                  ],
+                );
+              },
+            ),
+
+            // Full-Width Dry-Run Preview Table
+            if (preview != null) ...[
+              const SizedBox(height: 14),
+              InvSectionCard(
+                title:
+                    'Dry-run Validation Preview — ${invStr(preview['filename'], fallback: _selectedFile?.filename ?? 'Import')}',
+                subtitle:
+                    'Target: ${invStr(preview['store_name'], fallback: widget.storeName)} · Total: ${invInt(preview['total_rows'])} · Valid: ${invInt(preview['valid_rows'])} · Invalid: ${invInt(preview['failed_rows'])} · Total qty: ${PosFormat.qty(invDouble(preview['total_qty']))}',
+                trailing: invInt(preview['failed_rows']) > 0
+                    ? OutlinedButton.icon(
+                        style: invOutlinedButtonStyle(
+                          foregroundColor: PosTheme.rose,
+                          borderColor: PosTheme.rose.withValues(alpha: 0.4),
+                        ),
+                        onPressed: () => _downloadErrors(
+                          invStr(preview['import_id'], fallback: ''),
+                        ),
+                        icon: const Icon(Icons.download_rounded, size: 15),
+                        label: const Text('Download Error Report (.xlsx)'),
+                      )
+                    : null,
+                child: previewRows.isEmpty
+                    ? const PosEmptyState(
+                        compact: true,
+                        icon: Icons.table_rows_outlined,
+                        title: 'No preview rows returned',
+                        subtitle:
+                            'The spreadsheet had no readable data rows to validate.',
+                      )
+                    : InvFullWidthDataTable(
+                        minTableWidth: 680,
+                        columns: const [
+                          DataColumn(label: Text('ROW')),
+                          DataColumn(label: Text('CODE')),
+                          DataColumn(label: Text('QTY'), numeric: true),
+                          DataColumn(label: Text('BATCH / EXPIRY')),
+                          DataColumn(label: Text('STATUS')),
+                          DataColumn(label: Text('DETAILS')),
+                        ],
+                        rows: previewRows.map((r) {
+                          final st =
+                              invStr(r['status'], fallback: 'valid').toLowerCase();
+                          final batch = invStr(r['batch_number'], fallback: '');
+                          final exp = invStr(r['expiry_date'], fallback: '');
+                          final batchLabel = batch.isEmpty
+                              ? '—'
+                              : (exp.isNotEmpty ? '$batch ($exp)' : batch);
+                          return DataRow(
+                            cells: [
+                              DataCell(Text('#${r['row_number'] ?? '—'}')),
+                              DataCell(
+                                Text(
+                                  invStr(r['product_code'] ?? r['variant_code']),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              DataCell(Text(PosFormat.qty(invDouble(r['qty'])))),
+                              DataCell(Text(batchLabel)),
+                              DataCell(
+                                InvStatusPill(
+                                  label: st == 'valid' ? 'Valid' : 'Invalid',
+                                  color: st == 'valid'
+                                      ? PosTheme.emerald
+                                      : PosTheme.rose,
+                                ),
+                              ),
+                              DataCell(
+                                Text(
+                                  invStr(
+                                    r['error_message'],
+                                    fallback: 'Ready to post',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        }).toList(),
+                      ),
+              ),
+            ],
+
+            const SizedBox(height: 14),
+
+            // Full-Width Import History Table
+            InvSectionCard(
+              title: 'Import History & Ledger Reversals (${_history.length})',
+              subtitle:
+                  'Audit trail of Excel opening stock batches posted to warehouses',
+              child: _history.isEmpty
+                  ? const PosEmptyState(
+                      compact: true,
+                      icon: Icons.history_rounded,
+                      title: 'No Excel opening stock imports recorded yet',
+                      subtitle: 'Upload a sheet above to begin.',
+                    )
+                  : InvFullWidthDataTable(
+                      minTableWidth: 820,
+                      columns: const [
+                        DataColumn(label: Text('FILE & TYPE')),
+                        DataColumn(label: Text('WAREHOUSE')),
+                        DataColumn(label: Text('ROWS')),
+                        DataColumn(label: Text('TOTAL QTY'), numeric: true),
+                        DataColumn(label: Text('STATUS')),
+                        DataColumn(label: Text('UPLOADED BY')),
+                        DataColumn(label: Text('ACTIONS')),
+                      ],
+                      rows: _history.map((h) {
+                        final id = invStr(h['id'], fallback: '');
+                        final status = invStr(h['status'], fallback: 'preview')
+                            .toLowerCase();
+                        final failed = invInt(h['failed_rows']);
+                        return DataRow(
+                          cells: [
+                            DataCell(
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    invStr(h['filename'], fallback: 'Import'),
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${invStr(h['import_type'], fallback: 'single')} · ${invStr(h['policy'], fallback: 'all_or_nothing').replaceAll('_', ' ')}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: PosTheme.mutedInkOf(context),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            DataCell(Text(invStr(h['store_name']))),
+                            DataCell(
+                              Text(
+                                '${invInt(h['imported_rows'])}/${invInt(h['total_rows'])}${failed > 0 ? ' ($failed err)' : ''}',
+                              ),
+                            ),
+                            DataCell(
+                              Text(
+                                PosFormat.qty(invDouble(h['total_qty'])),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            DataCell(InvStatusPill(label: status)),
+                            DataCell(
+                              Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    invStr(h['actor_name'], fallback: 'System'),
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                  Text(
+                                    invFormatDateTime(h['created_at']),
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: PosTheme.mutedInkOf(context),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            DataCell(
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (failed > 0)
+                                    OutlinedButton(
+                                      style: invOutlinedButtonStyle(),
+                                      onPressed: () => _downloadErrors(id),
+                                      child: const Text('Errors'),
+                                    ),
+                                  if (failed > 0 && status == 'completed')
+                                    const SizedBox(width: 6),
+                                  if (status == 'completed')
+                                    OutlinedButton(
+                                      key: ValueKey('opening-reverse-btn-$id'),
+                                      style: invOutlinedButtonStyle(
+                                        foregroundColor: PosTheme.rose,
+                                        borderColor: PosTheme.rose
+                                            .withValues(alpha: 0.4),
+                                      ),
+                                      onPressed: () => _openReverseModal(h),
+                                      child: const Text('Reverse'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildManualEditor(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        InvSectionCard(
-          title: 'Post Opening Balance (${widget.storeName})',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_catalog.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: null,
-                    decoration: const InputDecoration(isDense: true, labelText: 'Quick-fill SKU from catalog'),
-                    items: _catalog
-                        .take(80)
-                        .map((i) => DropdownMenuItem<String>(
-                              value: invStr(i['sku'], fallback: ''),
-                              child: Text('${invStr(i['name'])} (${invStr(i['sku'])})', overflow: TextOverflow.ellipsis),
-                            ))
-                        .toList(),
-                    onChanged: (sku) {
-                      if (sku != null) _skuCtrl.text = sku;
-                    },
-                  ),
+  Widget _buildUploaderCard(BuildContext context, bool canCommit) {
+    final file = _selectedFile;
+    return InvSectionCard(
+      title: 'Upload & Validate Spreadsheet',
+      subtitle: 'Stock will be added to the selected warehouse or store',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            initialValue: _locations.any(
+                    (l) => invStr(l['id'], fallback: '') == _targetStoreId)
+                ? _targetStoreId
+                : null,
+            decoration: const InputDecoration(
+              isDense: true,
+              labelText: 'Target Warehouse / Location *',
+            ),
+            items: _locations
+                .map((loc) => DropdownMenuItem<String>(
+                      value: invStr(loc['id'], fallback: ''),
+                      child: Text(
+                        '${invStr(loc['name'])}${invStr(loc['code'], fallback: '').isNotEmpty ? ' (${invStr(loc['code'])})' : ''} — ${_formatRoleLabel(loc)}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ))
+                .toList(),
+            onChanged: _loading
+                ? null
+                : (v) => setState(() {
+                      _targetStoreId = v ?? '';
+                      _preview = null;
+                    }),
+          ),
+          const SizedBox(height: 12),
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final narrow = box.maxWidth < 460;
+              final policyField = DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: _policy,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  labelText: 'Error Policy',
                 ),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
+                items: const [
+                  DropdownMenuItem(
+                    value: 'all_or_nothing',
+                    child: Text('All-or-nothing (strict — recommended)'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'skip_invalid',
+                    child: Text('Skip invalid rows & download error sheet'),
+                  ),
+                ],
+                onChanged: (v) =>
+                    setState(() => _policy = v ?? 'all_or_nothing'),
+              );
+              final ownerBox = widget.user.isOwner
+                  ? CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Allow Owner override',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      subtitle: const Text(
+                        'Permit adding opening stock to SKUs that already have opening entries at this warehouse',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                      value: _allowOverride,
+                      onChanged: (v) => setState(() {
+                        _allowOverride = v ?? false;
+                        _preview = null;
+                      }),
+                    )
+                  : null;
+
+              if (ownerBox == null) return policyField;
+              if (narrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    policyField,
+                    const SizedBox(height: 8),
+                    ownerBox,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    width: 170,
-                    child: TextField(
-                      controller: _skuCtrl,
-                      decoration: const InputDecoration(isDense: true, labelText: 'SKU *'),
+                  Expanded(child: policyField),
+                  const SizedBox(width: 12),
+                  Expanded(child: ownerBox),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 14),
+          InkWell(
+            key: const ValueKey('opening-pick-file-zone'),
+            borderRadius: BorderRadius.circular(14),
+            onTap: _previewing ? null : _pickFile,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+              decoration: BoxDecoration(
+                color: file != null
+                    ? PosTheme.emerald.withValues(alpha: 0.06)
+                    : PosTheme.mutedSurfaceOf(context),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: file != null
+                      ? PosTheme.emerald.withValues(alpha: 0.45)
+                      : PosTheme.borderOf(context),
+                  width: 1.4,
+                ),
+              ),
+              child: Column(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: PosTheme.accent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      file != null
+                          ? Icons.table_view_rounded
+                          : Icons.upload_file_rounded,
+                      color: PosTheme.accent,
+                      size: 22,
                     ),
                   ),
-                  SizedBox(
-                    width: 110,
-                    child: TextField(
-                      controller: _qtyCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(isDense: true, labelText: 'Opening Qty *'),
+                  const SizedBox(height: 10),
+                  Text(
+                    file != null
+                        ? file.filename
+                        : 'Click to browse your Excel or CSV spreadsheet',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  SizedBox(
-                    width: 120,
-                    child: TextField(
-                      controller: _costCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(isDense: true, labelText: 'Unit Cost ₹'),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 120,
-                    child: TextField(
-                      controller: _binCtrl,
-                      decoration: const InputDecoration(isDense: true, labelText: 'Bin (Optional)'),
+                  const SizedBox(height: 4),
+                  Text(
+                    file != null
+                        ? '${(file.bytes.length / 1024).toStringAsFixed(1)} KB · Click to choose another file'
+                        : 'Supports .xlsx / .csv · Max 20 MB · Up to 10,000 rows',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: PosTheme.mutedInkOf(context),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerRight,
-                child: ElevatedButton.icon(
-                  onPressed: _savingManual ? null : _saveManualOpeningLine,
-                  icon: const Icon(Icons.save_outlined, size: 16),
-                  label: Text(_savingManual ? 'Posting...' : 'Post Opening Stock'),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('opening-preview-btn'),
+                style: invOutlinedButtonStyle(),
+                onPressed: _selectedFile == null ||
+                        _targetStoreId.isEmpty ||
+                        _previewing
+                    ? null
+                    : _handlePreview,
+                icon: const Icon(Icons.fact_check_outlined, size: 15),
+                label: Text(
+                  _previewing ? 'Validating...' : 'Preview & Validate',
                 ),
+              ),
+              ElevatedButton.icon(
+                key: const ValueKey('opening-import-btn'),
+                style: invPrimaryButtonStyle(),
+                onPressed: canCommit ? _handleCommit : null,
+                icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
+                label: Text(_committing ? 'Importing...' : 'Import now'),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('opening-reset-btn'),
+                style: invOutlinedButtonStyle(),
+                onPressed: _handleReset,
+                icon: const Icon(Icons.rotate_left_rounded, size: 15),
+                label: const Text('Reset'),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        InvSectionCard(
-          title: 'Posted Opening Entries (${_openingRows.length})',
-          child: _openingRows.isEmpty
-              ? const PosEmptyState(
-                  compact: true,
-                  icon: Icons.inventory_outlined,
-                  title: 'No opening stock entries yet',
-                  subtitle: 'Post opening stock above or switch to Bulk Excel / CSV Import.',
-                )
-              : Column(
-                  children: _openingRows.take(30).map((r) => ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          '${invStr(r['name'] ?? r['item_name'], fallback: invStr(r['sku']))} (${invStr(r['sku'])})',
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        subtitle: Text('Cost: ${PosFormat.inr(invInt(r['unit_cost_paise'] ?? r['cost_paise']))}'),
-                        trailing: Text(
-                          PosFormat.qty(invDouble(r['opening_qty'] ?? r['qty'] ?? r['on_hand'])),
-                          style: const TextStyle(fontWeight: FontWeight.w900),
-                        ),
-                      )).toList(),
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _buildBulkImport(BuildContext context) {
-    final previewRows = _preview != null ? invList(_preview!['rows']) : const <Map<String, dynamic>>[];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        InvSectionCard(
-          title: 'Dry-Run Bulk Opening Stock Import',
-          subtitle: 'Download template, validate before committing, and reverse cleanly if needed',
-          trailing: Wrap(
-            spacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: () => _downloadExample(format: 'xlsx'),
-                icon: const Icon(Icons.download_rounded, size: 15),
-                label: const Text('Example .xlsx', style: TextStyle(fontSize: 12)),
+  Widget _buildExpectedFormatCard(BuildContext context) {
+    final isSingle = _importType == 'single';
+    return InvSectionCard(
+      title: 'Expected file format',
+      subtitle: isSingle
+          ? 'Standard SKU rows for single products (required marked *)'
+          : 'Variant SKU rows for size/color matrix items (required marked *)',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InvFullWidthDataTable(
+            minTableWidth: _batchEnabled ? 460 : 300,
+            columns: [
+              DataColumn(
+                label: Text(isSingle ? 'product_code*' : 'variant_code*'),
               ),
-              OutlinedButton.icon(
-                onPressed: () => _downloadExample(format: 'csv'),
-                icon: const Icon(Icons.download_rounded, size: 15),
-                label: const Text('Example .csv', style: TextStyle(fontSize: 12)),
+              const DataColumn(label: Text('qty*')),
+              const DataColumn(label: Text('unit_cost')),
+              if (_batchEnabled) const DataColumn(label: Text('batch_number')),
+              if (_batchEnabled) const DataColumn(label: Text('expiry_date')),
+            ],
+            rows: [
+              DataRow(
+                cells: [
+                  DataCell(Text(isSingle ? 'SKU-1001' : 'TEE-BLK-M')),
+                  const DataCell(Text('25')),
+                  const DataCell(Text('140.00')),
+                  if (_batchEnabled) const DataCell(Text('B-2026-01')),
+                  if (_batchEnabled) const DataCell(Text('2027-06-30')),
+                ],
+              ),
+              DataRow(
+                cells: [
+                  DataCell(Text(isSingle ? 'SKU-1002' : 'TEE-BLK-L')),
+                  const DataCell(Text('40')),
+                  const DataCell(Text('145.50')),
+                  if (_batchEnabled) const DataCell(Text('B-2026-02')),
+                  if (_batchEnabled) const DataCell(Text('2027-09-15')),
+                ],
               ),
             ],
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
+          const SizedBox(height: 12),
+          ...[
+            'Duplicate product codes inside the same sheet are automatically flagged and rejected.',
+            'Products that already have opening stock in the chosen warehouse are protected against double-import.',
+            'Optional columns supported: unit_cost, batch_number, expiry_date (YYYY-MM-DD), bin_code.',
+          ].map(
+            (tip) => Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    width: 190,
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: _importType,
-                      decoration: const InputDecoration(isDense: true, labelText: 'Sheet Type'),
-                      items: const [
-                        DropdownMenuItem(value: 'single', child: Text('Single Products')),
-                        DropdownMenuItem(value: 'variant', child: Text('Variants')),
-                      ],
-                      onChanged: (v) => setState(() => _importType = v ?? 'single'),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 14,
+                      color: PosTheme.emerald,
                     ),
                   ),
-                  SizedBox(
-                    width: 210,
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: _policy,
-                      decoration: const InputDecoration(isDense: true, labelText: 'Error Policy'),
-                      items: const [
-                        DropdownMenuItem(value: 'all_or_nothing', child: Text('All or Nothing')),
-                        DropdownMenuItem(value: 'skip_invalid', child: Text('Skip Invalid Rows')),
-                      ],
-                      onChanged: (v) => setState(() => _policy = v ?? 'all_or_nothing'),
-                    ),
-                  ),
-                  if (widget.user.isOwner)
-                    SizedBox(
-                      width: 250,
-                      child: CheckboxListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Owner: Override existing opening', style: TextStyle(fontSize: 12)),
-                        value: _allowOverride,
-                        onChanged: (v) => setState(() => _allowOverride = v ?? false),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      tip,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: PosTheme.mutedInkOf(context),
                       ),
                     ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (PosFileReader.supportsNativePicker)
-                    ElevatedButton.icon(
-                      onPressed: _previewing ? null : _pickAndPreviewFile,
-                      icon: const Icon(Icons.upload_file_rounded, size: 16),
-                      label: Text(_previewing ? 'Validating...' : 'Choose .xlsx / .csv File'),
-                    ),
-                  SizedBox(
-                    width: 260,
-                    child: TextField(
-                      controller: _pathCtrl,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        hintText: 'Or paste local .xlsx/.csv path...',
-                      ),
-                    ),
-                  ),
-                  OutlinedButton(
-                    onPressed: _previewing || _pathCtrl.text.trim().isEmpty
-                        ? null
-                        : _previewFromPath,
-                    child: const Text('Preview Path'),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _csvPasteCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Or Paste CSV Rows Directly (Works on Mobile & Web)',
-                  hintText: 'product_code,qty,unit_cost,batch_number,expiry_date,bin_code\nSKU-1001,25,120.00,LOT-1,2027-06-30,A-01',
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  onPressed: _previewing ? null : _previewPastedCsv,
-                  icon: const Icon(Icons.preview_rounded, size: 15),
-                  label: const Text('Dry-Run Pasted CSV'),
-                ),
-              ),
-              if (_preview != null) ...[
-                const Divider(height: 24),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: PosTheme.mutedSurfaceOf(context),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: PosTheme.borderOf(context)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            'Preview: ${invInt(_preview!['valid_rows'])} Valid · ${invInt(_preview!['failed_rows'])} Failed · Total Qty ${PosFormat.qty(invDouble(_preview!['total_qty']))} (${PosFormat.inr(invInt(_preview!['total_value_paise']))})',
-                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (invInt(_preview!['failed_rows']) > 0)
-                                OutlinedButton(
-                                  onPressed: () => _downloadErrors(invStr(_preview!['import_id'], fallback: '')),
-                                  child: const Text('Download Errors'),
-                                ),
-                              const SizedBox(width: 8),
-                              ElevatedButton.icon(
-                                onPressed: _committing || _preview!['can_commit'] == false
-                                    ? null
-                                    : _commitPreview,
-                                icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-                                label: Text(_committing ? 'Committing...' : 'Commit Import'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      if (previewRows.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        ...previewRows.take(8).map((r) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Row(
-                                children: [
-                                  InvStatusPill(label: invStr(r['status'])),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Row ${r['row_number']}: ${invStr(r['product_code'] ?? r['variant_code'])} · Qty ${PosFormat.qty(invDouble(r['qty']))}${invStr(r['error_message'], fallback: '').isNotEmpty ? ' — ${invStr(r['error_message'])}' : ''}',
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11.5),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 14),
-        InvSectionCard(
-          title: 'Import History (${_history.length})',
-          child: _history.isEmpty
-              ? const PosEmptyState(
-                  compact: true,
-                  icon: Icons.history_rounded,
-                  title: 'No bulk imports yet',
-                  subtitle: 'Committed and reversed opening stock imports appear here.',
-                )
-              : Column(
-                  children: _history.take(20).map((h) {
-                    final id = invStr(h['id'], fallback: '');
-                    final status = invStr(h['status'], fallback: 'preview').toLowerCase();
-                    return ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(invStr(h['filename'], fallback: 'Import'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                      subtitle: Text(
-                        '${invStr(h['store_name'])} · ${invInt(h['imported_rows'])}/${invInt(h['total_rows'])} rows · ${invFormatDateTime(h['created_at'])}',
-                      ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          InvStatusPill(label: status),
-                          if (invInt(h['failed_rows']) > 0)
-                            IconButton(
-                              tooltip: 'Download Errors .xlsx',
-                              onPressed: () => _downloadErrors(id),
-                              icon: const Icon(Icons.error_outline_rounded, size: 18, color: PosTheme.amber),
-                            ),
-                          if (status == 'completed')
-                            IconButton(
-                              tooltip: 'Reverse Import',
-                              onPressed: () => _openReverseModal(h),
-                              icon: const Icon(Icons.undo_rounded, size: 18, color: PosTheme.rose),
-                            ),
-                        ],
-                      ),
-                    );
-                  }).toList(),
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

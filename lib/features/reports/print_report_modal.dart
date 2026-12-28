@@ -643,9 +643,11 @@ class _PrintReportModalState extends State<PrintReportModal> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        'Exclude drafts, failed, cancelled & abandoned',
-                        style: TextStyle(fontSize: 12, color: PosTheme.inkOf(context), fontWeight: FontWeight.w500),
+                      Flexible(
+                        child: Text(
+                          'Exclude drafts, failed, cancelled & abandoned',
+                          style: TextStyle(fontSize: 12, color: PosTheme.inkOf(context), fontWeight: FontWeight.w500),
+                        ),
                       ),
                     ],
                   ),
@@ -909,24 +911,33 @@ class _PrintReportModalState extends State<PrintReportModal> {
       ),
     );
 
-    final footerRow = Row(
+    final footerRow = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: widget.printerConfig.printingEnabled && widget.printerConfig.isConfigured
-                ? PosTheme.emerald
-                : PosTheme.amber,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            'Active printer: ${widget.printerConfig.transportLabel} · ${_paperMm}mm ESC/POS',
-            style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
-          ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: widget.printerConfig.printingEnabled && widget.printerConfig.isConfigured
+                    ? PosTheme.emerald
+                    : PosTheme.amber,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Active printer: ${widget.printerConfig.transportLabel} · ${_paperMm}mm ESC/POS',
+                style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
+              ),
+            ),
+          ],
         ),
         Text(
           'Tap any card to print',
@@ -1280,9 +1291,11 @@ class _PrintReportModalState extends State<PrintReportModal> {
                   backgroundColor: PosTheme.accentViolet,
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  minimumSize: Size.zero,
+                  minimumSize: const Size(0, 34),
+                  visualDensity: VisualDensity.standard,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-                child: const Text('Apply Range', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                child: const Text('Apply Range', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
               ),
             ],
           ),

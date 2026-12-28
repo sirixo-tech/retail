@@ -3242,6 +3242,7 @@ class PosApiClient {
 
   Future<Map<String, dynamic>> fetchStockMovements({
     String? storeId,
+    String? storeItemId,
     String? type,
     String? q,
     String? from,
@@ -3254,6 +3255,8 @@ class PosApiClient {
       'page': page,
       'per_page': perPage,
       if (!omit) 'store_id': storeId!.trim(),
+      if (storeItemId != null && storeItemId.trim().isNotEmpty)
+        'store_item_id': storeItemId.trim(),
       if (type != null && type.trim().isNotEmpty && type != 'all')
         'type': type.trim(),
       if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
@@ -3495,10 +3498,33 @@ class PosApiClient {
     return _extractDataMap(json);
   }
 
+  Future<Map<String, dynamic>> updateWarehouseDepartment(
+    String storeId,
+    String deptId,
+    Map<String, dynamic> payload,
+  ) async {
+    final json = await _call(() => _dio.put(
+          '/stores/$storeId/warehouse/departments/${Uri.encodeComponent(deptId)}',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
   Future<void> deleteWarehouseDepartment(String storeId, String deptId) async {
     await _call(() => _dio.delete(
           '/stores/$storeId/warehouse/departments/${Uri.encodeComponent(deptId)}',
         ));
+  }
+
+  Future<List<Map<String, dynamic>>> fetchCatalogUnits() async {
+    final json = await _call(
+      () => _dio.get(
+        '/catalog/own/units',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractMapList(json, const ['units', 'items', 'data']);
   }
 
   Future<Map<String, dynamic>> fetchWarehouseRouting(String storeId) async {

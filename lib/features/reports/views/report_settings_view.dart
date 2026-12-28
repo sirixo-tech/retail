@@ -404,25 +404,37 @@ class _ReportSettingsViewState extends State<ReportSettingsView> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _deadStockDaysCtrl,
-                  enabled: _canManage,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Dead Stock Threshold (Days)'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: _agingBucketsCtrl,
-                  enabled: _canManage,
-                  decoration: const InputDecoration(labelText: 'Aging Buckets (Days)'),
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final deadField = TextField(
+                controller: _deadStockDaysCtrl,
+                enabled: _canManage,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Dead Stock Threshold (Days)'),
+              );
+              final agingField = TextField(
+                controller: _agingBucketsCtrl,
+                enabled: _canManage,
+                decoration: const InputDecoration(labelText: 'Aging Buckets (Days)'),
+              );
+              if (box.maxWidth < 460) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    deadField,
+                    const SizedBox(height: 10),
+                    agingField,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: deadField),
+                  const SizedBox(width: 10),
+                  Expanded(child: agingField),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           SwitchListTile(
@@ -570,53 +582,58 @@ class _ReportSettingsViewState extends State<ReportSettingsView> {
           ),
           if (_canManage) ...[
             const SizedBox(height: 14),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SizedBox(
-                  width: 240,
-                  child: TextField(
-                    key: const ValueKey('schedule-email-input'),
-                    controller: _schedEmailCtrl,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Recipient Email *',
-                      hintText: 'owner@store.in',
+            LayoutBuilder(
+              builder: (ctx, box) {
+                final emailW = box.maxWidth < 460 ? box.maxWidth : 240.0;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: emailW,
+                      child: TextField(
+                        key: const ValueKey('schedule-email-input'),
+                        controller: _schedEmailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Recipient Email *',
+                          hintText: 'owner@store.in',
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                PosReportFilterDropdown<String>(
-                  value: _schedReportType,
-                  items: const [
-                    DropdownMenuItem(value: 'sales_summary', child: Text('Sales Summary')),
-                    DropdownMenuItem(value: 'low_stock', child: Text('Low Stock Alert')),
-                    DropdownMenuItem(value: 'near_expiry', child: Text('Near Expiry Alert')),
-                    DropdownMenuItem(value: 'gst_summary', child: Text('GST Tax Summary')),
+                    PosReportFilterDropdown<String>(
+                      value: _schedReportType,
+                      items: const [
+                        DropdownMenuItem(value: 'sales_summary', child: Text('Sales Summary')),
+                        DropdownMenuItem(value: 'low_stock', child: Text('Low Stock Alert')),
+                        DropdownMenuItem(value: 'near_expiry', child: Text('Near Expiry Alert')),
+                        DropdownMenuItem(value: 'gst_summary', child: Text('GST Tax Summary')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _schedReportType = v);
+                      },
+                    ),
+                    PosReportFilterDropdown<String>(
+                      value: _schedFrequency,
+                      items: const [
+                        DropdownMenuItem(value: 'daily', child: Text('Daily')),
+                        DropdownMenuItem(value: 'weekly', child: Text('Weekly')),
+                        DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _schedFrequency = v);
+                      },
+                    ),
+                    ElevatedButton.icon(
+                      key: const ValueKey('create-schedule-btn'),
+                      onPressed: _creatingSchedule ? null : _createSchedule,
+                      icon: const Icon(Icons.add_alert_rounded, size: 16),
+                      label: const Text('Add Schedule'),
+                    ),
                   ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _schedReportType = v);
-                  },
-                ),
-                PosReportFilterDropdown<String>(
-                  value: _schedFrequency,
-                  items: const [
-                    DropdownMenuItem(value: 'daily', child: Text('Daily')),
-                    DropdownMenuItem(value: 'weekly', child: Text('Weekly')),
-                    DropdownMenuItem(value: 'monthly', child: Text('Monthly')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setState(() => _schedFrequency = v);
-                  },
-                ),
-                ElevatedButton.icon(
-                  key: const ValueKey('create-schedule-btn'),
-                  onPressed: _creatingSchedule ? null : _createSchedule,
-                  icon: const Icon(Icons.add_alert_rounded, size: 16),
-                  label: const Text('Add Schedule'),
-                ),
-              ],
+                );
+              },
             ),
           ],
           const SizedBox(height: 14),
@@ -628,6 +645,7 @@ class _ReportSettingsViewState extends State<ReportSettingsView> {
             )
           else
             Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: _schedules.map((s) {
                 final id = s['id']?.toString() ?? '';
                 return Container(
@@ -638,42 +656,74 @@ class _ReportSettingsViewState extends State<ReportSettingsView> {
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: PosTheme.borderOf(context)),
                   ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.schedule_send_outlined, size: 18, color: PosTheme.accentViolet),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  child: LayoutBuilder(
+                    builder: (ctx, rowBox) {
+                      final info = Row(
+                        children: [
+                          const Icon(Icons.schedule_send_outlined, size: 18, color: PosTheme.accentViolet),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  reportStr(s['email']),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: PosTheme.inkOf(ctx),
+                                  ),
+                                ),
+                                Text(
+                                  '${reportStr(s['report_type']).replaceAll('_', ' ').toUpperCase()} · ${reportStr(s['frequency']).toUpperCase()}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(ctx)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                      final actions = _canManage && id.isNotEmpty
+                          ? Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                OutlinedButton(
+                                  onPressed: () => _testSchedule(id),
+                                  child: const Text('Test Send', style: TextStyle(fontSize: 12)),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  tooltip: 'Delete schedule',
+                                  icon: const Icon(Icons.delete_outline_rounded, size: 19, color: PosTheme.rose),
+                                  onPressed: () => _deleteSchedule(id),
+                                ),
+                              ],
+                            )
+                          : null;
+                      if (rowBox.maxWidth < 460 && actions != null) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              reportStr(s['email']),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: PosTheme.inkOf(context),
-                              ),
-                            ),
-                            Text(
-                              '${reportStr(s['report_type']).replaceAll('_', ' ').toUpperCase()} · ${reportStr(s['frequency']).toUpperCase()}',
-                              style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(context)),
-                            ),
+                            info,
+                            const SizedBox(height: 8),
+                            Align(alignment: Alignment.centerRight, child: actions),
                           ],
-                        ),
-                      ),
-                      if (_canManage && id.isNotEmpty) ...[
-                        OutlinedButton(
-                          onPressed: () => _testSchedule(id),
-                          child: const Text('Test Send', style: TextStyle(fontSize: 11.5)),
-                        ),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: 'Delete schedule',
-                          icon: const Icon(Icons.delete_outline_rounded, size: 19, color: PosTheme.rose),
-                          onPressed: () => _deleteSchedule(id),
-                        ),
-                      ],
-                    ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(child: info),
+                          if (actions != null) ...[
+                            const SizedBox(width: 8),
+                            actions,
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 );
               }).toList(),

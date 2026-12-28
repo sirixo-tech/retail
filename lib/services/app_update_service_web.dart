@@ -10,12 +10,14 @@ Future<bool> openExternalUrlImpl(String url) async {
 
 Future<String> downloadAndLaunchInstallerImpl(
   AppUpdateCheckResult info, {
+  String? baseUrl,
   void Function(double progress)? onProgress,
   Dio? dio,
 }) async {
-  final target = (info.downloadUrl?.trim().isNotEmpty == true)
-      ? info.downloadUrl!.trim()
-      : (info.storeUrl?.trim() ?? '');
+  final effectiveBase = baseUrl ?? info.baseUrl;
+  final resolvedDownload = resolveUpdateUrl(info.downloadUrl, baseUrl: effectiveBase);
+  final resolvedStore = resolveUpdateUrl(info.storeUrl, baseUrl: effectiveBase);
+  final target = resolvedDownload.isNotEmpty ? resolvedDownload : resolvedStore;
   if (target.isEmpty) {
     throw Exception('No installer download URL available for this update.');
   }

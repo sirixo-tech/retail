@@ -229,98 +229,105 @@ class _AiReportViewState extends State<AiReportView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            gradient: PosTheme.brandGradient,
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                          child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 19),
-                        ),
-                        const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'AI Natural-Language Reports',
-                              style: TextStyle(
-                                fontSize: 17.5,
-                                fontWeight: FontWeight.w900,
-                                color: PosTheme.inkOf(context),
-                              ),
-                            ),
-                            Text(
-                              'Ask revenue, margin, cashier, stock or GST questions in plain English',
-                              style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
+                LayoutBuilder(
+                  builder: (ctx, box) {
+                    return Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (unlimited || credits != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: PosTheme.accentFaintOf(context),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(color: PosTheme.accentSoftOf(context)),
-                            ),
-                            child: Text(
-                              unlimited ? 'AI Unlimited' : 'AI Credits: $credits',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                                color: PosTheme.accentViolet,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: box.maxWidth),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  gradient: PosTheme.brandGradient,
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: const Icon(Icons.auto_awesome_rounded, color: Colors.white, size: 19),
                               ),
-                            ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'AI Natural-Language Reports',
+                                      style: TextStyle(
+                                        fontSize: 17.5,
+                                        fontWeight: FontWeight.w900,
+                                        color: PosTheme.inkOf(ctx),
+                                      ),
+                                    ),
+                                    Text(
+                                      'Ask revenue, margin, cashier, stock or GST questions in plain English',
+                                      style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(ctx)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                        PosReportFilterDropdown<String>(
-                          value: validStore,
-                          items: [
-                            const DropdownMenuItem(value: 'ALL', child: Text('All Locations')),
-                            ...widget.locations.map(
-                              (l) => DropdownMenuItem(value: l.id, child: Text(l.name)),
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (unlimited || credits != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: PosTheme.accentFaintOf(ctx),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: PosTheme.accentSoftOf(ctx)),
+                                ),
+                                child: Text(
+                                  unlimited ? 'AI Unlimited' : 'AI Credits: $credits',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: PosTheme.accentViolet,
+                                  ),
+                                ),
+                              ),
+                            PosReportFilterDropdown<String>(
+                              value: validStore,
+                              items: [
+                                const DropdownMenuItem(value: 'ALL', child: Text('All Locations')),
+                                ...widget.locations.map(
+                                  (l) => DropdownMenuItem(value: l.id, child: Text(l.name)),
+                                ),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _storeId = v);
+                              },
                             ),
                           ],
-                          onChanged: (v) {
-                            if (v != null) setState(() => _storeId = v);
-                          },
                         ),
                       ],
-                    ),
-                  ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const ValueKey('ai-report-prompt-input'),
-                        controller: _promptCtrl,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _runPrompt(),
-                        decoration: const InputDecoration(
-                          hintText: 'e.g. "Compare this month vs last month net sales by channel"',
-                          prefixIcon: Icon(Icons.search_rounded, size: 19),
-                        ),
+                LayoutBuilder(
+                  builder: (ctx, box) {
+                    final promptField = TextField(
+                      key: const ValueKey('ai-report-prompt-input'),
+                      controller: _promptCtrl,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => _runPrompt(),
+                      decoration: const InputDecoration(
+                        hintText: 'e.g. "Compare this month vs last month net sales by channel"',
+                        prefixIcon: Icon(Icons.search_rounded, size: 19),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    ElevatedButton.icon(
+                    );
+                    final runBtn = ElevatedButton.icon(
                       key: const ValueKey('ai-report-run-btn'),
                       onPressed: _running ? null : () => _runPrompt(),
                       icon: _running
@@ -331,8 +338,25 @@ class _AiReportViewState extends State<AiReportView> {
                             )
                           : const Icon(Icons.auto_awesome_rounded, size: 16),
                       label: const Text('Ask AI'),
-                    ),
-                  ],
+                    );
+                    if (box.maxWidth < 460) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          promptField,
+                          const SizedBox(height: 8),
+                          runBtn,
+                        ],
+                      );
+                    }
+                    return Row(
+                      children: [
+                        Expanded(child: promptField),
+                        const SizedBox(width: 10),
+                        runBtn,
+                      ],
+                    );
+                  },
                 ),
                 if (_suggestions.isNotEmpty) ...[
                   const SizedBox(height: 12),

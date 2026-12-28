@@ -1234,10 +1234,12 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                             );
                           },
                           style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                            minimumSize: Size.zero,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            minimumSize: const Size(0, 34),
+                            visualDensity: VisualDensity.standard,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
-                          child: const Text('Fill', style: TextStyle(fontSize: 11)),
+                          child: const Text('Fill', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                         ),
                         if (_splitRows.length > 1)
                           IconButton(
@@ -1308,8 +1310,10 @@ class _PosCheckoutModalState extends State<PosCheckoutModal> {
                                   : () => _lookupSplitGiftCard(i),
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: PosTheme.accentViolet,
-                                padding: const EdgeInsets.symmetric(horizontal: 10),
-                                minimumSize: Size.zero,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                minimumSize: const Size(0, 34),
+                                visualDensity: VisualDensity.standard,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               child: Text(
                                 _splitRows[i].lookingUpGc ? '...' : 'Check',

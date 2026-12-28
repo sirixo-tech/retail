@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../core/models.dart';
 import '../../../core/pos_toast.dart';
@@ -247,62 +248,74 @@ class _PosReportDataTableState<T> extends State<PosReportDataTable<T>> {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+            child: LayoutBuilder(
+              builder: (ctx, box) {
+                final searchW = box.maxWidth < 480 ? box.maxWidth : 230.0;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    if (widget.title != null && widget.title!.isNotEmpty) ...[
-                      Text(
-                        widget.title!,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: PosTheme.inkOf(context),
-                        ),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: box.maxWidth),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.title != null && widget.title!.isNotEmpty) ...[
+                            Flexible(
+                              child: Text(
+                                widget.title!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: PosTheme.inkOf(ctx),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: PosTheme.mutedSurfaceOf(ctx),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(color: PosTheme.borderOf(ctx)),
+                            ),
+                            child: Text(
+                              '${filtered.length} row${filtered.length == 1 ? '' : 's'}',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: PosTheme.mutedInkOf(ctx),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                    ],
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: PosTheme.mutedSurfaceOf(context),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: PosTheme.borderOf(context)),
-                      ),
-                      child: Text(
-                        '${filtered.length} row${filtered.length == 1 ? '' : 's'}',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: PosTheme.mutedInkOf(context),
+                    ),
+                    SizedBox(
+                      width: searchW,
+                      height: 36,
+                      child: TextField(
+                        onChanged: (v) => setState(() {
+                          _search = v;
+                          _page = 0;
+                        }),
+                        style: const TextStyle(fontSize: 12.5),
+                        decoration: const InputDecoration(
+                          hintText: 'Filter rows...',
+                          prefixIcon: Icon(Icons.search_rounded, size: 16),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         ),
                       ),
                     ),
                   ],
-                ),
-                SizedBox(
-                  width: 230,
-                  height: 36,
-                  child: TextField(
-                    onChanged: (v) => setState(() {
-                      _search = v;
-                      _page = 0;
-                    }),
-                    style: const TextStyle(fontSize: 12.5),
-                    decoration: const InputDecoration(
-                      hintText: 'Filter rows...',
-                      prefixIcon: Icon(Icons.search_rounded, size: 16),
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    ),
-                  ),
-                ),
-              ],
+                );
+              },
             ),
           ),
           Divider(height: 1, color: PosTheme.borderOf(context)),
@@ -314,91 +327,97 @@ class _PosReportDataTableState<T> extends State<PosReportDataTable<T>> {
               subtitle: widget.emptyLabel,
             )
           else
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minWidth: widget.columns.length * 115.0,
-                ),
-                child: DataTable(
-                  showCheckboxColumn: false,
-                  headingRowHeight: 40,
-                  dataRowMinHeight: 42,
-                  dataRowMaxHeight: 54,
-                  horizontalMargin: 16,
-                  columnSpacing: 20,
-                  headingRowColor: WidgetStatePropertyAll<Color>(
-                    PosTheme.mutedSurfaceOf(context),
-                  ),
-                  columns: widget.columns
-                      .map(
-                        (col) => DataColumn(
-                          numeric: col.numeric,
-                          label: Text(
-                            col.label.toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.4,
-                              color: PosTheme.mutedInkOf(context),
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  rows: [
-                    for (final row in pageRows)
-                      DataRow(
-                        onSelectChanged: widget.onRowTap != null
-                            ? (_) => widget.onRowTap!(row)
-                            : null,
-                        cells: widget.columns.map((col) {
-                          final child = col.cellBuilder?.call(context, row) ??
-                              Text(
-                                col.textValue(row),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: PosTheme.inkOf(context),
-                                ),
-                              );
-                          return DataCell(
-                            col.minWidth != null
-                                ? ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      minWidth: col.minWidth!,
-                                    ),
-                                    child: child,
-                                  )
-                                : child,
-                          );
-                        }).toList(),
+            LayoutBuilder(
+              builder: (ctx, tableConstraints) {
+                final minTableW = math.max(
+                  tableConstraints.maxWidth,
+                  widget.columns.length * 115.0,
+                );
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minWidth: minTableW),
+                    child: DataTable(
+                      showCheckboxColumn: false,
+                      headingRowHeight: 40,
+                      dataRowMinHeight: 42,
+                      dataRowMaxHeight: 54,
+                      horizontalMargin: 16,
+                      columnSpacing: 20,
+                      headingRowColor: WidgetStatePropertyAll<Color>(
+                        PosTheme.mutedSurfaceOf(ctx),
                       ),
-                    if (widget.footerCells != null &&
-                        widget.footerCells!.length == widget.columns.length)
-                      DataRow(
-                        color: WidgetStatePropertyAll<Color>(
-                          PosTheme.mutedSurfaceOf(context).withValues(alpha: 0.65),
-                        ),
-                        cells: [
-                          for (var i = 0; i < widget.footerCells!.length; i++)
-                            DataCell(
-                              Text(
-                                widget.footerCells![i],
+                      columns: widget.columns
+                          .map(
+                            (col) => DataColumn(
+                              numeric: col.numeric,
+                              label: Text(
+                                col.label.toUpperCase(),
                                 style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w900,
-                                  color: PosTheme.inkOf(context),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.4,
+                                  color: PosTheme.mutedInkOf(ctx),
                                 ),
                               ),
                             ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
+                          )
+                          .toList(),
+                      rows: [
+                        for (final row in pageRows)
+                          DataRow(
+                            onSelectChanged: widget.onRowTap != null
+                                ? (_) => widget.onRowTap!(row)
+                                : null,
+                            cells: widget.columns.map((col) {
+                              final child = col.cellBuilder?.call(ctx, row) ??
+                                  Text(
+                                    col.textValue(row),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: PosTheme.inkOf(ctx),
+                                    ),
+                                  );
+                              return DataCell(
+                                col.minWidth != null
+                                    ? ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          minWidth: col.minWidth!,
+                                        ),
+                                        child: child,
+                                      )
+                                    : child,
+                              );
+                            }).toList(),
+                          ),
+                        if (widget.footerCells != null &&
+                            widget.footerCells!.length == widget.columns.length)
+                          DataRow(
+                            color: WidgetStatePropertyAll<Color>(
+                              PosTheme.mutedSurfaceOf(ctx).withValues(alpha: 0.65),
+                            ),
+                            cells: [
+                              for (var i = 0; i < widget.footerCells!.length; i++)
+                                DataCell(
+                                  Text(
+                                    widget.footerCells![i],
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: PosTheme.inkOf(ctx),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           if (filtered.length > pageSize) ...[
             Divider(height: 1, color: PosTheme.borderOf(context)),
@@ -406,17 +425,19 @@ class _PosReportDataTableState<T> extends State<PosReportDataTable<T>> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               child: Row(
                 children: [
-                  Text(
-                    'Showing ${start + 1}–$end of ${filtered.length}',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: PosTheme.mutedInkOf(context),
+                  Expanded(
+                    child: Text(
+                      'Showing ${start + 1}–$end of ${filtered.length}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: PosTheme.mutedInkOf(context),
+                      ),
                     ),
                   ),
-                  const Spacer(),
                   IconButton(
                     tooltip: 'Previous page',
-                    visualDensity: VisualDensity.compact,
                     onPressed: safePage > 0
                         ? () => setState(() => _page = safePage - 1)
                         : null,
@@ -432,7 +453,6 @@ class _PosReportDataTableState<T> extends State<PosReportDataTable<T>> {
                   ),
                   IconButton(
                     tooltip: 'Next page',
-                    visualDensity: VisualDensity.compact,
                     onPressed: safePage < totalPages - 1
                         ? () => setState(() => _page = safePage + 1)
                         : null,
@@ -784,45 +804,55 @@ class PosReportShell extends StatelessWidget {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       if (showLocationFilter)
-                        Container(
-                          height: 38,
-                          padding: const EdgeInsets.symmetric(horizontal: 11),
-                          decoration: BoxDecoration(
-                            color: PosTheme.mutedSurfaceOf(context),
-                            borderRadius: BorderRadius.circular(11),
-                            border: Border.all(color: PosTheme.borderOf(context)),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              key: const ValueKey('report-location-dropdown'),
-                              value: validStoreValue,
-                              isDense: true,
-                              dropdownColor: PosTheme.surfaceOf(context),
-                              borderRadius: BorderRadius.circular(12),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: PosTheme.inkOf(context),
-                              ),
-                              items: [
-                                const DropdownMenuItem(
-                                  value: 'ALL',
-                                  child: Text('All Locations (Stores & Warehouses)'),
+                        SizedBox(
+                          width: 260,
+                          child: Container(
+                            height: 38,
+                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            decoration: BoxDecoration(
+                              color: PosTheme.mutedSurfaceOf(context),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: PosTheme.borderOf(context)),
+                            ),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                key: const ValueKey('report-location-dropdown'),
+                                value: validStoreValue,
+                                isDense: true,
+                                isExpanded: true,
+                                dropdownColor: PosTheme.surfaceOf(context),
+                                borderRadius: BorderRadius.circular(12),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: PosTheme.inkOf(context),
                                 ),
-                                ...locations.map(
-                                  (loc) => DropdownMenuItem(
-                                    value: loc.id,
+                                items: [
+                                  const DropdownMenuItem(
+                                    value: 'ALL',
                                     child: Text(
-                                      '${loc.name} (${loc.isWarehouse ? 'Warehouse' : 'Store'})',
+                                      'All Locations (Stores & Warehouses)',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
-                                ),
-                              ],
-                              onChanged: (v) {
-                                if (v != null) {
-                                  onFilterChanged(filter.copyWith(storeId: v));
-                                }
-                              },
+                                  ...locations.map(
+                                    (loc) => DropdownMenuItem(
+                                      value: loc.id,
+                                      child: Text(
+                                        '${loc.name} (${loc.isWarehouse ? 'Warehouse' : 'Store'})',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                onChanged: (v) {
+                                  if (v != null) {
+                                    onFilterChanged(filter.copyWith(storeId: v));
+                                  }
+                                },
+                              ),
                             ),
                           ),
                         ),
