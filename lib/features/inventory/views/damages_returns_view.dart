@@ -33,12 +33,22 @@ class DamagesReturnsView extends StatefulWidget {
 }
 
 class _DamagesReturnsViewState extends State<DamagesReturnsView> {
+  static const Set<String> _deliveredPoStatuses = {
+    'received',
+    'fully_received',
+    'partially_received',
+    'delivered',
+    'completed',
+    'closed',
+  };
+
   bool _loading = true;
   Object? _error;
   String _typeFilter = 'all'; // all | return | replacement | internal_spoilage
   List<Map<String, dynamic>> _rows = const [];
   List<Map<String, dynamic>> _items = const [];
   List<Map<String, dynamic>> _suppliers = const [];
+  List<Map<String, dynamic>> _deliveredPos = const [];
 
   bool get _canManage =>
       widget.user.canAny(const ['purchases.manage', 'warehouse.manage']);
@@ -77,6 +87,13 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
     }
   }
 
+  bool _isDeliveredPo(Map<String, dynamic> po) {
+    final st = invStr(po['status'], fallback: '').toLowerCase();
+    if (_deliveredPoStatuses.contains(st)) return true;
+    final lines = invList(po['lines']);
+    return lines.any((ln) => invDouble(ln['received_qty']) > 0);
+  }
+
   Future<void> _load() async {
     setState(() {
       _loading = true;
@@ -96,6 +113,9 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
                   meta: <String, dynamic>{},
                 )),
         widget.api.fetchSuppliers().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api
+            .fetchPurchases(perPage: 50)
+            .catchError((_) => <String, dynamic>{'items': <Map<String, dynamic>>[]}),
       ]);
       if (!mounted) return;
       final itemPage = results[1] as ({
@@ -106,10 +126,14 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
         bool hasMore,
         Map<String, dynamic> meta,
       });
+      final poRes = results[3] as Map<String, dynamic>;
+      final allPos = invList(poRes['items']);
+      final deliveredPos = allPos.where(_isDeliveredPo).toList();
       setState(() {
         _rows = results[0] as List<Map<String, dynamic>>;
         _items = itemPage.items;
         _suppliers = results[2] as List<Map<String, dynamic>>;
+        _deliveredPos = deliveredPos;
         _loading = false;
       });
     } catch (e) {
@@ -122,7 +146,31 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
   }
 
   Future<void> _openCreateModal() async {
-    String requestType = 'return';
+    String mode = _deliveredPos.isNotEmpty ? 'from_po' : 'non_po';
+
+    // Mode 1: From Purchase Order state
+    String poRequestType = 'return'; // return | replacement
+    String selectedPoId = _deliveredPos.isNotEmpty
+        ? invStr(_deliveredPos.first['id'], fallback: '')
+        : '';
+    bool loadingPoLines = false;
+    bool loadedInitialPo = false;
+    String poSupplierId = _deliveredPos.isNotEmpty
+        ? invStr(_deliveredPos.first['supplier_id'], fallback: '')
+        : '';
+    String poSupplierName = _deliveredPos.isNotEmpty
+        ? invStr(_deliveredPos.first['supplier_name'], fallback: '')
+        : '';
+    String poStoreId = _deliveredPos.isNotEmpty
+        ? invStr(_deliveredPos.first['store_id'], fallback: widget.storeId)
+        : widget.storeId;
+    String poDefaultGrnId = '';
+    List<Map<String, dynamic>> deliveredLines = const [];
+    final lineQtyCtrls = <String, TextEditingController>{};
+
+    // Mode 2: Non-PO / In-Store Spoilage state
+    String requestType =
+        _deliveredPos.isNotEmpty ? 'internal_spoilage' : 'return';
     String itemId =
         _items.isNotEmpty ? invStr(_items.first['id'], fallback: '') : '';
     String supplierId = _suppliers.isNotEmpty
@@ -131,11 +179,19 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
     String batchId = '';
     List<Map<String, dynamic>> batches = const [];
     bool loadedInitialBatches = false;
+
     bool segregate = true;
     final qtyCtrl = TextEditingController(text: '1');
     final noteCtrl = TextEditingController();
     bool saving = false;
     String? err;
+
+    void disposePoLineControllers() {
+      for (final c in lineQtyCtrls.values) {
+        c.dispose();
+      }
+      lineQtyCtrls.clear();
+    }
 
     Future<void> loadBatches(String iid, StateSetter setModal) async {
       if (iid.isEmpty) return;
@@ -148,13 +204,96 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
       } catch (_) {}
     }
 
+    Future<void> loadPoDeliveredLines(String poId, StateSetter setModal) async {
+      if (poId.isEmpty) {
+        disposePoLineControllers();
+        setModal(() {
+          deliveredLines = const [];
+          loadingPoLines = false;
+        });
+        return;
+      }
+      final poSummary = _deliveredPos
+          .where((p) => invStr(p['id'], fallback: '') == poId)
+          .firstOrNull;
+      setModal(() {
+        loadingPoLines = true;
+        err = null;
+        poSupplierId = invStr(poSummary?['supplier_id'], fallback: '');
+        poSupplierName = invStr(poSummary?['supplier_name'], fallback: '');
+        poStoreId = invStr(poSummary?['store_id'], fallback: widget.storeId);
+      });
+      try {
+        final res = await widget.api.fetchPurchaseDeliveredLines(poId);
+        final poMap = res['purchase_order'] is Map
+            ? Map<String, dynamic>.from(res['purchase_order'] as Map)
+            : const <String, dynamic>{};
+        final supMap = res['supplier'] is Map
+            ? Map<String, dynamic>.from(res['supplier'] as Map)
+            : const <String, dynamic>{};
+        final rawLines = invList(
+          res['lines'] ?? res['delivered_lines'] ?? res['items'],
+        );
+        disposePoLineControllers();
+        for (var idx = 0; idx < rawLines.length; idx++) {
+          final ln = rawLines[idx];
+          final key = invStr(
+            ln['id'] ?? ln['goods_receipt_line_id'] ?? ln['store_item_id'],
+            fallback: 'line-$idx',
+          );
+          lineQtyCtrls[key] = TextEditingController();
+        }
+        setModal(() {
+          poSupplierId = invStr(
+            res['supplier_id'] ??
+                poMap['supplier_id'] ??
+                supMap['id'] ??
+                poSummary?['supplier_id'],
+            fallback: '',
+          );
+          poSupplierName = invStr(
+            res['supplier_name'] ??
+                poMap['supplier_name'] ??
+                supMap['name'] ??
+                poSummary?['supplier_name'],
+            fallback: 'Linked Supplier',
+          );
+          poStoreId = invStr(
+            res['store_id'] ?? poMap['store_id'] ?? poSummary?['store_id'],
+            fallback: widget.storeId,
+          );
+          poDefaultGrnId = invStr(
+            res['goods_receipt_id'] ?? poMap['goods_receipt_id'],
+            fallback: '',
+          );
+          deliveredLines = rawLines;
+          loadingPoLines = false;
+        });
+      } catch (e) {
+        setModal(() {
+          loadingPoLines = false;
+          err = humanizePosError(e);
+        });
+      }
+    }
+
     final done = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => InvModalScope(
         disposables: [qtyCtrl, noteCtrl],
         child: StatefulBuilder(
           builder: (ctx, setModal) {
-            if (!loadedInitialBatches && itemId.isNotEmpty) {
+            if (mode == 'from_po' &&
+                !loadedInitialPo &&
+                selectedPoId.isNotEmpty) {
+              loadedInitialPo = true;
+              Future.microtask(
+                () => loadPoDeliveredLines(selectedPoId, setModal),
+              );
+            }
+            if (mode == 'non_po' &&
+                !loadedInitialBatches &&
+                itemId.isNotEmpty) {
               loadedInitialBatches = true;
               Future.microtask(() => loadBatches(itemId, setModal));
             }
@@ -168,116 +307,387 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
               title: 'Create Damage Claim',
               subtitle: widget.storeName,
               icon: Icons.assignment_return_rounded,
-              maxWidth: 520,
-              maxHeight: 620,
+              maxWidth: 580,
+              maxHeight: 680,
               onClose: saving ? null : () => Navigator.of(ctx).pop(false),
               body: SingleChildScrollView(
                 padding: const EdgeInsets.all(18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: requestType,
-                      decoration:
-                          const InputDecoration(labelText: 'Resolution *'),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'return',
-                          child: Text('Return to Supplier (Debit Note)'),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        InvTabChip(
+                          key: const ValueKey('damage-mode-po'),
+                          label: 'From Purchase Order',
+                          count: _deliveredPos.length,
+                          active: mode == 'from_po',
+                          accent: PosTheme.sky,
+                          onTap: () {
+                            setModal(() {
+                              mode = 'from_po';
+                              err = null;
+                            });
+                            if (!loadedInitialPo && selectedPoId.isNotEmpty) {
+                              loadedInitialPo = true;
+                              loadPoDeliveredLines(selectedPoId, setModal);
+                            }
+                          },
                         ),
-                        DropdownMenuItem(
-                          value: 'replacement',
-                          child: Text('Request Replacement'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'internal_spoilage',
-                          child: Text(
-                            'Internal Store Spoilage / Damage (No Supplier)',
-                          ),
+                        InvTabChip(
+                          key: const ValueKey('damage-mode-non-po'),
+                          label: 'In-Store Spoilage / Non-PO',
+                          active: mode == 'non_po',
+                          accent: PosTheme.rose,
+                          onTap: () {
+                            setModal(() {
+                              mode = 'non_po';
+                              err = null;
+                            });
+                            if (!loadedInitialBatches && itemId.isNotEmpty) {
+                              loadedInitialBatches = true;
+                              loadBatches(itemId, setModal);
+                            }
+                          },
                         ),
                       ],
-                      onChanged: (v) =>
-                          setModal(() => requestType = v ?? 'return'),
                     ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: itemId.isEmpty ? null : itemId,
-                      decoration: const InputDecoration(labelText: 'Product *'),
-                      items: _items
-                          .map((i) => DropdownMenuItem<String>(
-                                value: invStr(i['id'], fallback: ''),
-                                child: Text(
-                                  '${invStr(i['name'])} (${invStr(i['sku'])}) · Stock ${PosFormat.qty(invDouble(i['on_hand'] ?? i['stock']))}',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ))
-                          .toList(),
-                      onChanged: (v) {
-                        setModal(() => itemId = v ?? '');
-                        loadBatches(itemId, setModal);
-                      },
-                    ),
-                    if (batches.isNotEmpty) ...[
-                      const SizedBox(height: 12),
+                    const SizedBox(height: 14),
+                    if (mode == 'from_po') ...[
                       DropdownButtonFormField<String>(
+                        key: const ValueKey('damage-po-resolution-dropdown'),
                         isExpanded: true,
-                        initialValue: batchId,
-                        decoration: const InputDecoration(
-                          labelText: 'Batch # (Optional)',
-                        ),
-                        items: [
-                          const DropdownMenuItem(
-                            value: '',
-                            child: Text('Auto / None'),
-                          ),
-                          ...batches.map((b) => DropdownMenuItem<String>(
-                                value: invStr(b['id'], fallback: ''),
-                                child: Text(
-                                  '${invStr(b['batch_number'])} (Qty ${PosFormat.qty(invDouble(b['qty_remaining']))})',
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              )),
-                        ],
-                        onChanged: (v) => setModal(() => batchId = v ?? ''),
-                      ),
-                    ],
-                    if (requestType != 'internal_spoilage') ...[
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: supplierId.isEmpty ? null : supplierId,
+                        initialValue: poRequestType,
                         decoration:
-                            const InputDecoration(labelText: 'Supplier *'),
-                        items: _suppliers
-                            .map((s) => DropdownMenuItem<String>(
-                                  value: invStr(s['id'], fallback: ''),
+                            const InputDecoration(labelText: 'Resolution *'),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'return',
+                            child: Text('Return to Supplier (Debit Note)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'replacement',
+                            child: Text('Request Replacement'),
+                          ),
+                        ],
+                        onChanged: (v) =>
+                            setModal(() => poRequestType = v ?? 'return'),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_deliveredPos.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: PosTheme.mutedSurfaceOf(ctx),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: PosTheme.borderOf(ctx)),
+                          ),
+                          child: Text(
+                            'No delivered or received Purchase Orders available yet. Receive a PO via GRN first or switch to In-Store Spoilage / Non-PO.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: PosTheme.mutedInkOf(ctx),
+                            ),
+                          ),
+                        )
+                      else ...[
+                        DropdownButtonFormField<String>(
+                          key: const ValueKey('damage-po-dropdown'),
+                          isExpanded: true,
+                          initialValue: selectedPoId.isEmpty ? null : selectedPoId,
+                          decoration: const InputDecoration(
+                            labelText: 'Delivered Purchase Order *',
+                          ),
+                          items: _deliveredPos
+                              .map((p) => DropdownMenuItem<String>(
+                                    value: invStr(p['id'], fallback: ''),
+                                    child: Text(
+                                      '${invStr(p['number'], fallback: 'PO')} · ${invStr(p['supplier_name'], fallback: 'Supplier')} (${invStr(p['status']).replaceAll('_', ' ')})',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            final nextPo = v ?? '';
+                            setModal(() => selectedPoId = nextPo);
+                            loadPoDeliveredLines(nextPo, setModal);
+                          },
+                        ),
+                        if (poSupplierName.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const ValueKey('damage-po-supplier-banner'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: PosTheme.sky.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: PosTheme.sky.withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.handshake_outlined,
+                                  size: 16,
+                                  color: PosTheme.sky,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
                                   child: Text(
-                                    invStr(s['name']),
+                                    'Supplier: $poSupplierName',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        if (loadingPoLines)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 18),
+                            child: Center(
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        else if (deliveredLines.isEmpty)
+                          Text(
+                            'No delivered items with remaining claimable quantity found on this PO.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: PosTheme.mutedInkOf(ctx),
+                            ),
+                          )
+                        else ...[
+                          Text(
+                            'Delivered Items (${deliveredLines.length})',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          ...deliveredLines.asMap().entries.map((entry) {
+                            final idx = entry.key;
+                            final ln = entry.value;
+                            final lineKey = invStr(
+                              ln['id'] ??
+                                  ln['goods_receipt_line_id'] ??
+                                  ln['store_item_id'],
+                              fallback: 'line-$idx',
+                            );
+                            final itemIdVal = invStr(
+                              ln['store_item_id'] ?? ln['item_id'],
+                              fallback: lineKey,
+                            );
+                            final receivedQty = invDouble(
+                              ln['received_qty'] ??
+                                  ln['delivered_qty'] ??
+                                  ln['qty'],
+                            );
+                            final alreadyClaimed = invDouble(
+                              ln['already_claimed_qty'] ?? ln['claimed_qty'],
+                            );
+                            final claimableQty = ln['claimable_qty'] != null
+                                ? invDouble(ln['claimable_qty'])
+                                : (receivedQty - alreadyClaimed)
+                                    .clamp(0.0, receivedQty);
+                            final grnNum = invStr(
+                              ln['grn_number'],
+                              fallback: '',
+                            );
+                            final ctrl = lineQtyCtrls.putIfAbsent(
+                              lineKey,
+                              () => TextEditingController(),
+                            );
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: PosTheme.mutedSurfaceOf(ctx),
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(
+                                  color: PosTheme.borderOf(ctx),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          invStr(
+                                            ln['item_name'] ??
+                                                ln['product_name'] ??
+                                                ln['name'] ??
+                                                ln['sku'],
+                                            fallback: 'Delivered Item',
+                                          ),
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${invStr(ln['sku'], fallback: '').isNotEmpty ? '${invStr(ln['sku'])} · ' : ''}Received: ${PosFormat.qty(receivedQty)} · Claimable: ${PosFormat.qty(claimableQty)}${grnNum.isNotEmpty ? ' · $grnNum' : ''}',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: PosTheme.mutedInkOf(ctx),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  SizedBox(
+                                    width: 96,
+                                    child: TextField(
+                                      key: ValueKey(
+                                        'damage-po-line-qty-$itemIdVal',
+                                      ),
+                                      controller: ctrl,
+                                      enabled: claimableQty > 0,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(
+                                        decimal: true,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Damaged Qty',
+                                        hintText: '0',
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 8,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ],
+                      ],
+                    ] else ...[
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: requestType,
+                        decoration:
+                            const InputDecoration(labelText: 'Resolution *'),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 'return',
+                            child: Text('Return to Supplier (Debit Note)'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'replacement',
+                            child: Text('Request Replacement'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'internal_spoilage',
+                            child: Text(
+                              'Internal Store Spoilage / Damage (No Supplier)',
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) =>
+                            setModal(() => requestType = v ?? 'return'),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        isExpanded: true,
+                        initialValue: itemId.isEmpty ? null : itemId,
+                        decoration:
+                            const InputDecoration(labelText: 'Product *'),
+                        items: _items
+                            .map((i) => DropdownMenuItem<String>(
+                                  value: invStr(i['id'], fallback: ''),
+                                  child: Text(
+                                    '${invStr(i['name'])} (${invStr(i['sku'])}) · Stock ${PosFormat.qty(invDouble(i['on_hand'] ?? i['stock']))}',
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ))
                             .toList(),
-                        onChanged: (v) => setModal(() => supplierId = v ?? ''),
+                        onChanged: (v) {
+                          setModal(() => itemId = v ?? '');
+                          loadBatches(itemId, setModal);
+                        },
                       ),
-                    ],
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: qtyCtrl,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(labelText: 'Quantity *'),
-                    ),
-                    if (selectedItem != null) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'Uses item cost automatically: ${PosFormat.inr(unitCostPaise)} / unit',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: PosTheme.mutedInkOf(ctx),
+                      if (batches.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: batchId,
+                          decoration: const InputDecoration(
+                            labelText: 'Batch # (Optional)',
+                          ),
+                          items: [
+                            const DropdownMenuItem(
+                              value: '',
+                              child: Text('Auto / None'),
+                            ),
+                            ...batches.map((b) => DropdownMenuItem<String>(
+                                  value: invStr(b['id'], fallback: ''),
+                                  child: Text(
+                                    '${invStr(b['batch_number'])} (Qty ${PosFormat.qty(invDouble(b['qty_remaining']))})',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                )),
+                          ],
+                          onChanged: (v) => setModal(() => batchId = v ?? ''),
                         ),
+                      ],
+                      if (requestType != 'internal_spoilage') ...[
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: supplierId.isEmpty ? null : supplierId,
+                          decoration:
+                              const InputDecoration(labelText: 'Supplier *'),
+                          items: _suppliers
+                              .map((s) => DropdownMenuItem<String>(
+                                    value: invStr(s['id'], fallback: ''),
+                                    child: Text(
+                                      invStr(s['name']),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) => setModal(() => supplierId = v ?? ''),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: qtyCtrl,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration:
+                            const InputDecoration(labelText: 'Quantity *'),
                       ),
+                      if (selectedItem != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Uses item cost automatically: ${PosFormat.inr(unitCostPaise)} / item',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: PosTheme.mutedInkOf(ctx),
+                          ),
+                        ),
+                      ],
                     ],
                     const SizedBox(height: 10),
                     SwitchListTile.adaptive(
@@ -325,10 +735,118 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
                     child: const Text('Cancel'),
                   ),
                   ElevatedButton(
+                    key: const ValueKey('damages-submit-claim-btn'),
                     style: invPrimaryButtonStyle(),
                     onPressed: saving
                         ? null
                         : () async {
+                            if (mode == 'from_po') {
+                              if (selectedPoId.isEmpty) {
+                                setModal(
+                                  () => err =
+                                      'Select a delivered Purchase Order first.',
+                                );
+                                return;
+                              }
+                              final claims = <Map<String, dynamic>>[];
+                              for (var idx = 0;
+                                  idx < deliveredLines.length;
+                                  idx++) {
+                                final ln = deliveredLines[idx];
+                                final lineKey = invStr(
+                                  ln['id'] ??
+                                      ln['goods_receipt_line_id'] ??
+                                      ln['store_item_id'],
+                                  fallback: 'line-$idx',
+                                );
+                                final q = double.tryParse(
+                                      lineQtyCtrls[lineKey]?.text.trim() ?? '',
+                                    ) ??
+                                    0;
+                                if (q <= 0) continue;
+                                final receivedQty = invDouble(
+                                  ln['received_qty'] ??
+                                      ln['delivered_qty'] ??
+                                      ln['qty'],
+                                );
+                                final alreadyClaimed = invDouble(
+                                  ln['already_claimed_qty'] ??
+                                      ln['claimed_qty'],
+                                );
+                                final claimableQty = ln['claimable_qty'] != null
+                                    ? invDouble(ln['claimable_qty'])
+                                    : (receivedQty - alreadyClaimed)
+                                        .clamp(0.0, receivedQty);
+                                if (claimableQty > 0 &&
+                                    q > claimableQty + 0.0001) {
+                                  setModal(
+                                    () => err =
+                                        '${invStr(ln['item_name'] ?? ln['sku'])}: damaged qty (${PosFormat.qty(q)}) exceeds claimable qty (${PosFormat.qty(claimableQty)}).',
+                                  );
+                                  return;
+                                }
+                                final lnGrnId = invStr(
+                                  ln['goods_receipt_id'],
+                                  fallback: poDefaultGrnId,
+                                );
+                                final lnBatchId = invStr(
+                                  ln['batch_id'],
+                                  fallback: '',
+                                );
+                                claims.add({
+                                  'store_id': poStoreId.isNotEmpty
+                                      ? poStoreId
+                                      : widget.storeId,
+                                  'store_item_id': invStr(
+                                    ln['store_item_id'] ?? ln['item_id'],
+                                    fallback: '',
+                                  ),
+                                  'request_type': poRequestType,
+                                  'supplier_id':
+                                      poSupplierId.isNotEmpty ? poSupplierId : null,
+                                  'purchase_order_id': selectedPoId,
+                                  if (lnGrnId.isNotEmpty)
+                                    'goods_receipt_id': lnGrnId,
+                                  if (lnBatchId.isNotEmpty)
+                                    'batch_id': lnBatchId,
+                                  'qty': q,
+                                  'unit_cost_paise': invInt(
+                                    ln['unit_cost_paise'] ?? ln['cost_paise'],
+                                  ),
+                                  'segregate_from_sellable': segregate,
+                                  'reason': noteCtrl.text.trim().isNotEmpty
+                                      ? noteCtrl.text.trim()
+                                      : 'Damaged items received against PO on ${invIsoToday()}',
+                                });
+                              }
+                              if (claims.isEmpty) {
+                                setModal(
+                                  () => err =
+                                      'Enter a positive Damaged Qty on at least one delivered PO line.',
+                                );
+                                return;
+                              }
+                              setModal(() {
+                                saving = true;
+                                err = null;
+                              });
+                              try {
+                                for (final claim in claims) {
+                                  await widget.api
+                                      .createReturnReplacement(claim);
+                                }
+                                if (ctx.mounted) Navigator.of(ctx).pop(true);
+                              } catch (e) {
+                                if (ctx.mounted) {
+                                  setModal(() {
+                                    saving = false;
+                                    err = humanizePosError(e);
+                                  });
+                                }
+                              }
+                              return;
+                            }
+
                             final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
                             if (itemId.isEmpty || q <= 0) {
                               setModal(
@@ -385,6 +903,7 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
         ),
       ),
     );
+    disposePoLineControllers();
     if (done == true) {
       PosToast.success('Damage / return record created.');
       _load();
@@ -566,6 +1085,10 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
                   );
                   final debitNoteNo =
                       invStr(r['debit_note_number'], fallback: '');
+                  final poNumber = invStr(
+                    r['po_number'] ?? r['purchase_order_number'],
+                    fallback: '',
+                  );
                   final isInternal = reqType == 'internal_spoilage';
                   final isTerminal = isInternal ||
                       ['resolved', 'rejected', 'written_off'].contains(status);
@@ -616,6 +1139,12 @@ class _DamagesReturnsViewState extends State<DamagesReturnsView> {
                                       label: _resolutionLabel(reqType),
                                     ),
                                     InvStatusPill(label: status),
+                                    if (poNumber.isNotEmpty)
+                                      InvStatusPill(
+                                        key: ValueKey('dmg-po-pill-$id'),
+                                        label: 'PO #$poNumber',
+                                        color: PosTheme.sky,
+                                      ),
                                     if (debitNoteNo.isNotEmpty)
                                       InvStatusPill(
                                         label: 'DN $debitNoteNo',

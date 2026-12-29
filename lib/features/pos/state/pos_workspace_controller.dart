@@ -847,6 +847,7 @@ class PosWorkspaceController extends ChangeNotifier {
         _categories = cats;
         _brands = brands;
         _units = units;
+        _reconcileActiveCatalogFilters();
         _paymentGateways = gateways;
         _tenderFlags = tenderFlags;
         _activeShift = shift;
@@ -894,8 +895,104 @@ class PosWorkspaceController extends ChangeNotifier {
     }
   }
 
+  void _reconcileActiveCatalogFilters() {
+    if (_selectedCategoryId != null &&
+        !_categories.any((c) => c.id == _selectedCategoryId)) {
+      _selectedCategoryId = null;
+      _currentPage = 1;
+    }
+    if (_selectedBrandId != null &&
+        !_brands.any((b) => b.id == _selectedBrandId)) {
+      _selectedBrandId = null;
+      _currentPage = 1;
+    }
+  }
+
+  List<PosItem> _pruneItemsForRemovedCatalogEntities(
+    List<PosItem> items, {
+    Set<String> removedCategoryIds = const {},
+    Set<String> removedBrandIds = const {},
+  }) {
+    if (removedCategoryIds.isEmpty && removedBrandIds.isEmpty) {
+      return items;
+    }
+    return items.where((item) {
+      if (item.categoryId != null &&
+          removedCategoryIds.contains(item.categoryId)) {
+        return false;
+      }
+      if (item.brandId != null && removedBrandIds.contains(item.brandId)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<({Set<String> removedCategoryIds, Set<String> removedBrandIds})>
+      _refreshCategoriesAndBrandsQuietly() async {
+    try {
+      final prevCatIds = _categories.map((c) => c.id).toSet();
+      final prevBrandIds = _brands.map((b) => b.id).toSet();
+      final boot = await _api.bootstrap(_session.storeId);
+      final hasCats = boot['categories'] is List;
+      final hasBrands = boot['brands'] is List;
+      final hasUnits = boot['units'] is List;
+      final cats = hasCats
+          ? (boot['categories'] as List)
+              .whereType<Map>()
+              .map((e) => PosCategory.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _categories;
+      final brands = hasBrands
+          ? (boot['brands'] as List)
+              .whereType<Map>()
+              .map((e) => PosBrand.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _brands;
+      final units = hasUnits
+          ? (boot['units'] as List)
+              .whereType<Map>()
+              .map((e) => PosUnit.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _units;
+
+      final nextCatIds = cats.map((c) => c.id).toSet();
+      final nextBrandIds = brands.map((b) => b.id).toSet();
+      final removedCatIds =
+          hasCats ? prevCatIds.difference(nextCatIds) : const <String>{};
+      final removedBrandIds =
+          hasBrands ? prevBrandIds.difference(nextBrandIds) : const <String>{};
+
+      if (!_disposed) {
+        if (hasCats) _categories = cats;
+        if (hasBrands) _brands = brands;
+        if (hasUnits) _units = units;
+        _reconcileActiveCatalogFilters();
+        if (removedCatIds.isNotEmpty || removedBrandIds.isNotEmpty) {
+          _catalog = _pruneItemsForRemovedCatalogEntities(
+            _catalog,
+            removedCategoryIds: removedCatIds,
+            removedBrandIds: removedBrandIds,
+          );
+        }
+        _notify();
+      }
+      return (
+        removedCategoryIds: removedCatIds,
+        removedBrandIds: removedBrandIds,
+      );
+    } catch (_) {
+      return (
+        removedCategoryIds: const <String>{},
+        removedBrandIds: const <String>{},
+      );
+    }
+  }
+
   Future<void> _refreshSettingsAndPrintersQuietly() async {
     try {
+      final prevCatIds = _categories.map((c) => c.id).toSet();
+      final prevBrandIds = _brands.map((b) => b.id).toSet();
       final boot = await _api.bootstrap(_session.storeId);
       final storeJson = boot['store'] is Map
           ? Map<String, dynamic>.from(boot['store'] as Map)
@@ -906,6 +1003,27 @@ class PosWorkspaceController extends ChangeNotifier {
       final userJson = boot['user'] is Map
           ? Map<String, dynamic>.from(boot['user'] as Map)
           : null;
+      final hasCats = boot['categories'] is List;
+      final hasBrands = boot['brands'] is List;
+      final hasUnits = boot['units'] is List;
+      final cats = hasCats
+          ? (boot['categories'] as List)
+              .whereType<Map>()
+              .map((e) => PosCategory.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _categories;
+      final brands = hasBrands
+          ? (boot['brands'] as List)
+              .whereType<Map>()
+              .map((e) => PosBrand.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _brands;
+      final units = hasUnits
+          ? (boot['units'] as List)
+              .whereType<Map>()
+              .map((e) => PosUnit.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : _units;
       final gateways = (boot['payment_gateways'] as List? ?? const [])
           .map((e) => e.toString())
           .toList();
@@ -947,15 +1065,47 @@ class PosWorkspaceController extends ChangeNotifier {
 
       _syncPrinterConfigFromBootstrap(boot);
 
+      final nextCatIds = cats.map((c) => c.id).toSet();
+      final nextBrandIds = brands.map((b) => b.id).toSet();
+      final removedCatIds =
+          hasCats ? prevCatIds.difference(nextCatIds) : const <String>{};
+      final removedBrandIds =
+          hasBrands ? prevBrandIds.difference(nextBrandIds) : const <String>{};
+      final nextCatVer = pulse['catalog_ver']?.toString();
+      final shouldReloadCatalog = removedCatIds.isNotEmpty ||
+          removedBrandIds.isNotEmpty ||
+          (nextCatVer != null &&
+              _lastCatalogVer != null &&
+              nextCatVer != _lastCatalogVer);
+
       if (!_disposed) {
         if (parsedStore != null) _store = parsedStore;
+        if (hasCats) _categories = cats;
+        if (hasBrands) _brands = brands;
+        if (hasUnits) _units = units;
+        _reconcileActiveCatalogFilters();
+        if (removedCatIds.isNotEmpty || removedBrandIds.isNotEmpty) {
+          _catalog = _pruneItemsForRemovedCatalogEntities(
+            _catalog,
+            removedCategoryIds: removedCatIds,
+            removedBrandIds: removedBrandIds,
+          );
+        }
         _paymentGateways = gateways;
         _tenderFlags = tenderFlags;
         final nextVer = pulse['settings_ver']?.toString();
         if (nextVer != null) _lastSettingsVer = nextVer;
+        if (nextCatVer != null) _lastCatalogVer = nextCatVer;
         _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
         broadcastCfd();
+      }
+      if (shouldReloadCatalog) {
+        await _refreshCatalogQuietly(
+          forceFullReload: true,
+          removedCategoryIds: removedCatIds,
+          removedBrandIds: removedBrandIds,
+        );
       }
       unawaited(refreshShopAvailabilityQuietly());
     } catch (_) {}
@@ -994,10 +1144,21 @@ class PosWorkspaceController extends ChangeNotifier {
         _notify();
       }
 
-      if (catVer != _lastCatalogVer || stockVer != _lastStockVer) {
+      final catalogChanged = catVer != _lastCatalogVer;
+      final stockChanged = stockVer != _lastStockVer;
+      if (catalogChanged || stockChanged) {
         _lastCatalogVer = catVer;
         _lastStockVer = stockVer;
-        await _refreshCatalogQuietly();
+        if (catalogChanged) {
+          final diff = await _refreshCategoriesAndBrandsQuietly();
+          await _refreshCatalogQuietly(
+            forceFullReload: true,
+            removedCategoryIds: diff.removedCategoryIds,
+            removedBrandIds: diff.removedBrandIds,
+          );
+        } else {
+          await _refreshCatalogQuietly();
+        }
       }
       if (shiftVer != _lastShiftVer) {
         _lastShiftVer = shiftVer;
@@ -1080,9 +1241,15 @@ class PosWorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshCatalogQuietly() async {
+  Future<void> _refreshCatalogQuietly({
+    bool forceFullReload = false,
+    Set<String> removedCategoryIds = const {},
+    Set<String> removedBrandIds = const {},
+  }) async {
     try {
-      final since = await local.getSyncCursor(_session.storeId);
+      final since = forceFullReload
+          ? null
+          : await local.getSyncCursor(_session.storeId);
       if (since != null && since.isNotEmpty) {
         final deltaItems = <PosItem>[];
         final deletedIds = <String>[];
@@ -1142,12 +1309,18 @@ class PosWorkspaceController extends ChangeNotifier {
         }
         page++;
       }
-      await local.replaceCatalog(_session.storeId, allItems);
+      final pruned = _pruneItemsForRemovedCatalogEntities(
+        allItems,
+        removedCategoryIds: removedCategoryIds,
+        removedBrandIds: removedBrandIds,
+      );
+      await local.replaceCatalog(_session.storeId, pruned);
       if (!hasMore && cursor != null && cursor.isNotEmpty) {
         await local.setSyncCursor(_session.storeId, cursor);
       }
       if (!_disposed) {
-        _catalog = allItems;
+        _catalog = pruned;
+        _reconcileActiveCatalogFilters();
         _lastSyncIso = DateTime.now().toUtc().toIso8601String();
         _notify();
       }

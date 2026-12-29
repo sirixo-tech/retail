@@ -719,6 +719,8 @@ class PosApiClient {
           queryParameters: {
             'page': page,
             'per_page': perPage,
+            'channel': 'pos',
+            'available_only': '1',
             if (updatedSince != null && updatedSince.isNotEmpty)
               'updated_since': updatedSince,
           },
@@ -737,6 +739,32 @@ class PosApiClient {
           .map((e) => e.toString())
           .toList(),
     );
+  }
+
+  /// Looks up a single POS-sellable item by barcode/SKU via `GET /stores/{store}/pos/lookup`,
+  /// strictly passing `channel=pos` & `available_only=1` so items from turned-off categories,
+  /// subcategories, or brands are never returned at the register.
+  Future<PosItem?> lookupBarcode(String storeId, String code) async {
+    final cleaned = code.trim();
+    if (cleaned.isEmpty) return null;
+    try {
+      final json = await _call(() => _dio.get(
+            '/stores/$storeId/pos/lookup',
+            queryParameters: {
+              'code': cleaned,
+              'channel': 'pos',
+              'available_only': '1',
+            },
+          ));
+      final raw = json['data'];
+      if (raw is Map) {
+        return PosItem.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return null;
+    } on PosApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
   }
 
   // ==================== SHIFTS ====================
@@ -3131,28 +3159,189 @@ class PosApiClient {
     }
   }
 
+  Future<List<Map<String, dynamic>>> fetchFleetDrivers() async {
+    try {
+      final json = await _call(
+        () => _dio.get(
+          '/fleet/drivers',
+          options: Options(extra: const {'omitStoreHeader': true}),
+        ),
+        omitStoreHeader: true,
+      );
+      return _extractMapList(json, const ['drivers', 'items', 'data']);
+    } on PosApiException catch (e) {
+      if (e.statusCode == 403 || e.statusCode == 404) {
+        try {
+          final fallback = await _call(
+            () => _dio.get(
+              '/delivery/drivers',
+              options: Options(extra: const {'omitStoreHeader': true}),
+            ),
+            omitStoreHeader: true,
+          );
+          return _extractMapList(fallback, const ['drivers', 'items', 'data']);
+        } on PosApiException catch (e2) {
+          if (e2.statusCode == 403 || e2.statusCode == 404) return const [];
+          rethrow;
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Map<String, dynamic> _mergeTransferTransportOptions(
+    Map<String, dynamic> payload, {
+    String? fleetVehicleId,
+    String? driverId,
+    String? vehicleNumber,
+    String? driverName,
+    String? driverPhone,
+    String? carrierName,
+    String? routeName,
+    bool? createFleetTrip,
+  }) {
+    final body = Map<String, dynamic>.from(payload);
+    if (fleetVehicleId != null && fleetVehicleId.trim().isNotEmpty) {
+      body['fleet_vehicle_id'] = fleetVehicleId.trim();
+    }
+    if (driverId != null && driverId.trim().isNotEmpty) {
+      body['driver_id'] = driverId.trim();
+    }
+    if (vehicleNumber != null && vehicleNumber.trim().isNotEmpty) {
+      body['vehicle_number'] = vehicleNumber.trim();
+    }
+    if (driverName != null && driverName.trim().isNotEmpty) {
+      body['driver_name'] = driverName.trim();
+    }
+    if (driverPhone != null && driverPhone.trim().isNotEmpty) {
+      body['driver_phone'] = driverPhone.trim();
+    }
+    if (carrierName != null && carrierName.trim().isNotEmpty) {
+      body['carrier_name'] = carrierName.trim();
+    }
+    if (routeName != null && routeName.trim().isNotEmpty) {
+      body['route_name'] = routeName.trim();
+    }
+    if (createFleetTrip != null) {
+      body['create_fleet_trip'] = createFleetTrip;
+    }
+    return body;
+  }
+
   Future<Map<String, dynamic>> createTransferRequest(
     String storeId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? fleetVehicleId,
+    String? driverId,
+    String? vehicleNumber,
+    String? driverName,
+    String? driverPhone,
+    String? carrierName,
+    String? routeName,
+    bool? createFleetTrip,
+  }) async {
+    final body = _mergeTransferTransportOptions(
+      payload,
+      fleetVehicleId: fleetVehicleId,
+      driverId: driverId,
+      vehicleNumber: vehicleNumber,
+      driverName: driverName,
+      driverPhone: driverPhone,
+      carrierName: carrierName,
+      routeName: routeName,
+      createFleetTrip: createFleetTrip,
+    );
     final json = await _call(() => _dio.post(
           '/stores/$storeId/transfer-requests',
-          data: payload,
+          data: body,
         ));
     return _extractDataMap(json);
   }
 
+  /// Alias for [createTransferRequest] matching Stage 2 stock transfer naming.
+  Future<Map<String, dynamic>> createStockTransfer(
+    String storeId,
+    Map<String, dynamic> payload, {
+    String? fleetVehicleId,
+    String? driverId,
+    String? vehicleNumber,
+    String? driverName,
+    String? driverPhone,
+    String? carrierName,
+    String? routeName,
+    bool? createFleetTrip,
+  }) =>
+      createTransferRequest(
+        storeId,
+        payload,
+        fleetVehicleId: fleetVehicleId,
+        driverId: driverId,
+        vehicleNumber: vehicleNumber,
+        driverName: driverName,
+        driverPhone: driverPhone,
+        carrierName: carrierName,
+        routeName: routeName,
+        createFleetTrip: createFleetTrip,
+      );
+
   Future<Map<String, dynamic>> advanceTransferStage(
     String storeId,
     String transferId,
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? fleetVehicleId,
+    String? driverId,
+    String? vehicleNumber,
+    String? driverName,
+    String? driverPhone,
+    String? carrierName,
+    String? routeName,
+    bool? createFleetTrip,
+  }) async {
+    final body = _mergeTransferTransportOptions(
+      payload,
+      fleetVehicleId: fleetVehicleId,
+      driverId: driverId,
+      vehicleNumber: vehicleNumber,
+      driverName: driverName,
+      driverPhone: driverPhone,
+      carrierName: carrierName,
+      routeName: routeName,
+      createFleetTrip: createFleetTrip,
+    );
     final json = await _call(() => _dio.post(
           '/stores/$storeId/transfers/${Uri.encodeComponent(transferId)}/stage',
-          data: payload,
+          data: body,
         ));
     return _extractDataMap(json);
   }
+
+  /// Alias for [advanceTransferStage] matching Stage 2 stock transfer naming.
+  Future<Map<String, dynamic>> advanceStockTransferStage(
+    String storeId,
+    String transferId,
+    Map<String, dynamic> payload, {
+    String? fleetVehicleId,
+    String? driverId,
+    String? vehicleNumber,
+    String? driverName,
+    String? driverPhone,
+    String? carrierName,
+    String? routeName,
+    bool? createFleetTrip,
+  }) =>
+      advanceTransferStage(
+        storeId,
+        transferId,
+        payload,
+        fleetVehicleId: fleetVehicleId,
+        driverId: driverId,
+        vehicleNumber: vehicleNumber,
+        driverName: driverName,
+        driverPhone: driverPhone,
+        carrierName: carrierName,
+        routeName: routeName,
+        createFleetTrip: createFleetTrip,
+      );
 
   Future<Map<String, dynamic>> receiveTransfer(
     String storeId,
@@ -3394,6 +3583,36 @@ class PosApiClient {
     return _extractDataMap(json);
   }
 
+  Future<Map<String, dynamic>> updateBatch(
+    String batchId,
+    Map<String, dynamic> body,
+  ) async {
+    final json = await _call(
+      () => _dio.patch(
+        '/inventory/batches/${Uri.encodeComponent(batchId.trim())}',
+        data: body,
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> unrecallBatch(
+    String batchId,
+    String reason,
+  ) async {
+    final json = await _call(
+      () => _dio.post(
+        '/inventory/batches/${Uri.encodeComponent(batchId.trim())}/unrecall',
+        data: {'reason': reason.trim()},
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    return _extractDataMap(json);
+  }
+
   // 7. Warehouses & Hubs
 
   Future<List<Map<String, dynamic>>> fetchStoresRaw() async {
@@ -3614,11 +3833,43 @@ class PosApiClient {
     return _extractDataMap(json);
   }
 
-  // 9. Bins / Racks & Put-Away
+  // 9. Racks, Storage Bins & Put-Away
 
   Future<List<Map<String, dynamic>>> fetchStoreBins(String storeId) async {
     final json = await _call(() => _dio.get('/stores/$storeId/bins'));
     return _extractMapList(json, const ['bins', 'items', 'data']);
+  }
+
+  /// Fetches both storage bins and any `unbinned_items` / `summary` metadata from `GET /stores/{store}/bins`.
+  Future<
+      ({
+        List<Map<String, dynamic>> bins,
+        List<Map<String, dynamic>> unbinnedItems,
+        Map<String, dynamic> summary,
+      })> fetchStoreBinsPayload(String storeId) async {
+    final json = await _call(() => _dio.get('/stores/$storeId/bins'));
+    final bins = _extractMapList(json, const ['bins', 'items', 'data']);
+    final dataMap = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : const <String, dynamic>{};
+    final metaMap = json['meta'] is Map
+        ? Map<String, dynamic>.from(json['meta'] as Map)
+        : const <String, dynamic>{};
+    final rawUnbinned = dataMap['unbinned_items'] ??
+        metaMap['unbinned_items'] ??
+        json['unbinned_items'];
+    final unbinnedItems = rawUnbinned is List
+        ? rawUnbinned
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
+        : const <Map<String, dynamic>>[];
+    final rawSummary =
+        dataMap['summary'] ?? metaMap['summary'] ?? json['summary'];
+    final summary = rawSummary is Map
+        ? Map<String, dynamic>.from(rawSummary)
+        : const <String, dynamic>{};
+    return (bins: bins, unbinnedItems: unbinnedItems, summary: summary);
   }
 
   Future<Map<String, dynamic>> createStoreBin(
@@ -3627,6 +3878,39 @@ class PosApiClient {
   ) async {
     final json = await _call(() => _dio.post(
           '/stores/$storeId/bins',
+          data: payload,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<Map<String, dynamic>> updateBin(
+    String storeId,
+    String binId,
+    Map<String, dynamic> body,
+  ) async {
+    final json = await _call(() => _dio.put(
+          '/stores/$storeId/bins/${Uri.encodeComponent(binId.trim())}',
+          data: body,
+        ));
+    return _extractDataMap(json);
+  }
+
+  Future<void> deleteBin(String storeId, String binId) async {
+    await _call(() => _dio.delete(
+          '/stores/$storeId/bins/${Uri.encodeComponent(binId.trim())}',
+        ));
+  }
+
+  Future<Map<String, dynamic>> transferBin(
+    String storeId,
+    Map<String, dynamic> body,
+  ) async {
+    final payload = Map<String, dynamic>.from(body);
+    if ((payload['client_uuid']?.toString().trim() ?? '').isEmpty) {
+      payload['client_uuid'] = _uuid.v4();
+    }
+    final json = await _call(() => _dio.post(
+          '/stores/$storeId/bins/transfer',
           data: payload,
         ));
     return _extractDataMap(json);
@@ -3704,6 +3988,28 @@ class PosApiClient {
       ),
       omitStoreHeader: true,
     );
+    return _extractDataMap(json);
+  }
+
+  /// Fetches delivered/received PO lines with claimable quantities for PO-driven damage claims
+  /// (`GET /purchases/{poId}/delivered-lines`).
+  Future<Map<String, dynamic>> fetchPurchaseDeliveredLines(String poId) async {
+    final json = await _call(
+      () => _dio.get(
+        '/purchases/${Uri.encodeComponent(poId.trim())}/delivered-lines',
+        options: Options(extra: const {'omitStoreHeader': true}),
+      ),
+      omitStoreHeader: true,
+    );
+    final raw = json['data'];
+    if (raw is List) {
+      return {
+        'lines': raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(),
+      };
+    }
     return _extractDataMap(json);
   }
 

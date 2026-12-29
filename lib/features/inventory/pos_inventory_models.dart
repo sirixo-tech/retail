@@ -158,9 +158,9 @@ const List<PosInventoryModuleDef> kAllInventoryModules = [
   PosInventoryModuleDef(
     module: PosInventoryModule.binsPutaway,
     group: 'Transfers & Fulfillment',
-    title: 'Bins, Racks & Put-Away',
-    shortTitle: 'Bins & Put-Away',
-    subtitle: 'Zone/aisle/rack/bin storage locations & barcode-scanned put-away execution',
+    title: 'Racks & Storage Bins',
+    shortTitle: 'Racks & Bins',
+    subtitle: 'Zone/aisle/rack/shelf storage bins, capacity, unbinned stock & barcode put-away',
     icon: Icons.grid_view_rounded,
     accent: PosTheme.sky,
     requiredAnyPermissions: [

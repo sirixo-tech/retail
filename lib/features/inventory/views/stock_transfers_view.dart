@@ -60,6 +60,7 @@ class _StockTransfersViewState extends State<StockTransfersView> {
   List<Map<String, dynamic>> _transfers = const [];
   List<Map<String, dynamic>> _destinations = const [];
   List<Map<String, dynamic>> _vehicles = const [];
+  List<Map<String, dynamic>> _drivers = const [];
 
   bool get _canTransfer => widget.user.canAny(const [
         'inventory.transfer',
@@ -99,6 +100,7 @@ class _StockTransfersViewState extends State<StockTransfersView> {
             .fetchTransferDestinations()
             .catchError((_) => <Map<String, dynamic>>[]),
         widget.api.fetchFleetVehicles().catchError((_) => <Map<String, dynamic>>[]),
+        widget.api.fetchFleetDrivers().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       if (!mounted) return;
       final trRes = results[0] as Map<String, dynamic>;
@@ -106,6 +108,7 @@ class _StockTransfersViewState extends State<StockTransfersView> {
         _transfers = invList(trRes['items']);
         _destinations = results[1] as List<Map<String, dynamic>>;
         _vehicles = results[2] as List<Map<String, dynamic>>;
+        _drivers = results[3] as List<Map<String, dynamic>>;
         _loading = false;
       });
     } catch (e) {
@@ -134,6 +137,275 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     return 'inter_store';
   }
 
+  String _driverIdOf(Map<String, dynamic> d) =>
+      invStr(d['id'] ?? d['staff_id'] ?? d['driver_id'], fallback: '');
+
+  String _driverLabelOf(Map<String, dynamic> d) {
+    final name = invStr(d['name'] ?? d['staff_name'], fallback: 'Driver');
+    final phone = invStr(d['phone'] ?? d['staff_phone'], fallback: '');
+    return phone.isNotEmpty ? '$name ($phone)' : name;
+  }
+
+  Widget _buildTransportSection(
+    BuildContext ctx, {
+    required String transportMode,
+    required ValueChanged<String> onModeChanged,
+    required String vehicleId,
+    required ValueChanged<String> onVehicleChanged,
+    required String driverId,
+    required ValueChanged<String> onDriverChanged,
+    required bool createFleetTrip,
+    required ValueChanged<bool> onCreateFleetTripChanged,
+    required TextEditingController vehicleNumCtrl,
+    required TextEditingController driverNameCtrl,
+    required TextEditingController driverPhoneCtrl,
+    required TextEditingController carrierNameCtrl,
+    required TextEditingController routeNameCtrl,
+  }) {
+    final validVehicleId = _vehicles.any(
+      (v) => invStr(v['id'], fallback: '') == vehicleId,
+    )
+        ? vehicleId
+        : '';
+    final validDriverId = _drivers.any((d) => _driverIdOf(d) == driverId)
+        ? driverId
+        : '';
+
+    return Container(
+      key: const ValueKey('transfer-transport-section'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: PosTheme.mutedSurfaceOf(ctx),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: PosTheme.borderOf(ctx)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.local_shipping_outlined, size: 15),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Transport & Live Fleet Tracking',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              InvTabChip(
+                key: const ValueKey('transfer-transport-fleet'),
+                label: 'In-House Fleet',
+                active: transportMode == 'fleet',
+                accent: PosTheme.emerald,
+                onTap: () => onModeChanged('fleet'),
+              ),
+              InvTabChip(
+                key: const ValueKey('transfer-transport-manual'),
+                label: 'Manual / External Carrier',
+                active: transportMode == 'manual',
+                accent: PosTheme.sky,
+                onTap: () => onModeChanged('manual'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (transportMode == 'fleet') ...[
+            DropdownButtonFormField<String>(
+              key: const ValueKey('transfer-fleet-vehicle-dropdown'),
+              isExpanded: true,
+              initialValue: validVehicleId,
+              decoration:
+                  const InputDecoration(labelText: 'Fleet Vehicle (Optional)'),
+              items: [
+                const DropdownMenuItem(value: '', child: Text('Unassigned')),
+                ..._vehicles.map((v) => DropdownMenuItem<String>(
+                      value: invStr(v['id'], fallback: ''),
+                      child: Text(
+                        '${invStr(v['registration_number'] ?? v['plate_number'], fallback: invStr(v['name']))} (${invStr(v['vehicle_type'], fallback: 'Van')})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )),
+              ],
+              onChanged: (v) => onVehicleChanged(v ?? ''),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              key: const ValueKey('transfer-fleet-driver-dropdown'),
+              isExpanded: true,
+              initialValue: validDriverId,
+              decoration:
+                  const InputDecoration(labelText: 'Fleet Driver (Optional)'),
+              items: [
+                const DropdownMenuItem(value: '', child: Text('Unassigned')),
+                ..._drivers.map((d) => DropdownMenuItem<String>(
+                      value: _driverIdOf(d),
+                      child: Text(
+                        _driverLabelOf(d),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )),
+              ],
+              onChanged: (v) => onDriverChanged(v ?? ''),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey('transfer-route-name-input'),
+              controller: routeNameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Route Name (Optional)',
+                hintText: 'e.g. Morning North-Hub Replenishment',
+              ),
+            ),
+            const SizedBox(height: 4),
+            Material(
+              type: MaterialType.transparency,
+              child: SwitchListTile.adaptive(
+                key: const ValueKey('transfer-create-fleet-trip-switch'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Create Tracked Fleet Trip',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+                subtitle: const Text(
+                  'Auto-dispatches a live branch replenishment trip to the Driver App.',
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: createFleetTrip,
+                onChanged: onCreateFleetTripChanged,
+              ),
+            ),
+          ] else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('transfer-vehicle-number-input'),
+                    controller: vehicleNumCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Vehicle #',
+                      hintText: 'e.g. KA01AB1234',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('transfer-carrier-name-input'),
+                    controller: carrierNameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Carrier Name',
+                      hintText: 'e.g. Porter / BlueDart',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('transfer-driver-name-input'),
+                    controller: driverNameCtrl,
+                    decoration: const InputDecoration(labelText: 'Driver Name'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('transfer-driver-phone-input'),
+                    controller: driverPhoneCtrl,
+                    keyboardType: TextInputType.phone,
+                    decoration:
+                        const InputDecoration(labelText: 'Driver Phone'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const ValueKey('transfer-route-name-input'),
+              controller: routeNameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Route Name (Optional)',
+                hintText: 'e.g. NH-48 Express Run',
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Map<String, dynamic> _collectTransportPayload({
+    required String transportMode,
+    required String vehicleId,
+    required String driverId,
+    required bool createFleetTrip,
+    required TextEditingController vehicleNumCtrl,
+    required TextEditingController driverNameCtrl,
+    required TextEditingController driverPhoneCtrl,
+    required TextEditingController carrierNameCtrl,
+    required TextEditingController routeNameCtrl,
+  }) {
+    final routeName = routeNameCtrl.text.trim();
+    if (transportMode == 'fleet') {
+      final selectedVeh = _vehicles
+          .where((v) => invStr(v['id'], fallback: '') == vehicleId)
+          .firstOrNull;
+      final selectedDriver = _drivers
+          .where((d) => _driverIdOf(d) == driverId)
+          .firstOrNull;
+      final vehReg = invStr(
+        selectedVeh?['registration_number'] ?? selectedVeh?['plate_number'],
+        fallback: '',
+      );
+      final drvName = invStr(
+        selectedDriver?['name'] ??
+            selectedDriver?['staff_name'] ??
+            selectedVeh?['assigned_driver_name'],
+        fallback: '',
+      );
+      final drvPhone = invStr(
+        selectedDriver?['phone'] ??
+            selectedDriver?['staff_phone'] ??
+            selectedVeh?['assigned_driver_phone'],
+        fallback: '',
+      );
+      return {
+        if (vehicleId.isNotEmpty) 'fleet_vehicle_id': vehicleId,
+        if (driverId.isNotEmpty) 'driver_id': driverId,
+        if (vehReg.isNotEmpty) 'vehicle_number': vehReg,
+        if (drvName.isNotEmpty) 'driver_name': drvName,
+        if (drvPhone.isNotEmpty) 'driver_phone': drvPhone,
+        if (routeName.isNotEmpty) 'route_name': routeName,
+        'create_fleet_trip': createFleetTrip,
+      };
+    }
+
+    final vehNum = vehicleNumCtrl.text.trim();
+    final drvName = driverNameCtrl.text.trim();
+    final drvPhone = driverPhoneCtrl.text.trim();
+    final carrier = carrierNameCtrl.text.trim();
+    return {
+      if (vehNum.isNotEmpty) 'vehicle_number': vehNum,
+      if (drvName.isNotEmpty) 'driver_name': drvName,
+      if (drvPhone.isNotEmpty) 'driver_phone': drvPhone,
+      if (carrier.isNotEmpty) 'carrier_name': carrier,
+      if (routeName.isNotEmpty) 'route_name': routeName,
+      'create_fleet_trip': false,
+    };
+  }
+
   Future<void> _openCreateTransferModal() async {
     String sourceId = widget.storeId;
     final destOptions = _destinations.isNotEmpty
@@ -148,7 +420,15 @@ class _StockTransfersViewState extends State<StockTransfersView> {
         '';
     bool isUrgent = false;
     bool asDraft = false;
+    String transportMode = 'fleet';
     String vehicleId = '';
+    String driverId = '';
+    bool createFleetTrip = false;
+    final vehicleNumCtrl = TextEditingController();
+    final driverNameCtrl = TextEditingController();
+    final driverPhoneCtrl = TextEditingController();
+    final carrierNameCtrl = TextEditingController();
+    final routeNameCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     final lines = <Map<String, dynamic>>[];
     List<Map<String, dynamic>> sourceItems = const [];
@@ -172,7 +452,14 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     final created = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => InvModalScope(
-        disposables: [notesCtrl],
+        disposables: [
+          notesCtrl,
+          vehicleNumCtrl,
+          driverNameCtrl,
+          driverPhoneCtrl,
+          carrierNameCtrl,
+          routeNameCtrl,
+        ],
         child: StatefulBuilder(
           builder: (ctx, setModal) {
             if (loadingItems && sourceItems.isEmpty && sourceId.isNotEmpty) {
@@ -189,8 +476,8 @@ class _StockTransfersViewState extends State<StockTransfersView> {
               title: 'Create Stock Transfer Request',
               subtitle: 'Auto-type: ${derivedType.replaceAll('_', ' ').toUpperCase()}',
               icon: Icons.local_shipping_outlined,
-              maxWidth: 600,
-              maxHeight: 680,
+              maxWidth: 620,
+              maxHeight: 720,
               onClose: saving ? null : () => Navigator.of(ctx).pop(false),
               body: SingleChildScrollView(
                 padding: const EdgeInsets.all(18),
@@ -255,21 +542,37 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                       },
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: vehicleId,
-                      decoration: const InputDecoration(labelText: 'Fleet Vehicle (Optional)'),
-                      items: [
-                        const DropdownMenuItem(value: '', child: Text('Unassigned')),
-                        ..._vehicles.map((v) => DropdownMenuItem<String>(
-                              value: invStr(v['id'], fallback: ''),
-                              child: Text(
-                                '${invStr(v['registration_number'], fallback: invStr(v['name']))} (${invStr(v['vehicle_type'], fallback: 'Van')})',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            )),
-                      ],
-                      onChanged: (v) => setModal(() => vehicleId = v ?? ''),
+                    _buildTransportSection(
+                      ctx,
+                      transportMode: transportMode,
+                      onModeChanged: (m) => setModal(() => transportMode = m),
+                      vehicleId: vehicleId,
+                      onVehicleChanged: (v) {
+                        setModal(() {
+                          vehicleId = v;
+                          final matched = _vehicles
+                              .where((x) => invStr(x['id'], fallback: '') == v)
+                              .firstOrNull;
+                          final assignedDrv = invStr(
+                            matched?['assigned_driver_id'] ?? matched?['driver_id'],
+                            fallback: '',
+                          );
+                          if (assignedDrv.isNotEmpty &&
+                              _drivers.any((d) => _driverIdOf(d) == assignedDrv)) {
+                            driverId = assignedDrv;
+                          }
+                        });
+                      },
+                      driverId: driverId,
+                      onDriverChanged: (d) => setModal(() => driverId = d),
+                      createFleetTrip: createFleetTrip,
+                      onCreateFleetTripChanged: (v) =>
+                          setModal(() => createFleetTrip = v),
+                      vehicleNumCtrl: vehicleNumCtrl,
+                      driverNameCtrl: driverNameCtrl,
+                      driverPhoneCtrl: driverPhoneCtrl,
+                      carrierNameCtrl: carrierNameCtrl,
+                      routeNameCtrl: routeNameCtrl,
                     ),
                     const SizedBox(height: 10),
                     CheckboxListTile(
@@ -456,6 +759,7 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                   ),
                   const SizedBox(width: 8),
                   ElevatedButton.icon(
+                    key: const ValueKey('transfer-create-submit-btn'),
                     style: invPrimaryButtonStyle(),
                     onPressed: saving
                         ? null
@@ -468,25 +772,24 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                               saving = true;
                               err = null;
                             });
-                            final selectedVeh = _vehicles
-                                .where((v) => invStr(v['id'], fallback: '') == vehicleId)
-                                .firstOrNull;
+                            final transport = _collectTransportPayload(
+                              transportMode: transportMode,
+                              vehicleId: vehicleId,
+                              driverId: driverId,
+                              createFleetTrip: createFleetTrip,
+                              vehicleNumCtrl: vehicleNumCtrl,
+                              driverNameCtrl: driverNameCtrl,
+                              driverPhoneCtrl: driverPhoneCtrl,
+                              carrierNameCtrl: carrierNameCtrl,
+                              routeNameCtrl: routeNameCtrl,
+                            );
                             final noteStr = notesCtrl.text.trim();
                             try {
                               await widget.api.createTransferRequest(sourceId, {
                                 'to_store_id': destId,
                                 'transfer_type': derivedType,
                                 'as_draft': asDraft,
-                                if (vehicleId.isNotEmpty) 'fleet_vehicle_id': vehicleId,
-                                if (selectedVeh != null &&
-                                    invStr(selectedVeh['registration_number'], fallback: '').isNotEmpty)
-                                  'vehicle_number': invStr(selectedVeh['registration_number']),
-                                if (selectedVeh != null &&
-                                    invStr(selectedVeh['assigned_driver_name'], fallback: '').isNotEmpty)
-                                  'driver_name': invStr(selectedVeh['assigned_driver_name']),
-                                if (selectedVeh != null &&
-                                    invStr(selectedVeh['assigned_driver_phone'], fallback: '').isNotEmpty)
-                                  'driver_phone': invStr(selectedVeh['assigned_driver_phone']),
+                                ...transport,
                                 if (noteStr.isNotEmpty) 'notes': noteStr,
                                 if (derivedType == 'reverse_return' && noteStr.isNotEmpty)
                                   'return_reason': noteStr,
@@ -523,6 +826,160 @@ class _StockTransfersViewState extends State<StockTransfersView> {
     );
     if (created == true) {
       PosToast.success(asDraft ? 'Transfer saved as Draft.' : 'Stock transfer request created.');
+      _load();
+    }
+  }
+
+  Future<void> _openDispatchModal(Map<String, dynamic> tr) async {
+    final storeId = invStr(tr['from_store_id'], fallback: widget.storeId);
+    final id = invStr(tr['id'], fallback: '');
+    final existingVehId = invStr(tr['fleet_vehicle_id'], fallback: '');
+    final existingDrvId = invStr(tr['driver_id'], fallback: '');
+    final existingCarrier = invStr(tr['carrier_name'], fallback: '');
+    String transportMode =
+        (existingVehId.isEmpty && existingDrvId.isEmpty && existingCarrier.isNotEmpty)
+            ? 'manual'
+            : 'fleet';
+    String vehicleId = existingVehId;
+    String driverId = existingDrvId;
+    bool createFleetTrip = transportMode == 'fleet' &&
+        (existingVehId.isNotEmpty || existingDrvId.isNotEmpty || _vehicles.isNotEmpty);
+    final vehicleNumCtrl = TextEditingController(
+      text: invStr(tr['vehicle_number'], fallback: ''),
+    );
+    final driverNameCtrl = TextEditingController(
+      text: invStr(tr['driver_name'], fallback: ''),
+    );
+    final driverPhoneCtrl = TextEditingController(
+      text: invStr(tr['driver_phone'], fallback: ''),
+    );
+    final carrierNameCtrl = TextEditingController(text: existingCarrier);
+    final routeNameCtrl = TextEditingController(
+      text: invStr(tr['route_name'], fallback: ''),
+    );
+    bool saving = false;
+    String? err;
+
+    final dispatched = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [
+          vehicleNumCtrl,
+          driverNameCtrl,
+          driverPhoneCtrl,
+          carrierNameCtrl,
+          routeNameCtrl,
+        ],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) => PosGradientModal(
+            eyebrow: 'DISPATCH TRANSFER (IN TRANSIT)',
+            title: invStr(tr['transfer_number'], fallback: 'Dispatch Transfer'),
+            subtitle:
+                '${invStr(tr['from_store_name'], fallback: 'Source')} → ${invStr(tr['to_store_name'], fallback: 'Destination')}',
+            icon: Icons.local_shipping_rounded,
+            maxWidth: 540,
+            maxHeight: 620,
+            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTransportSection(
+                    ctx,
+                    transportMode: transportMode,
+                    onModeChanged: (m) => setModal(() => transportMode = m),
+                    vehicleId: vehicleId,
+                    onVehicleChanged: (v) {
+                      setModal(() {
+                        vehicleId = v;
+                        final matched = _vehicles
+                            .where((x) => invStr(x['id'], fallback: '') == v)
+                            .firstOrNull;
+                        final assignedDrv = invStr(
+                          matched?['assigned_driver_id'] ?? matched?['driver_id'],
+                          fallback: '',
+                        );
+                        if (assignedDrv.isNotEmpty &&
+                            _drivers.any((d) => _driverIdOf(d) == assignedDrv)) {
+                          driverId = assignedDrv;
+                        }
+                      });
+                    },
+                    driverId: driverId,
+                    onDriverChanged: (d) => setModal(() => driverId = d),
+                    createFleetTrip: createFleetTrip,
+                    onCreateFleetTripChanged: (v) =>
+                        setModal(() => createFleetTrip = v),
+                    vehicleNumCtrl: vehicleNumCtrl,
+                    driverNameCtrl: driverNameCtrl,
+                    driverPhoneCtrl: driverPhoneCtrl,
+                    carrierNameCtrl: carrierNameCtrl,
+                    routeNameCtrl: routeNameCtrl,
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 10),
+                    PosErrorBanner(message: err!),
+                  ],
+                ],
+              ),
+            ),
+            footer: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton.icon(
+                  key: const ValueKey('transfer-dispatch-confirm-btn'),
+                  style: invPrimaryButtonStyle(),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          setModal(() {
+                            saving = true;
+                            err = null;
+                          });
+                          final transport = _collectTransportPayload(
+                            transportMode: transportMode,
+                            vehicleId: vehicleId,
+                            driverId: driverId,
+                            createFleetTrip: createFleetTrip,
+                            vehicleNumCtrl: vehicleNumCtrl,
+                            driverNameCtrl: driverNameCtrl,
+                            driverPhoneCtrl: driverPhoneCtrl,
+                            carrierNameCtrl: carrierNameCtrl,
+                            routeNameCtrl: routeNameCtrl,
+                          );
+                          try {
+                            await widget.api.advanceTransferStage(storeId, id, {
+                              'stage': 'in_transit',
+                              ...transport,
+                            });
+                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setModal(() {
+                                saving = false;
+                                err = humanizePosError(e);
+                              });
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.local_shipping_rounded, size: 15),
+                  label: Text(saving ? 'Dispatching...' : 'Dispatch Transfer'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (dispatched == true) {
+      PosToast.success('Transfer dispatched (In Transit).');
       _load();
     }
   }
@@ -1163,6 +1620,20 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                   final id = invStr(tr['id'], fallback: '');
                   final status = invStr(tr['status'], fallback: 'draft').toLowerCase();
                   final lines = invList(tr['lines']);
+                  final fleetTripId = invStr(tr['fleet_trip_id'], fallback: '');
+                  final fleetTripNo = invStr(tr['fleet_trip_number'], fallback: '');
+                  final vehNum = invStr(tr['vehicle_number'], fallback: '');
+                  final drvName = invStr(tr['driver_name'], fallback: '');
+                  final carrierName = invStr(tr['carrier_name'], fallback: '');
+                  final routeName = invStr(tr['route_name'], fallback: '');
+                  final ewbNo = invStr(tr['eway_bill_no'], fallback: '');
+                  final transportParts = <String>[
+                    if (vehNum.isNotEmpty) 'Vehicle: $vehNum',
+                    if (drvName.isNotEmpty) 'Driver: $drvName',
+                    if (carrierName.isNotEmpty) 'Carrier: $carrierName',
+                    if (routeName.isNotEmpty) 'Route: $routeName',
+                    if (ewbNo.isNotEmpty) 'E-Way Bill: $ewbNo',
+                  ];
                   return Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     padding: const EdgeInsets.all(14),
@@ -1184,6 +1655,14 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w900),
                             ),
                             InvStatusPill(label: status),
+                            if (fleetTripId.isNotEmpty)
+                              InvStatusPill(
+                                key: ValueKey('transfer-fleet-trip-badge-$id'),
+                                label: fleetTripNo.isNotEmpty
+                                    ? 'Fleet Trip · $fleetTripNo'
+                                    : 'Fleet Trip',
+                                color: PosTheme.emerald,
+                              ),
                           ],
                         ),
                         const SizedBox(height: 4),
@@ -1191,11 +1670,10 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                           '${invStr(tr['from_store_name'], fallback: 'Source')} → ${invStr(tr['to_store_name'], fallback: 'Destination')} · ${lines.length} line(s) · ${invFormatDateTime(tr['created_at'])}',
                           style: TextStyle(fontSize: 12, color: PosTheme.mutedInkOf(context)),
                         ),
-                        if (invStr(tr['eway_bill_no'], fallback: '').isNotEmpty ||
-                            invStr(tr['vehicle_number'], fallback: '').isNotEmpty) ...[
+                        if (transportParts.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Text(
-                            'Vehicle: ${invStr(tr['vehicle_number'])} · E-Way Bill: ${invStr(tr['eway_bill_no'])}',
+                            transportParts.join(' · '),
                             style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(context)),
                           ),
                         ],
@@ -1224,7 +1702,8 @@ class _StockTransfersViewState extends State<StockTransfersView> {
                               ),
                             if (_canTransfer && status == 'picking')
                               ElevatedButton(
-                                onPressed: () => _advanceStage(tr, 'in_transit'),
+                                key: ValueKey('transfer-dispatch-btn-$id'),
+                                onPressed: () => _openDispatchModal(tr),
                                 style: invPrimaryButtonStyle(),
                                 child: const Text('Dispatch (In Transit)'),
                               ),

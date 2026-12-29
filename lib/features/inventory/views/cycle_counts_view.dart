@@ -16,6 +16,7 @@ class _CycleCountEntry {
   final String unit;
   final double expectedQty;
   final double reservedQty;
+  final int unitCostPaise;
   final TextEditingController countedCtrl;
 
   _CycleCountEntry({
@@ -25,13 +26,16 @@ class _CycleCountEntry {
     required this.unit,
     required this.expectedQty,
     required this.reservedQty,
+    this.unitCostPaise = 0,
     double? initialCount,
+    bool startBlank = false,
   }) : countedCtrl = TextEditingController(
-          text: PosFormat.qty(initialCount ?? expectedQty),
+          text: startBlank ? '' : PosFormat.qty(initialCount ?? expectedQty),
         );
 
   double get countedQty => double.tryParse(countedCtrl.text.trim()) ?? 0;
   double get variance => countedQty - expectedQty;
+  int get varianceValuePaise => (variance * unitCostPaise).round();
   bool get isBelowReserved => countedQty + 0.0001 < reservedQty;
 
   void dispose() => countedCtrl.dispose();
@@ -66,6 +70,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
   final FocusNode _barcodeFocus = FocusNode();
 
   String _tab = 'new'; // new | history
+  bool _blindCount = false;
   bool _loading = true;
   bool _submitting = false;
   Object? _error;
@@ -174,7 +179,9 @@ class _CycleCountsViewState extends State<CycleCountsView> {
             unit: invStr(item['unit_short'], fallback: 'units'),
             expectedQty: invDouble(item['on_hand']),
             reservedQty: invDouble(item['reserved']).clamp(0, double.infinity),
+            unitCostPaise: invInt(item['cost_paise'] ?? item['unit_cost_paise']),
             initialCount: incrementIfExists ? 1 : invDouble(item['on_hand']),
+            startBlank: _blindCount && !incrementIfExists,
           ),
         );
       }
@@ -229,6 +236,8 @@ class _CycleCountsViewState extends State<CycleCountsView> {
             unit: invStr(it['unit_short'], fallback: 'units'),
             expectedQty: invDouble(it['on_hand']),
             reservedQty: invDouble(it['reserved']).clamp(0, double.infinity),
+            unitCostPaise: invInt(it['cost_paise'] ?? it['unit_cost_paise']),
+            startBlank: _blindCount,
           ),
         );
       }
@@ -294,8 +303,15 @@ class _CycleCountsViewState extends State<CycleCountsView> {
     }
 
     final totalVariance = _entries.fold<double>(0, (s, e) => s + e.variance);
+    final totalFinancialVariancePaise =
+        _entries.fold<int>(0, (s, e) => s + e.varianceValuePaise);
     final hasReservedViolation = _entries.any((e) => e.isBelowReserved);
     final matches = _autocompleteMatches;
+
+    String formatSignedInr(int paise) {
+      if (paise == 0) return PosFormat.inr(0);
+      return '${paise > 0 ? '+' : '-'}${PosFormat.inr(paise.abs())}';
+    }
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -313,6 +329,24 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                   'Scan barcodes or search SKUs to audit physical counts and post atomic stock adjustments.',
               loading: _loading,
               onRefresh: _load,
+              actions: [
+                if (_canAdjust && _tab == 'new')
+                  FilterChip(
+                    key: const ValueKey('cycle-blind-mode-toggle'),
+                    avatar: Icon(
+                      _blindCount
+                          ? Icons.visibility_off_rounded
+                          : Icons.visibility_outlined,
+                      size: 15,
+                    ),
+                    label: const Text(
+                      'Blind Count',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    selected: _blindCount,
+                    onSelected: (v) => setState(() => _blindCount = v),
+                  ),
+              ],
               bottomStrip: Wrap(
                 spacing: 8,
                 runSpacing: 8,
@@ -447,7 +481,9 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                       ),
                                       const SizedBox(width: 8),
                                       Text(
-                                        'Expected: ${PosFormat.qty(invDouble(it['on_hand']))} ${invStr(it['unit_short'], fallback: '')}',
+                                        _blindCount
+                                            ? 'Blind count'
+                                            : 'Expected: ${PosFormat.qty(invDouble(it['on_hand']))} ${invStr(it['unit_short'], fallback: '')}',
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           color: PosTheme.mutedInkOf(context),
@@ -466,14 +502,44 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                 ),
                 const SizedBox(height: 14),
                 InvSectionCard(
-                  title: 'Live Variance Preview (${_entries.length} SKUs)',
+                  title: _blindCount
+                      ? 'Blind Count Sheet (${_entries.length} SKUs)'
+                      : 'Live Variance Preview (${_entries.length} SKUs)',
                   trailing: _entries.isNotEmpty
-                      ? InvStatusPill(
-                          label: 'Net ${totalVariance >= 0 ? '+' : ''}${PosFormat.qty(totalVariance)}',
-                          color: totalVariance.abs() < 0.0001
-                              ? PosTheme.emerald
-                              : (totalVariance > 0 ? PosTheme.sky : PosTheme.rose),
-                        )
+                      ? (_blindCount
+                          ? const InvStatusPill(
+                              key: ValueKey('cycle-blind-active-pill'),
+                              label: 'Blind Count',
+                              color: PosTheme.amber,
+                            )
+                          : Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                InvStatusPill(
+                                  label:
+                                      'Net ${totalVariance >= 0 ? '+' : ''}${PosFormat.qty(totalVariance)}',
+                                  color: totalVariance.abs() < 0.0001
+                                      ? PosTheme.emerald
+                                      : (totalVariance > 0
+                                          ? PosTheme.sky
+                                          : PosTheme.rose),
+                                ),
+                                InvStatusPill(
+                                  key: const ValueKey(
+                                    'cycle-financial-variance-chip',
+                                  ),
+                                  label:
+                                      'Value ${formatSignedInr(totalFinancialVariancePaise)}',
+                                  color: totalFinancialVariancePaise == 0
+                                      ? PosTheme.emerald
+                                      : (totalFinancialVariancePaise > 0
+                                          ? PosTheme.sky
+                                          : PosTheme.rose),
+                                ),
+                              ],
+                            ))
                       : null,
                   child: _entries.isEmpty
                       ? const PosEmptyState(
@@ -527,7 +593,9 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                           ),
                                         ),
                                         Text(
-                                          'SKU ${e.sku} · Expected: ${PosFormat.qty(e.expectedQty)} ${e.unit}${e.reservedQty > 0 ? ' · Reserved: ${PosFormat.qty(e.reservedQty)}' : ''}',
+                                          _blindCount
+                                              ? 'SKU ${e.sku} · Blind count (${e.unit})'
+                                              : 'SKU ${e.sku} · Expected: ${PosFormat.qty(e.expectedQty)} ${e.unit}${e.reservedQty > 0 ? ' · Reserved: ${PosFormat.qty(e.reservedQty)}' : ''}',
                                           style: TextStyle(
                                             fontSize: 11.5,
                                             color: PosTheme.mutedInkOf(ctx),
@@ -569,17 +637,49 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                         ),
                                         const SizedBox(width: 10),
                                         SizedBox(
-                                          width: 68,
-                                          child: Text(
-                                            '${v >= 0 ? '+' : ''}${PosFormat.qty(v)}',
-                                            key: ValueKey('cycle-variance-${e.sku}'),
-                                            textAlign: TextAlign.right,
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w900,
-                                              color: vColor,
-                                            ),
-                                          ),
+                                          width: 78,
+                                          child: _blindCount
+                                              ? Text(
+                                                  'Blind',
+                                                  textAlign: TextAlign.right,
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: PosTheme.mutedInkOf(ctx),
+                                                  ),
+                                                )
+                                              : Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.end,
+                                                  children: [
+                                                    Text(
+                                                      '${v >= 0 ? '+' : ''}${PosFormat.qty(v)}',
+                                                      key: ValueKey(
+                                                        'cycle-variance-${e.sku}',
+                                                      ),
+                                                      textAlign: TextAlign.right,
+                                                      style: TextStyle(
+                                                        fontSize: 13,
+                                                        fontWeight: FontWeight.w900,
+                                                        color: vColor,
+                                                      ),
+                                                    ),
+                                                    if (e.unitCostPaise > 0 &&
+                                                        v.abs() > 0.0001)
+                                                      Text(
+                                                        formatSignedInr(
+                                                          e.varianceValuePaise,
+                                                        ),
+                                                        textAlign: TextAlign.right,
+                                                        style: TextStyle(
+                                                          fontSize: 10.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: vColor,
+                                                        ),
+                                                      ),
+                                                  ],
+                                                ),
                                         ),
                                         IconButton(
                                           tooltip: 'Remove line',
@@ -699,10 +799,16 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                 if (lines.isNotEmpty) ...[
                                   const SizedBox(height: 8),
                                   ...lines.take(5).map((ln) {
-                                    final diff = invDouble(ln['variance_qty'] ??
-                                        ln['variance'] ??
-                                        (invDouble(ln['counted_qty']) -
-                                            invDouble(ln['expected_qty'])));
+                                    final expected = invDouble(
+                                      ln['on_hand_qty'] ?? ln['expected_qty'],
+                                    );
+                                    final counted = invDouble(ln['counted_qty']);
+                                    final rawDelta = ln['delta_qty'] ??
+                                        ln['variance_qty'] ??
+                                        ln['variance'];
+                                    final diff = rawDelta != null
+                                        ? invDouble(rawDelta)
+                                        : (counted - expected);
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(vertical: 2),
                                       child: Wrap(
@@ -715,7 +821,7 @@ class _CycleCountsViewState extends State<CycleCountsView> {
                                             style: const TextStyle(fontSize: 12),
                                           ),
                                           Text(
-                                            'Exp ${PosFormat.qty(invDouble(ln['expected_qty']))} → Cnt ${PosFormat.qty(invDouble(ln['counted_qty']))} (${diff >= 0 ? '+' : ''}${PosFormat.qty(diff)})',
+                                            'Exp ${PosFormat.qty(expected)} → Cnt ${PosFormat.qty(counted)} (${diff >= 0 ? '+' : ''}${PosFormat.qty(diff)})',
                                             style: TextStyle(
                                               fontSize: 11.5,
                                               fontWeight: FontWeight.w700,

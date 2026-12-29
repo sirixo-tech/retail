@@ -45,6 +45,7 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
   String _zoneFilter = '';
 
   List<Map<String, dynamic>> _bins = const [];
+  List<Map<String, dynamic>> _unbinnedItems = const [];
   List<Map<String, dynamic>> _putaways = const [];
   List<Map<String, dynamic>> _catalog = const [];
 
@@ -81,7 +82,7 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
     });
     try {
       final results = await Future.wait<dynamic>([
-        widget.api.fetchStoreBins(widget.storeId),
+        widget.api.fetchStoreBinsPayload(widget.storeId),
         widget.api.fetchStorePutaways(widget.storeId),
         widget.api
             .fetchStoreItemsPaginated(widget.storeId, page: 1, perPage: 150)
@@ -95,7 +96,11 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
                 )),
       ]);
       if (!mounted) return;
-      final bins = results[0] as List<Map<String, dynamic>>;
+      final binsRes = results[0] as ({
+        List<Map<String, dynamic>> bins,
+        List<Map<String, dynamic>> unbinnedItems,
+        Map<String, dynamic> summary,
+      });
       final putaways = results[1] as List<Map<String, dynamic>>;
       final catRes = results[2] as ({
         List<Map<String, dynamic>> items,
@@ -107,7 +112,8 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
       });
 
       setState(() {
-        _bins = bins;
+        _bins = binsRes.bins;
+        _unbinnedItems = binsRes.unbinnedItems;
         _putaways = putaways;
         _catalog = catRes.items;
         _loading = false;
@@ -128,21 +134,22 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
     final rackCtrl = TextEditingController(text: 'R1');
     final shelfCtrl = TextEditingController(text: 'S1');
     final codeCtrl = TextEditingController();
+    final maxCapCtrl = TextEditingController();
     bool saving = false;
     String? err;
 
     final done = await PosModal.show<bool>(
       context: context,
       builder: (ctx) => InvModalScope(
-        disposables: [zoneCtrl, aisleCtrl, rackCtrl, shelfCtrl, codeCtrl],
+        disposables: [zoneCtrl, aisleCtrl, rackCtrl, shelfCtrl, codeCtrl, maxCapCtrl],
         child: StatefulBuilder(
           builder: (ctx, setModal) => PosGradientModal(
-            eyebrow: 'STORAGE BIN / RACK',
+            eyebrow: 'RACKS & STORAGE BINS',
             title: 'Create Storage Bin',
             subtitle: widget.storeName,
             icon: Icons.grid_view_rounded,
             maxWidth: 460,
-            maxHeight: 490,
+            maxHeight: 540,
             onClose: saving ? null : () => Navigator.of(ctx).pop(false),
             body: SingleChildScrollView(
               padding: const EdgeInsets.all(18),
@@ -195,6 +202,17 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
                       hintText: 'e.g. ZONE-A-A1-R1-S1',
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('bin-max-capacity-input'),
+                    controller: maxCapCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Max Capacity (Units, Optional)',
+                      hintText: 'e.g. 200',
+                    ),
+                  ),
                   if (err != null) ...[
                     const SizedBox(height: 10),
                     PosErrorBanner(message: err!),
@@ -220,6 +238,14 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
                             setModal(() => err = 'Zone and Bin Code are required.');
                             return;
                           }
+                          final parsedCap = maxCapCtrl.text.trim().isEmpty
+                              ? null
+                              : double.tryParse(maxCapCtrl.text.trim());
+                          if (maxCapCtrl.text.trim().isNotEmpty &&
+                              (parsedCap == null || parsedCap <= 0)) {
+                            setModal(() => err = 'Enter a valid positive max capacity.');
+                            return;
+                          }
                           setModal(() {
                             saving = true;
                             err = null;
@@ -231,6 +257,7 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
                               'rack': rackCtrl.text.trim().isEmpty ? null : rackCtrl.text.trim(),
                               'shelf': shelfCtrl.text.trim().isEmpty ? null : shelfCtrl.text.trim(),
                               'bin_code': codeCtrl.text.trim().toUpperCase(),
+                              'max_capacity_units': ?parsedCap,
                               'status': 'active',
                             });
                             if (ctx.mounted) Navigator.of(ctx).pop(true);
@@ -257,14 +284,468 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
     }
   }
 
-  Future<void> _openPutawayModal({String? preselectedBinId}) async {
+  Future<void> _openEditBinModal(Map<String, dynamic> bin) async {
+    final bid = invStr(bin['id'], fallback: '');
+    final zoneCtrl = TextEditingController(text: invStr(bin['zone'], fallback: ''));
+    final aisleCtrl = TextEditingController(text: invStr(bin['aisle'], fallback: ''));
+    final rackCtrl = TextEditingController(text: invStr(bin['rack'], fallback: ''));
+    final shelfCtrl = TextEditingController(text: invStr(bin['shelf'], fallback: ''));
+    final codeCtrl = TextEditingController(text: invStr(bin['bin_code'], fallback: ''));
+    final existingCap = invDouble(bin['max_capacity_units']);
+    final maxCapCtrl = TextEditingController(
+      text: existingCap > 0 ? PosFormat.qty(existingCap) : '',
+    );
+    String status = invStr(bin['status'], fallback: 'active').toLowerCase();
+    if (status != 'inactive') status = 'active';
+    bool saving = false;
+    String? err;
+
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [zoneCtrl, aisleCtrl, rackCtrl, shelfCtrl, codeCtrl, maxCapCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) => PosGradientModal(
+            eyebrow: 'EDIT STORAGE BIN',
+            title: invStr(bin['bin_code'], fallback: 'Storage Bin'),
+            subtitle: widget.storeName,
+            icon: Icons.edit_outlined,
+            maxWidth: 460,
+            maxHeight: 590,
+            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('edit-bin-zone-input'),
+                          controller: zoneCtrl,
+                          decoration: const InputDecoration(labelText: 'Zone *'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: aisleCtrl,
+                          decoration: const InputDecoration(labelText: 'Aisle'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: rackCtrl,
+                          decoration: const InputDecoration(labelText: 'Rack'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: shelfCtrl,
+                          decoration: const InputDecoration(labelText: 'Shelf'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('edit-bin-code-input'),
+                    controller: codeCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(labelText: 'Bin Code *'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('edit-bin-capacity-input'),
+                          controller: maxCapCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Max Capacity (Units)',
+                            hintText: 'Unlimited if blank',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: status,
+                          decoration: const InputDecoration(labelText: 'Status'),
+                          items: const [
+                            DropdownMenuItem(value: 'active', child: Text('Active')),
+                            DropdownMenuItem(value: 'inactive', child: Text('Inactive')),
+                          ],
+                          onChanged: (v) => setModal(() => status = v ?? 'active'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 10),
+                    PosErrorBanner(message: err!),
+                  ],
+                ],
+              ),
+            ),
+            footer: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  key: const ValueKey('edit-bin-save-btn'),
+                  style: invPrimaryButtonStyle(),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (zoneCtrl.text.trim().isEmpty || codeCtrl.text.trim().isEmpty) {
+                            setModal(() => err = 'Zone and Bin Code are required.');
+                            return;
+                          }
+                          final parsedCap = maxCapCtrl.text.trim().isEmpty
+                              ? null
+                              : double.tryParse(maxCapCtrl.text.trim());
+                          if (maxCapCtrl.text.trim().isNotEmpty &&
+                              (parsedCap == null || parsedCap < 0)) {
+                            setModal(() => err = 'Enter a valid capacity value.');
+                            return;
+                          }
+                          setModal(() {
+                            saving = true;
+                            err = null;
+                          });
+                          try {
+                            await widget.api.updateBin(widget.storeId, bid, {
+                              'zone': zoneCtrl.text.trim(),
+                              'aisle': aisleCtrl.text.trim().isEmpty ? null : aisleCtrl.text.trim(),
+                              'rack': rackCtrl.text.trim().isEmpty ? null : rackCtrl.text.trim(),
+                              'shelf': shelfCtrl.text.trim().isEmpty ? null : shelfCtrl.text.trim(),
+                              'bin_code': codeCtrl.text.trim().toUpperCase(),
+                              'max_capacity_units': parsedCap,
+                              'status': status,
+                            });
+                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setModal(() {
+                                saving = false;
+                                err = humanizePosError(e);
+                              });
+                            }
+                          }
+                        },
+                  child: Text(saving ? 'Saving...' : 'Save Bin'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Storage bin updated.');
+      _load();
+    }
+  }
+
+  Future<void> _openTransferBinModal(Map<String, dynamic> sourceBin) async {
+    final sourceBinId = invStr(sourceBin['id'], fallback: '');
+    final sourceItems = invList(sourceBin['items']);
+    final targetBins = _bins
+        .where((b) => invStr(b['id'], fallback: '') != sourceBinId)
+        .toList();
+    if (sourceItems.isEmpty || targetBins.isEmpty) {
+      PosToast.warning('Need at least one item in this bin and another target bin to re-slot.');
+      return;
+    }
+
+    String selectedItemId = invStr(
+      sourceItems.first['store_item_id'] ?? sourceItems.first['id'],
+      fallback: '',
+    );
+    String targetBinId = invStr(targetBins.first['id'], fallback: '');
+    final qtyCtrl = TextEditingController(
+      text: PosFormat.qty(invDouble(sourceItems.first['qty'])),
+    );
+    final notesCtrl = TextEditingController();
+    bool saving = false;
+    String? err;
+
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [qtyCtrl, notesCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) {
+            final currentLine = sourceItems
+                .where((it) =>
+                    invStr(it['store_item_id'] ?? it['id'], fallback: '') ==
+                    selectedItemId)
+                .firstOrNull;
+            final maxQty = invDouble(currentLine?['qty']);
+            return PosGradientModal(
+              eyebrow: 'MOVE / RE-SLOT STOCK',
+              title: 'Move from ${invStr(sourceBin['bin_code'])}',
+              subtitle: widget.storeName,
+              icon: Icons.swap_horiz_rounded,
+              maxWidth: 480,
+              maxHeight: 500,
+              onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      key: const ValueKey('reslot-item-dropdown'),
+                      isExpanded: true,
+                      initialValue: selectedItemId.isEmpty ? null : selectedItemId,
+                      decoration: const InputDecoration(labelText: 'Item to Move *'),
+                      items: sourceItems
+                          .map((it) => DropdownMenuItem<String>(
+                                value: invStr(
+                                  it['store_item_id'] ?? it['id'],
+                                  fallback: '',
+                                ),
+                                child: Text(
+                                  '${invStr(it['name_override'] ?? it['item_name'], fallback: invStr(it['sku']))} (${PosFormat.qty(invDouble(it['qty']))} in bin)',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) {
+                        setModal(() {
+                          selectedItemId = v ?? '';
+                          final m = sourceItems
+                              .where((it) =>
+                                  invStr(it['store_item_id'] ?? it['id'], fallback: '') ==
+                                  selectedItemId)
+                              .firstOrNull;
+                          if (m != null) {
+                            qtyCtrl.text = PosFormat.qty(invDouble(m['qty']));
+                          }
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: const ValueKey('reslot-target-bin-dropdown'),
+                      isExpanded: true,
+                      initialValue: targetBinId.isEmpty ? null : targetBinId,
+                      decoration: const InputDecoration(labelText: 'Target Bin *'),
+                      items: targetBins
+                          .map((b) => DropdownMenuItem<String>(
+                                value: invStr(b['id'], fallback: ''),
+                                child: Text(
+                                  '${invStr(b['bin_code'])} (Zone ${invStr(b['zone'])})',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ))
+                          .toList(),
+                      onChanged: (v) => setModal(() => targetBinId = v ?? ''),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 130,
+                          child: TextField(
+                            key: const ValueKey('reslot-qty-input'),
+                            controller: qtyCtrl,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            decoration: InputDecoration(
+                              labelText: 'Qty (max ${PosFormat.qty(maxQty)}) *',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: notesCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Notes (Optional)',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (err != null) ...[
+                      const SizedBox(height: 10),
+                      PosErrorBanner(message: err!),
+                    ],
+                  ],
+                ),
+              ),
+              footer: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                    style: invTextButtonStyle(),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    key: const ValueKey('reslot-submit-btn'),
+                    style: invPrimaryButtonStyle(),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                            if (selectedItemId.isEmpty ||
+                                targetBinId.isEmpty ||
+                                q <= 0 ||
+                                q > maxQty + 0.0001) {
+                              setModal(() => err =
+                                  'Enter a quantity between 0 and ${PosFormat.qty(maxQty)} and select a target bin.');
+                              return;
+                            }
+                            setModal(() {
+                              saving = true;
+                              err = null;
+                            });
+                            try {
+                              await widget.api.transferBin(widget.storeId, {
+                                'from_bin_id': sourceBinId,
+                                'to_bin_id': targetBinId,
+                                'store_item_id': selectedItemId,
+                                'qty': q,
+                                if (notesCtrl.text.trim().isNotEmpty)
+                                  'notes': notesCtrl.text.trim(),
+                              });
+                              if (ctx.mounted) Navigator.of(ctx).pop(true);
+                            } catch (e) {
+                              if (ctx.mounted) {
+                                setModal(() {
+                                  saving = false;
+                                  err = humanizePosError(e);
+                                });
+                              }
+                            }
+                          },
+                    icon: const Icon(Icons.swap_horiz_rounded, size: 15),
+                    label: Text(saving ? 'Moving...' : 'Move Stock'),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Stock moved / re-slotted successfully.');
+      _load();
+    }
+  }
+
+  Future<void> _confirmDeleteBin(Map<String, dynamic> bin) async {
+    final bid = invStr(bin['id'], fallback: '');
+    final code = invStr(bin['bin_code'], fallback: 'this bin');
+    final confirmed = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => PosGradientModal(
+        eyebrow: 'DELETE STORAGE BIN',
+        title: 'Delete $code?',
+        subtitle: 'Empty bins can be removed permanently from ${widget.storeName}.',
+        icon: Icons.delete_outline_rounded,
+        maxWidth: 420,
+        maxHeight: 280,
+        onClose: () => Navigator.of(ctx).pop(false),
+        body: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Text(
+            'Delete storage bin $code? If this bin still holds stock, move or re-slot its items first.',
+            style: const TextStyle(fontSize: 13, height: 1.45),
+          ),
+        ),
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              style: invTextButtonStyle(),
+              child: const Text('Cancel'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              key: const ValueKey('delete-bin-confirm-btn'),
+              style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Delete Bin'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.deleteBin(widget.storeId, bid);
+      PosToast.success('Deleted storage bin $code.');
+      _load();
+    } catch (e) {
+      PosToast.error(humanizePosError(e));
+    }
+  }
+
+  Future<void> _openPutawayModal({
+    String? preselectedBinId,
+    String? preselectedItemId,
+    double? preselectedQty,
+  }) async {
     String selectedBinId = (preselectedBinId != null && preselectedBinId.isNotEmpty)
         ? preselectedBinId
         : (_bins.isNotEmpty ? invStr(_bins.first['id'], fallback: '') : '');
     String selectedItemId =
-        _catalog.isNotEmpty ? invStr(_catalog.first['id'], fallback: '') : '';
+        (preselectedItemId != null && preselectedItemId.isNotEmpty)
+            ? preselectedItemId
+            : (_catalog.isNotEmpty ? invStr(_catalog.first['id'], fallback: '') : '');
+    final putawayCatalog = <Map<String, dynamic>>[..._catalog];
+    if (selectedItemId.isNotEmpty &&
+        !putawayCatalog
+            .any((i) => invStr(i['id'], fallback: '') == selectedItemId)) {
+      final unbinnedMatch = _unbinnedItems
+          .where((u) =>
+              invStr(u['store_item_id'] ?? u['id'], fallback: '') ==
+              selectedItemId)
+          .firstOrNull;
+      if (unbinnedMatch != null) {
+        putawayCatalog.insert(0, {
+          'id': selectedItemId,
+          'name': invStr(
+            unbinnedMatch['item_name'] ??
+                unbinnedMatch['name'] ??
+                unbinnedMatch['name_override'],
+            fallback: invStr(unbinnedMatch['sku']),
+          ),
+          'sku': invStr(unbinnedMatch['sku']),
+        });
+      }
+    }
     final scanCtrl = TextEditingController();
-    final qtyCtrl = TextEditingController(text: '1');
+    final qtyCtrl = TextEditingController(
+      text: (preselectedQty != null && preselectedQty > 0)
+          ? PosFormat.qty(preselectedQty)
+          : '1',
+    );
     final notesCtrl = TextEditingController();
     final clientUuid = _uuid.v4();
     bool saving = false;
@@ -369,11 +850,11 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     isExpanded: true,
-                    initialValue: _catalog.any((i) => invStr(i['id'], fallback: '') == selectedItemId)
+                    initialValue: putawayCatalog.any((i) => invStr(i['id'], fallback: '') == selectedItemId)
                         ? selectedItemId
                         : null,
                     decoration: const InputDecoration(labelText: 'Product *'),
-                    items: _catalog
+                    items: putawayCatalog
                         .map((i) => DropdownMenuItem<String>(
                               value: invStr(i['id'], fallback: ''),
                               child: Text(
@@ -508,10 +989,10 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             InvModuleHeader(
-              eyebrow: 'TRANSFERS & FULFILLMENT / STORAGE & PUT-AWAY',
-              title: 'Bins, Racks & Put-Away',
+              eyebrow: 'TRANSFERS & FULFILLMENT / RACKS & STORAGE BINS',
+              title: 'Racks & Storage Bins',
               subtitle:
-                  'Organize zone/aisle/rack/shelf storage bins and execute guided barcode put-aways.',
+                  'Organize racks & storage bins, monitor capacity & unbinned stock, and execute guided put-aways.',
               loading: _loading,
               onRefresh: _load,
               actions: [
@@ -644,98 +1125,261 @@ class _BinsPutawayViewState extends State<BinsPutawayView> {
               invStr(it['name_override'], fallback: '').toLowerCase().contains(q));
     }).toList();
 
+    final unbinnedWidget = _unbinnedItems.isNotEmpty
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: InvSectionCard(
+              key: const ValueKey('unbinned-stock-section'),
+              title: 'Unbinned Stock (${_unbinnedItems.length})',
+              subtitle: 'Received stock not yet placed into a storage bin',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _unbinnedItems.take(25).map((u) {
+                  final itemId = invStr(
+                    u['store_item_id'] ?? u['id'],
+                    fallback: '',
+                  );
+                  final itemName = invStr(
+                    u['item_name'] ?? u['name'] ?? u['name_override'] ?? u['sku'],
+                    fallback: 'Item',
+                  );
+                  final sku = invStr(u['sku'], fallback: '');
+                  final onHand = invDouble(u['on_hand']);
+                  final binned = invDouble(u['binned_qty']);
+                  final unbinned = u['unbinned_qty'] != null
+                      ? invDouble(u['unbinned_qty'])
+                      : (onHand - binned).clamp(0.0, onHand);
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: PosTheme.mutedSurfaceOf(context),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: PosTheme.borderOf(context)),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                itemName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                '${sku.isNotEmpty ? '$sku · ' : ''}On Hand ${PosFormat.qty(onHand)} · Binned ${PosFormat.qty(binned)} · Unbinned ${PosFormat.qty(unbinned)}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: PosTheme.mutedInkOf(context),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (_canPutaway && _bins.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            key: ValueKey('unbinned-putaway-btn-$itemId'),
+                            onPressed: () => _openPutawayModal(
+                              preselectedItemId: itemId,
+                              preselectedQty: unbinned,
+                            ),
+                            style: invOutlinedButtonStyle(),
+                            icon: const Icon(Icons.add_rounded, size: 14),
+                            label: const Text('+ Putaway'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
+
     if (filtered.isEmpty) {
-      return PosEmptyState(
-        icon: Icons.grid_view_outlined,
-        title: _bins.isEmpty
-            ? 'No bins configured at ${widget.storeName}'
-            : 'No bins match your filter',
-        subtitle: 'Create zone/aisle/rack/shelf bin codes to track put-away locations.',
-        action: _bins.isEmpty
-            ? ElevatedButton.icon(
-                onPressed: _openCreateBinModal,
-                style: invPrimaryButtonStyle(),
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('Create First Bin'),
-              )
-            : null,
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          unbinnedWidget,
+          PosEmptyState(
+            icon: Icons.grid_view_outlined,
+            title: _bins.isEmpty
+                ? 'No bins configured at ${widget.storeName}'
+                : 'No bins match your filter',
+            subtitle: 'Create zone/aisle/rack/shelf bin codes to track put-away locations.',
+            action: _bins.isEmpty
+                ? ElevatedButton.icon(
+                    onPressed: _openCreateBinModal,
+                    style: invPrimaryButtonStyle(),
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('Create First Bin'),
+                  )
+                : null,
+          ),
+        ],
       );
     }
 
-    return LayoutBuilder(
-      builder: (ctx, box) {
-        final cardW = invResponsiveCardWidth(box.maxWidth);
-        return Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: filtered.map((b) {
-            final bid = invStr(b['id'], fallback: '');
-            final items = invList(b['items']);
-            final path = [b['zone'], b['aisle'], b['rack'], b['shelf']]
-                .where((e) => e != null && e.toString().trim().isNotEmpty)
-                .join(' / ');
-            return Container(
-              width: cardW,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: PosTheme.surfaceOf(ctx),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(color: PosTheme.borderOf(ctx)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        unbinnedWidget,
+        LayoutBuilder(
+          builder: (ctx, box) {
+            final cardW = invResponsiveCardWidth(box.maxWidth);
+            return Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: filtered.map((b) {
+                final bid = invStr(b['id'], fallback: '');
+                final items = invList(b['items']);
+                final totalQty = invDouble(b['total_qty']);
+                final maxCap = invDouble(b['max_capacity_units']);
+                final capRatio = maxCap > 0 ? (totalQty / maxCap).clamp(0.0, 1.0) : 0.0;
+                final capColor = capRatio >= 0.9
+                    ? PosTheme.rose
+                    : (capRatio >= 0.7 ? PosTheme.amber : PosTheme.emerald);
+                final path = [b['zone'], b['aisle'], b['rack'], b['shelf']]
+                    .where((e) => e != null && e.toString().trim().isNotEmpty)
+                    .join(' / ');
+                return Container(
+                  width: cardW,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: PosTheme.surfaceOf(ctx),
+                    borderRadius: BorderRadius.circular(15),
+                    border: Border.all(color: PosTheme.borderOf(ctx)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: Text(
-                          invStr(b['bin_code']),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              invStr(b['bin_code']),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w900),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          InvStatusPill(label: invStr(b['status'], fallback: 'active')),
+                        ],
                       ),
-                      const SizedBox(width: 6),
-                      InvStatusPill(label: invStr(b['status'], fallback: 'active')),
+                      const SizedBox(height: 3),
+                      Text(
+                        path.isEmpty ? 'General storage' : path,
+                        style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(ctx)),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '${PosFormat.qty(totalQty)} units · ${items.length} SKU(s)',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                      ),
+                      if (maxCap > 0) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Capacity ${PosFormat.qty(totalQty)} / ${PosFormat.qty(maxCap)}',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: PosTheme.mutedInkOf(ctx),
+                              ),
+                            ),
+                            Text(
+                              '${(capRatio * 100).round()}%',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                                color: capColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        ClipRRect(
+                          key: ValueKey('bin-capacity-bar-$bid'),
+                          borderRadius: BorderRadius.circular(99),
+                          child: LinearProgressIndicator(
+                            value: capRatio,
+                            minHeight: 6,
+                            backgroundColor: PosTheme.borderOf(ctx),
+                            color: capColor,
+                          ),
+                        ),
+                      ],
+                      if (items.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        ...items.take(3).map((it) => Text(
+                              '• ${invStr(it['name_override'], fallback: invStr(it['sku']))}: ${PosFormat.qty(invDouble(it['qty']))}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(ctx)),
+                            )),
+                      ],
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          if (_canPutaway)
+                            OutlinedButton.icon(
+                              onPressed: () => _openPutawayModal(preselectedBinId: bid),
+                              style: invOutlinedButtonStyle(),
+                              icon: const Icon(Icons.add_rounded, size: 14),
+                              label: const Text('+ Putaway here'),
+                            ),
+                          if ((_canPutaway || _canBins) &&
+                              items.isNotEmpty &&
+                              _bins.length > 1)
+                            OutlinedButton.icon(
+                              key: ValueKey('bin-transfer-btn-$bid'),
+                              onPressed: () => _openTransferBinModal(b),
+                              style: invOutlinedButtonStyle(foregroundColor: PosTheme.sky),
+                              icon: const Icon(Icons.swap_horiz_rounded, size: 14),
+                              label: const Text('Move / Re-Slot'),
+                            ),
+                          if (_canBins)
+                            OutlinedButton.icon(
+                              key: ValueKey('bin-edit-btn-$bid'),
+                              onPressed: () => _openEditBinModal(b),
+                              style: invOutlinedButtonStyle(),
+                              icon: const Icon(Icons.edit_outlined, size: 14),
+                              label: const Text('Edit'),
+                            ),
+                          if (_canBins)
+                            OutlinedButton.icon(
+                              key: ValueKey('bin-delete-btn-$bid'),
+                              onPressed: () => _confirmDeleteBin(b),
+                              style: invOutlinedButtonStyle(foregroundColor: PosTheme.rose),
+                              icon: const Icon(Icons.delete_outline_rounded, size: 14),
+                              label: const Text('Delete'),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    path.isEmpty ? 'General storage' : path,
-                    style: TextStyle(fontSize: 11.5, color: PosTheme.mutedInkOf(ctx)),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${PosFormat.qty(invDouble(b['total_qty']))} units · ${items.length} SKU(s)',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                  ),
-                  if (items.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    ...items.take(3).map((it) => Text(
-                          '• ${invStr(it['name_override'], fallback: invStr(it['sku']))}: ${PosFormat.qty(invDouble(it['qty']))}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, color: PosTheme.mutedInkOf(ctx)),
-                        )),
-                  ],
-                  if (_canPutaway) ...[
-                    const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: OutlinedButton.icon(
-                        onPressed: () => _openPutawayModal(preselectedBinId: bid),
-                        style: invOutlinedButtonStyle(),
-                        icon: const Icon(Icons.add_rounded, size: 14),
-                        label: const Text('+ Putaway here'),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+                );
+              }).toList(),
             );
-          }).toList(),
-        );
-      },
+          },
+        ),
+      ],
     );
   }
 

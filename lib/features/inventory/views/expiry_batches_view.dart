@@ -43,7 +43,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     ('warning_30d', '8–30d', PosTheme.amber),
     ('upcoming_90d', '31–90d', PosTheme.sky),
     ('healthy', 'Healthy', PosTheme.emerald),
-    ('recalled', 'Recalled', PosTheme.rose),
+    ('recalled', 'Quarantined', PosTheme.rose),
   ];
 
   final TextEditingController _searchCtrl = TextEditingController();
@@ -136,7 +136,10 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
       });
 
       final rawRows = invList(expiryRes['rows'] ?? expiryRes['batches'] ?? expiryRes['data']);
-      final rawRec = invList(expiryRes['recalled_batches']);
+      final rawRec = [
+        ...invList(expiryRes['recalled_batches']),
+        ...invList(expiryRes['quarantined_batches']),
+      ];
       final active = <Map<String, dynamic>>[];
       final recalledById = <String, Map<String, dynamic>>{};
 
@@ -147,11 +150,12 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
       for (final r in rawRows) {
         final m = _normalizeBatch(r);
         final st = invStr(m['status'], fallback: '');
-        if (st == 'recalled') {
-          recalledById[invStr(m['id'], fallback: '')] = m;
+        if (st == 'recalled' || st == 'quarantined') {
+          recalledById[invStr(m['id'], fallback: '')] =
+              _normalizeBatch(r, forceRecalled: true);
           continue;
         }
-        if (st == 'depleted' || st == 'written_off' || st == 'quarantined') continue;
+        if (st == 'depleted' || st == 'written_off') continue;
         if (invDouble(m['qty_remaining']) <= 0.0001) continue;
         active.add(m);
       }
@@ -767,6 +771,307 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
     }
   }
 
+  Future<void> _confirmMarkExpired(Map<String, dynamic> batch) async {
+    final batchNo = invStr(batch['batch_number'], fallback: 'BATCH');
+    final confirmed = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => PosGradientModal(
+        eyebrow: 'MARK BATCH EXPIRED',
+        title: 'Mark $batchNo as Expired?',
+        subtitle: '${invStr(batch['product_name'])} · Immediately blocks POS sale of this lot',
+        icon: Icons.event_busy_rounded,
+        maxWidth: 420,
+        maxHeight: 280,
+        onClose: () => Navigator.of(ctx).pop(false),
+        body: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Text(
+            'Mark batch $batchNo (${PosFormat.qty(invDouble(batch['qty_remaining']))} units) as expired? Cashiers will no longer be able to bill from this lot.',
+            style: const TextStyle(fontSize: 13, height: 1.45),
+          ),
+        ),
+        footer: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              style: invTextButtonStyle(),
+              child: const Text('Cancel'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              key: const ValueKey('mark-expired-confirm-btn'),
+              style: invPrimaryButtonStyle(backgroundColor: PosTheme.rose),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Mark Expired'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await widget.api.markExpiredBatches(batchId: invStr(batch['id'], fallback: ''));
+      PosToast.warning('Batch $batchNo marked as expired.');
+      _load();
+    } catch (e) {
+      PosToast.error(humanizePosError(e));
+    }
+  }
+
+  Future<void> _openEditBatchModal(Map<String, dynamic> batch) async {
+    final batchCtrl = TextEditingController(text: invStr(batch['batch_number'], fallback: ''));
+    final mfgRaw = invStr(batch['manufacturing_date'], fallback: '');
+    final expRaw = invStr(batch['expiry_date'], fallback: '');
+    final mfgCtrl = TextEditingController(
+      text: mfgRaw.length >= 10 ? mfgRaw.substring(0, 10) : mfgRaw,
+    );
+    final expCtrl = TextEditingController(
+      text: expRaw.length >= 10 ? expRaw.substring(0, 10) : expRaw,
+    );
+    final costPaise = invInt(batch['cost_paise'] ?? batch['unit_cost_paise']);
+    final costCtrl = TextEditingController(
+      text: costPaise > 0 ? invRupeesFromPaise(costPaise) : '',
+    );
+    final notesCtrl = TextEditingController(text: invStr(batch['notes'], fallback: ''));
+    bool saving = false;
+    String? err;
+
+    final saved = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [batchCtrl, mfgCtrl, expCtrl, costCtrl, notesCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) => PosGradientModal(
+            eyebrow: 'EDIT STOCK BATCH',
+            title: invStr(batch['product_name'], fallback: 'Edit Batch'),
+            subtitle: 'Batch ${invStr(batch['batch_number'])} · Qty ${PosFormat.qty(invDouble(batch['qty_remaining']))}',
+            icon: Icons.edit_outlined,
+            maxWidth: 480,
+            maxHeight: 570,
+            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    key: const ValueKey('edit-batch-number-input'),
+                    controller: batchCtrl,
+                    decoration: const InputDecoration(labelText: 'Batch / Lot Number *'),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('edit-batch-mfg-input'),
+                          controller: mfgCtrl,
+                          readOnly: true,
+                          onTap: () async {
+                            final d = await pickInvDateIso(context, initialIso: mfgCtrl.text);
+                            if (d != null) setModal(() => mfgCtrl.text = d);
+                          },
+                          decoration: const InputDecoration(
+                            labelText: 'Mfg Date',
+                            hintText: 'YYYY-MM-DD',
+                            suffixIcon: Icon(Icons.calendar_today_outlined, size: 16),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          key: const ValueKey('edit-batch-exp-input'),
+                          controller: expCtrl,
+                          readOnly: true,
+                          onTap: () async {
+                            final d = await pickInvDateIso(context, initialIso: expCtrl.text);
+                            if (d != null) setModal(() => expCtrl.text = d);
+                          },
+                          decoration: const InputDecoration(
+                            labelText: 'Expiry Date',
+                            hintText: 'YYYY-MM-DD',
+                            suffixIcon: Icon(Icons.event_busy_outlined, size: 16),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('edit-batch-cost-input'),
+                    controller: costCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Unit Cost (₹)',
+                      prefixText: '₹ ',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('edit-batch-notes-input'),
+                    controller: notesCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: 'Notes (Optional)'),
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 10),
+                    PosErrorBanner(message: err!),
+                  ],
+                ],
+              ),
+            ),
+            footer: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  key: const ValueKey('edit-batch-save-btn'),
+                  style: invPrimaryButtonStyle(),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (batchCtrl.text.trim().isEmpty) {
+                            setModal(() => err = 'Batch / Lot Number is required.');
+                            return;
+                          }
+                          setModal(() {
+                            saving = true;
+                            err = null;
+                          });
+                          try {
+                            await widget.api.updateBatch(
+                              invStr(batch['id'], fallback: ''),
+                              {
+                                'batch_number': batchCtrl.text.trim(),
+                                if (mfgCtrl.text.trim().isNotEmpty)
+                                  'manufacturing_date': mfgCtrl.text.trim(),
+                                if (expCtrl.text.trim().isNotEmpty)
+                                  'expiry_date': expCtrl.text.trim(),
+                                if (costCtrl.text.trim().isNotEmpty)
+                                  'cost_paise': invPaiseFromRupees(costCtrl.text),
+                                if (notesCtrl.text.trim().isNotEmpty)
+                                  'notes': notesCtrl.text.trim(),
+                              },
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setModal(() {
+                                saving = false;
+                                err = humanizePosError(e);
+                              });
+                            }
+                          }
+                        },
+                  child: Text(saving ? 'Saving...' : 'Save Batch'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (saved == true) {
+      PosToast.success('Batch ${batchCtrl.text.trim()} updated.');
+      _load();
+    }
+  }
+
+  Future<void> _openUnrecallModal(Map<String, dynamic> batch) async {
+    final reasonCtrl = TextEditingController(text: 'Cleared by QA inspection');
+    bool saving = false;
+    String? err;
+    final done = await PosModal.show<bool>(
+      context: context,
+      builder: (ctx) => InvModalScope(
+        disposables: [reasonCtrl],
+        child: StatefulBuilder(
+          builder: (ctx, setModal) => PosGradientModal(
+            eyebrow: 'RELEASE QUARANTINE / UN-RECALL',
+            title: 'Release ${invStr(batch['batch_number'])}',
+            subtitle: '${invStr(batch['product_name'])} · Restores batch to active sellable FEFO stock',
+            icon: Icons.verified_user_outlined,
+            maxWidth: 440,
+            maxHeight: 360,
+            onClose: saving ? null : () => Navigator.of(ctx).pop(false),
+            body: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    key: const ValueKey('unrecall-reason-input'),
+                    controller: reasonCtrl,
+                    maxLines: 2,
+                    decoration: const InputDecoration(labelText: 'Release Reason *'),
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 10),
+                    PosErrorBanner(message: err!),
+                  ],
+                ],
+              ),
+            ),
+            footer: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.of(ctx).pop(false),
+                  style: invTextButtonStyle(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  key: const ValueKey('unrecall-confirm-btn'),
+                  style: invPrimaryButtonStyle(backgroundColor: PosTheme.emerald),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          if (reasonCtrl.text.trim().isEmpty) {
+                            setModal(() => err = 'Enter a release reason.');
+                            return;
+                          }
+                          setModal(() {
+                            saving = true;
+                            err = null;
+                          });
+                          try {
+                            await widget.api.unrecallBatch(
+                              invStr(batch['id'], fallback: ''),
+                              reasonCtrl.text.trim(),
+                            );
+                            if (ctx.mounted) Navigator.of(ctx).pop(true);
+                          } catch (e) {
+                            if (ctx.mounted) {
+                              setModal(() {
+                                saving = false;
+                                err = humanizePosError(e);
+                              });
+                            }
+                          }
+                        },
+                  child: Text(saving ? 'Releasing...' : 'Release Quarantine'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (done == true) {
+      PosToast.success('Batch ${invStr(batch['batch_number'])} released from quarantine.');
+      _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_error != null && _batches.isEmpty && _recalled.isEmpty) {
@@ -887,7 +1192,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                   tone: PosKpiTone.sky,
                 ),
                 PosKpiTile(
-                  label: 'Recalled Lots',
+                  label: 'Quarantined Lots',
                   value: '${countFor('recalled')}',
                   icon: Icons.gpp_bad_outlined,
                   tone: countFor('recalled') > 0 ? PosKpiTone.rose : PosKpiTone.violet,
@@ -924,7 +1229,7 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                       );
                     }
                     return InvFullWidthDataTable(
-                      minTableWidth: 960,
+                      minTableWidth: 1180,
                       columns: const [
                         DataColumn(label: Text('FEFO RANK')),
                         DataColumn(label: Text('PRODUCT & SKU')),
@@ -1044,10 +1349,26 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     OutlinedButton(
+                      key: ValueKey('expiry-edit-btn-${invStr(b['batch_number'])}'),
+                      onPressed: () => _openEditBatchModal(b),
+                      style: invOutlinedButtonStyle(),
+                      child: const Text('Edit'),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton(
                       onPressed: () => _openMarkdownModal(b),
                       style: invOutlinedButtonStyle(),
                       child: const Text('Markdown'),
                     ),
+                    if (invStr(b['status'], fallback: '').toLowerCase() != 'expired') ...[
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        key: ValueKey('expiry-mark-expired-btn-${invStr(b['batch_number'])}'),
+                        onPressed: () => _confirmMarkExpired(b),
+                        style: invOutlinedButtonStyle(foregroundColor: PosTheme.rose),
+                        child: const Text('Mark Expired'),
+                      ),
+                    ],
                     const SizedBox(width: 6),
                     OutlinedButton(
                       onPressed: () => _openRecallModal(b),
@@ -1063,10 +1384,35 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                     ),
                   ],
                 )
-              : Text(
-                  isRecalled ? invStr(b['recall_reason'], fallback: 'Recalled') : 'View only',
-                  style: TextStyle(fontSize: 11.5, color: isRecalled ? PosTheme.rose : PosTheme.mutedInkOf(context)),
-                ),
+              : (_canAdjust && isRecalled
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (invStr(b['recall_reason'], fallback: '').isNotEmpty) ...[
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 160),
+                            child: Text(
+                              invStr(b['recall_reason']),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11, color: PosTheme.rose),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        ElevatedButton.icon(
+                          key: ValueKey('expiry-unrecall-btn-${invStr(b['batch_number'])}'),
+                          onPressed: () => _openUnrecallModal(b),
+                          style: invPrimaryButtonStyle(backgroundColor: PosTheme.emerald),
+                          icon: const Icon(Icons.lock_open_rounded, size: 14),
+                          label: const Text('Release Quarantine'),
+                        ),
+                      ],
+                    )
+                  : Text(
+                      isRecalled ? invStr(b['recall_reason'], fallback: 'Quarantined') : 'View only',
+                      style: TextStyle(fontSize: 11.5, color: isRecalled ? PosTheme.rose : PosTheme.mutedInkOf(context)),
+                    )),
         ),
       ],
     );
@@ -1146,11 +1492,26 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
               runSpacing: 6,
               children: [
                 OutlinedButton.icon(
+                  key: ValueKey('expiry-edit-btn-${invStr(b['batch_number'])}'),
+                  onPressed: () => _openEditBatchModal(b),
+                  style: invOutlinedButtonStyle(),
+                  icon: const Icon(Icons.edit_outlined, size: 14),
+                  label: const Text('Edit'),
+                ),
+                OutlinedButton.icon(
                   onPressed: () => _openMarkdownModal(b),
                   style: invOutlinedButtonStyle(),
                   icon: const Icon(Icons.percent_rounded, size: 14),
                   label: const Text('Markdown'),
                 ),
+                if (invStr(b['status'], fallback: '').toLowerCase() != 'expired')
+                  OutlinedButton.icon(
+                    key: ValueKey('expiry-mark-expired-btn-${invStr(b['batch_number'])}'),
+                    onPressed: () => _confirmMarkExpired(b),
+                    style: invOutlinedButtonStyle(foregroundColor: PosTheme.rose),
+                    icon: const Icon(Icons.event_busy_outlined, size: 14, color: PosTheme.rose),
+                    label: const Text('Mark Expired'),
+                  ),
                 OutlinedButton.icon(
                   onPressed: () => _openRecallModal(b),
                   style: invOutlinedButtonStyle(foregroundColor: PosTheme.amber),
@@ -1165,6 +1526,18 @@ class _ExpiryBatchesViewState extends State<ExpiryBatchesView> {
                   label: const Text('Write Off'),
                 ),
               ],
+            ),
+          ] else if (_canAdjust && isRecalled) ...[
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: ElevatedButton.icon(
+                key: ValueKey('expiry-unrecall-btn-${invStr(b['batch_number'])}'),
+                style: invPrimaryButtonStyle(backgroundColor: PosTheme.emerald),
+                onPressed: () => _openUnrecallModal(b),
+                icon: const Icon(Icons.lock_open_rounded, size: 14),
+                label: const Text('Release Quarantine'),
+              ),
             ),
           ],
         ],
