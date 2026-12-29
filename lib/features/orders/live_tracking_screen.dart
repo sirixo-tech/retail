@@ -1099,8 +1099,8 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen>
                     ),
                   ),
 
-                  // Placed-order Store Support cancellation guidance (F-45 — no self-cancel)
-                  if (track.isPlaced) ...[
+                  // Pre-packing Store Support cancellation guidance (`placed` or auto-confirmed `accepted`, F-45 — no self-cancel)
+                  if (track.canContactCancelSupport) ...[
                     const SizedBox(height: 12),
                     Material(
                       color: taza.surface,

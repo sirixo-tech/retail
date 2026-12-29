@@ -1339,6 +1339,11 @@ class DioUserApiClient implements UserApiClient {
         {
           ...orderMap,
           'store_slug': orderMap['store_slug'] ?? slug,
+          if (orderMap['delivery_otp'] == null && map['delivery_otp'] != null)
+            'delivery_otp': map['delivery_otp'],
+          if (orderMap['delivery_otp_hint'] == null &&
+              map['delivery_otp_hint'] != null)
+            'delivery_otp_hint': map['delivery_otp_hint'],
         },
         baseUrl: _baseUrl,
       );

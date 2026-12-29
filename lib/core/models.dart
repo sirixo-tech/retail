@@ -3081,6 +3081,15 @@ class OrderSummary {
 
   bool get isPlaced => status.trim().toLowerCase() == 'placed';
 
+  bool get isAccepted {
+    final s = status.trim().toLowerCase();
+    return s == 'accepted' || s == 'confirmed';
+  }
+
+  /// True while the order is awaiting store packing (`placed` or auto-confirmed `accepted`)
+  /// so shoppers see the Store Support cancellation guidance cleanly.
+  bool get canContactCancelSupport => isPlaced || isAccepted;
+
   bool get hasReturn => returnStatus != null && returnStatus!.isNotEmpty;
 
   DateTime? get createdAtDateTime => parseServerDateTime(createdAt);
@@ -3466,6 +3475,11 @@ class LiveOrderTrack {
       isOrderStatusCancelledOrFailed(status, deliveryStatus: deliveryStatus);
   bool get isPaid => isPaymentStatusPaid(paymentStatus);
   bool get isPlaced => status.trim().toLowerCase() == 'placed';
+  bool get isAccepted {
+    final s = status.trim().toLowerCase();
+    return s == 'accepted' || s == 'confirmed';
+  }
+  bool get canContactCancelSupport => isPlaced || isAccepted;
 
   bool get shouldUseMaskedCalling =>
       maskedCallingEnabled ||

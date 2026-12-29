@@ -350,8 +350,9 @@ class _OrdersHubScreenState extends State<OrdersHubScreen> {
                                 ),
                               ),
                             ),
-                            onCancelSupport: activeOrders[idx].isPlaced
-                                ? () => showStoreSupportSheet(
+                            onCancelSupport:
+                                activeOrders[idx].canContactCancelSupport
+                                    ? () => showStoreSupportSheet(
                                       context,
                                       storeSlug: activeOrders[idx].storeSlug,
                                       initialOrderNumber:
