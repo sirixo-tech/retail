@@ -12,6 +12,7 @@ use App\Modules\Inventory\Models\TimeSlot;
 use App\Modules\Inventory\Services\ComboStockService;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Marketing\Services\MarketingDispatchService;
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Models\OrderFulfillment;
@@ -26,6 +27,7 @@ use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Promotions\Services\GiftCardService;
 use App\Modules\Promotions\Services\PromotionEngineService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Services\StoreAvailabilityService;
 use App\Modules\Warehouse\Services\FulfillmentWarehouseResolver;
@@ -609,7 +611,10 @@ class PlaceOrder
             }
 
             $isPrepaid = in_array($resolvedPaymentMethod, GatewayController::PREPAID, true);
-            $initialPaymentStatus = 'unpaid';
+            $isZeroTotalPrepaid = $isPrepaid && $finalTotal <= 0;
+            $needsGatewayPayment = $isPrepaid && ! $isZeroTotalPrepaid;
+            $initialPaymentStatus = $isZeroTotalPrepaid ? 'captured' : 'unpaid';
+            $openingStatus = $this->openingStatus($store, $needsGatewayPayment, $addressData, $isZeroTotalPrepaid);
 
             $deliveryPromise = app(DeliveryPromiseService::class)
                 ->computeForOrder($store, $deliverySlotDate, $snapshotArray['delivery_slot'] ?? null);
@@ -662,7 +667,7 @@ class PlaceOrder
                 'number' => $orderNumber,
                 'token_number' => $tokenNumber,
                 'packing_status' => 'new',
-                'status' => $this->openingStatus($store, $isPrepaid, $addressData, false),
+                'status' => $openingStatus,
                 'fulfillment' => $fulfillment,
                 'customer_name' => $name,
                 'customer_phone' => $phone,
@@ -714,7 +719,7 @@ class PlaceOrder
             if (Schema::hasColumn('orders', 'loyalty_points_redeemed')) {
                 $orderInsert['loyalty_points_redeemed'] = $redeemPoints;
             }
-            if (Schema::hasColumn('orders', 'payment_expires_at') && $isPrepaid) {
+            if (Schema::hasColumn('orders', 'payment_expires_at') && $needsGatewayPayment) {
                 $orderInsert['payment_expires_at'] = now()->addMinutes(15);
             }
             if (Schema::hasColumn('orders', 'promo_discount_paise')) {
@@ -746,7 +751,7 @@ class PlaceOrder
                     'customer_id' => $authenticatedCustomerId,
                     'customer_phone' => substr(preg_replace('/\D+/', '', $phone) ?? '', -10) ?: null,
                     'discount_paise' => (int) $couponApplied['discount_paise'],
-                    'status' => $isPrepaid ? 'reserved' : 'applied',
+                    'status' => $needsGatewayPayment ? 'reserved' : 'applied',
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
@@ -770,7 +775,7 @@ class PlaceOrder
                         'store_id' => $legSpec['store_id'],
                         'fulfillment_number' => $legSpec['fulfillment_number'],
                         'leg_index' => $legSpec['leg_index'],
-                        'status' => $orderInsert['status'] === 'awaiting_payment' ? 'awaiting_payment' : 'placed',
+                        'status' => $orderInsert['status'],
                         'subtotal_paise' => $legSpec['subtotal_paise'],
                         'tax_paise' => $legSpec['tax_paise'],
                         'total_paise' => $legSpec['total_paise'],
@@ -1016,15 +1021,39 @@ class PlaceOrder
                 if (Schema::hasColumn('orders', 'gift_card_discount_paise')) {
                     $gcOrderUpdate['gift_card_discount_paise'] = $giftCardRedeemedPaise;
                 }
+                $previousStatusBeforeGc = (string) ($orderInsert['status'] ?? 'awaiting_payment');
+                $gcNextStatus = null;
                 if ($giftCardRedeemedPaise >= $finalTotal) {
                     $isFullyPaidByGiftCard = true;
+                    $gcNextStatus = $this->openingStatus($store, false, $addressData, true);
                     $gcOrderUpdate['payment_status'] = 'captured';
                     if (Schema::hasColumn('orders', 'payment_expires_at')) {
                         $gcOrderUpdate['payment_expires_at'] = null;
                     }
-                    $gcOrderUpdate['status'] = $this->openingStatus($store, false, $addressData, true);
+                    $gcOrderUpdate['status'] = $gcNextStatus;
                 }
                 DB::table('orders')->where('id', $orderId)->update($gcOrderUpdate);
+                if ($isFullyPaidByGiftCard && $gcNextStatus !== null) {
+                    if ($isSplitOrder && Schema::hasTable('order_fulfillments')) {
+                        DB::table('order_fulfillments')
+                            ->where('order_id', $orderId)
+                            ->update([
+                                'status' => $gcNextStatus,
+                                'updated_at' => now(),
+                            ]);
+                    }
+                    if ($gcNextStatus !== $previousStatusBeforeGc) {
+                        $this->event(
+                            $orderId,
+                            $previousStatusBeforeGc,
+                            $gcNextStatus,
+                            null,
+                            $gcNextStatus === 'accepted'
+                                ? '100% Gift card payment captured — auto-confirmed'
+                                : '100% Gift card payment captured — awaiting store confirmation',
+                        );
+                    }
+                }
                 if ($isFullyPaidByGiftCard && $appliedCouponId !== null && Schema::hasTable('coupon_redemptions')) {
                     DB::table('coupon_redemptions')
                         ->where('order_id', $orderId)
@@ -1035,7 +1064,7 @@ class PlaceOrder
             }
 
             if (
-                $isFullyPaidByGiftCard
+                ($isFullyPaidByGiftCard || $isZeroTotalPrepaid)
                 && $created
                 && (string) $created->status === 'accepted'
                 && empty($created->sale_id)
@@ -1045,7 +1074,7 @@ class PlaceOrder
                 $created = DB::table('orders')->where('id', $orderId)->first();
             }
 
-            $isAwaitingPayment = $isPrepaid && ! $isFullyPaidByGiftCard;
+            $isAwaitingPayment = $needsGatewayPayment && ! $isFullyPaidByGiftCard;
             $isOfflinePostpaid = in_array($resolvedPaymentMethod, ['cod', 'pay_at_store'], true) && ! $isFullyPaidByGiftCard;
             $creditEarnNow = ! $isAwaitingPayment && ! $isOfflinePostpaid;
 
@@ -1203,7 +1232,7 @@ class PlaceOrder
             }
         }
 
-        if ($source !== 'kiosk' && ! in_array($paymentMethod, GatewayController::PREPAID, true)) {
+        if ($source !== 'kiosk' && empty($placed['is_prepaid'])) {
             if ($isSplitOrderPlaced) {
                 $this->dispatchSplitOrderPrints(
                     originStore: $store,
@@ -1465,7 +1494,7 @@ class PlaceOrder
      */
     private function openingStatus(Store $store, bool $isPrepaid, ?array $addressData, bool $isPaidImmediately = false): string
     {
-        if ($isPrepaid) {
+        if ($isPrepaid && ! $isPaidImmediately) {
             return 'awaiting_payment';
         }
         $source = is_array($addressData) ? (string) ($addressData['order_source'] ?? '') : '';
@@ -1473,12 +1502,12 @@ class PlaceOrder
             return 'accepted';
         }
 
-        // Captured instant payments (e.g. 100% Gift Card paid prepaid orders) follow prepaid auto-confirm rules.
-        if ($isPaidImmediately && (($store->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true)) {
+        // Q1 Option B: When orderAutoConfirm is ON, BOTH Prepaid (after capture / 100% GC / ₹0)
+        // AND COD / pay_at_store online orders open directly as 'accepted'.
+        if (($store->settings['online_store']['basics']['orderAutoConfirm'] ?? false) === true) {
             return 'accepted';
         }
 
-        // Online COD / pay_at_store orders MUST ALWAYS open as 'placed' even if orderAutoConfirm is true.
         return 'placed';
     }
 
@@ -1504,6 +1533,7 @@ class PlaceOrder
                 true,
             );
             $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+            $this->publishOrderRealtimeUpdate($tenantId, $freshOrder ?? $preOrder, 'expired');
 
             return $this->present($freshOrder ?? $preOrder);
         }
@@ -1524,6 +1554,7 @@ class PlaceOrder
                 'refund' => true,
             ]);
             $freshOrder = DB::table('orders')->where('id', $orderId)->first();
+            $this->publishOrderRealtimeUpdate($tenantId, $freshOrder ?? $preOrder, $to);
 
             return array_merge(
                 $this->present($freshOrder ?? $preOrder),
@@ -1835,7 +1866,59 @@ class PlaceOrder
             // Non-blocking notification dispatch
         }
 
+        try {
+            $this->publishOrderRealtimeUpdate($tenantId, $freshOrder, $to, $reason);
+            if ($to === 'delivery_failed') {
+                $cleanNote = ($reason !== null && trim($reason) !== '') ? trim($reason) : null;
+                $driverLabel = ! empty($freshOrder->delivery_staff_name) ? "Driver {$freshOrder->delivery_staff_name}" : 'Delivery attempt';
+                InAppNotificationService::dispatch(
+                    tenantId: $tenantId,
+                    category: 'delivery',
+                    eventKey: 'delivery.failed',
+                    title: "Delivery Failed: Order #{$freshOrder->number}",
+                    body: "{$driverLabel} marked order #{$freshOrder->number} as failed".($cleanNote !== null ? ": {$cleanNote}" : '.'),
+                    actionUrl: '/delivery-desk',
+                    meta: [
+                        'order_id' => (string) $freshOrder->id,
+                        'order_number' => (string) $freshOrder->number,
+                        'store_id' => (string) ($freshOrder->allocated_store_id ?: $freshOrder->store_id),
+                        'reason' => $cleanNote,
+                    ],
+                    storeId: (string) ($freshOrder->allocated_store_id ?: $freshOrder->store_id),
+                    audience: 'staff',
+                );
+            }
+        } catch (\Throwable) {
+        }
+
         return $payload;
+    }
+
+    private function publishOrderRealtimeUpdate(string $tenantId, object $order, string $toStatus, ?string $note = null): void
+    {
+        $storeId = (string) ($order->allocated_store_id ?: $order->store_id);
+        $eventPayload = [
+            'order_id' => (string) $order->id,
+            'order_number' => (string) ($order->number ?? ''),
+            'status' => (string) ($order->status ?? $toStatus),
+            'delivery_status' => (string) ($order->delivery_status ?? ''),
+            'packing_status' => (string) ($order->packing_status ?? ''),
+            'payment_status' => (string) ($order->payment_status ?? ''),
+            'store_id' => (string) ($order->store_id ?? $storeId),
+            'allocated_store_id' => $order->allocated_store_id ?? null,
+            'note' => $note !== null && trim($note) !== '' ? trim($note) : null,
+        ];
+
+        RealtimeBroker::publish($tenantId, 'order.updated', $eventPayload, storeId: $storeId, audience: 'staff');
+
+        if (in_array($toStatus, ['partner_assigned', 'out_for_delivery', 'arrived', 'delivered', 'delivery_failed'], true)) {
+            RealtimeBroker::publish($tenantId, 'delivery.updated', $eventPayload, storeId: $storeId, audience: 'staff');
+        }
+
+        $trackingToken = app(StorefrontCustomerAuthService::class)
+            ->makeOrderTrackingToken((string) $order->id, $tenantId);
+        RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $order->id, $tenantId);
+        RealtimeBroker::publishPublicOrder($trackingToken, 'order.updated', $eventPayload);
     }
 
     private function checkOtp(string $orderId, string $otp, bool $persistFailure = true): void
@@ -2220,8 +2303,13 @@ class PlaceOrder
             'estimated_delivery_date' => $order->estimated_delivery_date ?? null,
             'estimated_delivery_label' => $order->estimated_delivery_label ?? null,
             'estimated_delivery_note' => $order->estimated_delivery_note ?? null,
-            'tracking_token' => app(StorefrontCustomerAuthService::class)
-                ->makeOrderTrackingToken((string) $order->id, (string) $order->tenant_id),
+            'tracking_token' => (function () use ($order): string {
+                $tok = app(StorefrontCustomerAuthService::class)
+                    ->makeOrderTrackingToken((string) $order->id, (string) $order->tenant_id);
+                RealtimeBroker::registerPublicOrderToken($tok, (string) $order->id, (string) $order->tenant_id);
+
+                return $tok;
+            })(),
             'latitude' => $order->latitude ?? null,
             'longitude' => $order->longitude ?? null,
             'live_location_url' => $order->live_location_url ?? null,

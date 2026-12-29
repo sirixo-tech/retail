@@ -233,7 +233,7 @@ class KioskOnlineStoreAndDriverSyncTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        // 1. COD order MUST stay 'placed' even when orderAutoConfirm = true!
+        // 1. Q1 Option B: COD online order auto-confirms directly to 'accepted' when orderAutoConfirm = true!
         $codRes = $this->postJson("/api/v1/public/stores/{$this->slug}/checkout", [
             'customer_name' => 'Rohan COD',
             'customer_phone' => '9876522222',
@@ -244,7 +244,7 @@ class KioskOnlineStoreAndDriverSyncTest extends TestCase
         ])->assertCreated();
 
         $codOrderId = (string) $codRes->json('data.id');
-        $this->assertSame('placed', $codRes->json('data.status'));
+        $this->assertSame('accepted', $codRes->json('data.status'));
 
         // Retired Order Board endpoints MUST return 404
         $this->getJson("/api/v1/public/stores/{$this->slug}/order-board")->assertStatus(404);
@@ -280,10 +280,20 @@ class KioskOnlineStoreAndDriverSyncTest extends TestCase
             'to_status' => 'accepted',
         ]);
 
-        // 3. When orderAutoConfirm = false, captured prepaid order transitions awaiting_payment -> placed + logs event!
+        // 3. When orderAutoConfirm = false, BOTH COD and captured prepaid orders open/transition as 'placed'!
         $settings['online_store']['basics']['orderAutoConfirm'] = false;
         $store->settings = $settings;
         $store->save();
+
+        $codManual = $this->postJson("/api/v1/public/stores/{$this->slug}/checkout", [
+            'customer_name' => 'Rohan Manual COD',
+            'customer_phone' => '9876522223',
+            'fulfillment' => 'delivery',
+            'payment_method' => 'cod',
+            'address' => '15 Church Street',
+            'lines' => [['store_item_id' => $this->itemId, 'qty' => 1]],
+        ])->assertCreated();
+        $this->assertSame('placed', $codManual->json('data.status'));
 
         $prepaidManual = $this->postJson("/api/v1/public/stores/{$this->slug}/checkout", [
             'customer_name' => 'Neha Manual',

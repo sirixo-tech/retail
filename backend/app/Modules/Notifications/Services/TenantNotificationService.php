@@ -1114,6 +1114,8 @@ class TenantNotificationService
 
     /**
      * Record an in-platform notification visible in the console notification bell.
+     *
+     * @param  array<string, mixed>  $meta
      */
     public function notifyInPlatform(
         string $tenantId,
@@ -1121,39 +1123,32 @@ class TenantNotificationService
         string $type,
         string $title,
         string $body,
-        ?string $actionUrl = null
+        ?string $actionUrl = null,
+        ?string $storeId = null,
+        array $meta = []
     ): void {
-        try {
-            if (Schema::hasTable('notifications')) {
-                $notifiableId = $userId;
-                if (! $notifiableId && Schema::hasTable('staff_profiles')) {
-                    $notifiableId = DB::table('staff_profiles')
-                        ->where('tenant_id', $tenantId)
-                        ->where('status', 'active')
-                        ->orderBy('created_at')
-                        ->value('user_id');
-                }
-                if ($notifiableId) {
-                    DB::table('notifications')->insert([
-                        'id' => (string) Str::uuid(),
-                        'type' => $type,
-                        'notifiable_type' => 'App\\Modules\\Identity\\Models\\User',
-                        'notifiable_id' => (string) $notifiableId,
-                        'data' => json_encode([
-                            'tenant_id' => $tenantId,
-                            'title' => $title,
-                            'body' => $body,
-                            'action_url' => $actionUrl,
-                        ]),
-                        'read_at' => null,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-            }
-        } catch (\Throwable $e) {
-            Log::warning('In-platform notification insert failed', ['error' => $e->getMessage()]);
-        }
+        $lowerType = strtolower(trim($type));
+        $category = match (true) {
+            str_starts_with($lowerType, 'delivery.') => 'delivery',
+            str_starts_with($lowerType, 'order.'), str_starts_with($lowerType, 'warehouse.') => 'order',
+            str_starts_with($lowerType, 'purchase.'), str_starts_with($lowerType, 'po.'), str_starts_with($lowerType, 'rfq.'), str_starts_with($lowerType, 'grn.') => 'purchase',
+            str_starts_with($lowerType, 'transfer.') => 'transfer',
+            str_starts_with($lowerType, 'damage.') => 'damage',
+            default => 'system',
+        };
+
+        InAppNotificationService::dispatch(
+            tenantId: $tenantId,
+            category: $category,
+            eventKey: $type,
+            title: $title,
+            body: $body,
+            actionUrl: $actionUrl,
+            meta: $meta,
+            storeId: $storeId,
+            audience: 'staff',
+            recipientUserId: $userId,
+        );
     }
 
     /**

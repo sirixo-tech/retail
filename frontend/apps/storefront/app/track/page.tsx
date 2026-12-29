@@ -484,14 +484,154 @@ export default function TrackPage() {
     }
   }
 
-  // Live polling every 20 seconds while order is active (pauses when tab is hidden, terminal, or cooling down)
+  const activeTrackingToken = (trackingToken || order?.tracking_token || "").trim();
+  const isOrderActive = Boolean(order && !isOrderFinished(order.status, order.delivery_status));
+  const [sseConnected, setSseConnected] = useState(false);
+  const [sseFallbackForToken, setSseFallbackForToken] = useState<string | null>(null);
+  const sseFallbackActive =
+    Boolean(activeTrackingToken) && sseFallbackForToken === activeTrackingToken;
+
+  const fetchTrackRef = useRef(fetchTrack);
+  fetchTrackRef.current = fetchTrack;
+  const liveTrackTargetRef = useRef<{ number: string; phone: string; token: string }>({
+    number: "",
+    phone: "",
+    token: "",
+  });
+  liveTrackTargetRef.current = {
+    number: order?.number || number,
+    phone: phone || order?.customer_phone || "",
+    token: activeTrackingToken,
+  };
+
+  // Wave 2: Live SSE order & delivery status updates via EventSource when tracking an active order
+  useEffect(() => {
+    if (
+      !isOrderActive ||
+      !activeTrackingToken ||
+      sseFallbackActive ||
+      typeof window === "undefined" ||
+      typeof window.EventSource === "undefined"
+    ) {
+      setSseConnected(false);
+      return;
+    }
+
+    let disposed = false;
+    let refreshInFlight = false;
+    let refreshQueued = false;
+    let hasOpened = false;
+    let consecutiveErrors = 0;
+
+    const streamUrl = `/api/v1/public/orders/${encodeURIComponent(activeTrackingToken)}/stream`;
+    let es: EventSource | null = null;
+
+    const triggerQuietRefresh = () => {
+      if (disposed) return;
+      const target = liveTrackTargetRef.current;
+      if (!target.number.trim()) return;
+      if (refreshInFlight) {
+        refreshQueued = true;
+        return;
+      }
+      refreshInFlight = true;
+      void fetchTrackRef
+        .current(target.number, target.phone, true, target.token)
+        .finally(() => {
+          refreshInFlight = false;
+          if (!disposed && refreshQueued) {
+            refreshQueued = false;
+            triggerQuietRefresh();
+          }
+        });
+    };
+
+    const onLiveUpdateEvent = () => {
+      if (disposed) return;
+      consecutiveErrors = 0;
+      triggerQuietRefresh();
+    };
+
+    const closeSource = () => {
+      if (!es) return;
+      es.removeEventListener("order.updated", onLiveUpdateEvent);
+      es.removeEventListener("delivery.updated", onLiveUpdateEvent);
+      es.removeEventListener("fallback", onFallbackEvent);
+      es.close();
+      es = null;
+    };
+
+    const fallbackToPoll = () => {
+      if (disposed) return;
+      disposed = true;
+      closeSource();
+      setSseConnected(false);
+      setSseFallbackForToken(activeTrackingToken);
+    };
+
+    const onFallbackEvent = () => {
+      fallbackToPoll();
+    };
+
+    try {
+      es = new EventSource(streamUrl);
+    } catch {
+      setSseConnected(false);
+      setSseFallbackForToken(activeTrackingToken);
+      return;
+    }
+
+    es.onopen = () => {
+      if (disposed) return;
+      hasOpened = true;
+      consecutiveErrors = 0;
+      setSseConnected(true);
+    };
+
+    es.addEventListener("order.updated", onLiveUpdateEvent);
+    es.addEventListener("delivery.updated", onLiveUpdateEvent);
+    es.addEventListener("fallback", onFallbackEvent);
+
+    es.onmessage = (event) => {
+      if (disposed || !event.data) return;
+      try {
+        const parsed = JSON.parse(String(event.data)) as { type?: string; event?: string } | null;
+        const evtType = String(parsed?.event || parsed?.type || "").trim().toLowerCase();
+        if (evtType === "fallback") {
+          fallbackToPoll();
+        } else if (evtType === "order.updated" || evtType === "delivery.updated") {
+          onLiveUpdateEvent();
+        }
+      } catch {
+        // Ignore non-JSON heartbeat frames
+      }
+    };
+
+    es.onerror = () => {
+      if (disposed) return;
+      consecutiveErrors += 1;
+      if (!es || es.readyState === EventSource.CLOSED || !hasOpened || consecutiveErrors >= 2) {
+        fallbackToPoll();
+        return;
+      }
+      setSseConnected(false);
+    };
+
+    return () => {
+      disposed = true;
+      closeSource();
+      setSseConnected(false);
+    };
+  }, [isOrderActive, activeTrackingToken, sseFallbackActive]);
+
+  // Live polling every 20s fallback when SSE is unavailable/errored (relaxed 60s safety heartbeat while SSE is connected)
   useSmartPoll(
     async () => {
       if (!order || isOrderFinished(order.status, order.delivery_status)) return;
-      await fetchTrack(order.number, phone || order.customer_phone || "", true);
+      await fetchTrack(order.number, phone || order.customer_phone || "", true, activeTrackingToken);
     },
-    20_000,
-    { enabled: Boolean(order && !isOrderFinished(order.status, order.delivery_status)), immediate: false },
+    sseConnected ? 60_000 : 20_000,
+    { enabled: isOrderActive, immediate: false },
   );
 
   // Fetch existing order return (RMA) requests

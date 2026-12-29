@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -25,23 +26,46 @@ class WorkflowNotifier
             ? ' (₹'.number_format(((int) $task->amount_paise) / 100, 2).')'
             : '';
 
-        if (! empty($matrix['in_app']) && Schema::hasTable('notifications')) {
-            foreach ($managers as $mgr) {
-                try {
-                    DB::table('notifications')->insert([
-                        'id' => (string) Str::uuid7(),
-                        'tenant_id' => $tenantId,
-                        'user_id' => $mgr->id,
-                        'type' => 'approval.required',
-                        'title' => $title,
-                        'body' => "Action required on {$task->family}{$amountStr}. Open {$deepLink}",
-                        'data' => json_encode(['approval_id' => $task->id, 'family' => $task->family, 'url' => $deepLink]),
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                } catch (\Throwable) {
-                    // Notifications schema varies across installs; keep non-fatal
+        if (! empty($matrix['in_app'])) {
+            $familyStr = strtolower((string) ($task->family ?? 'approval'));
+            $category = match (true) {
+                str_contains($familyStr, 'purchase'), str_contains($familyStr, 'po'), str_contains($familyStr, 'requisition') => 'purchase',
+                str_contains($familyStr, 'transfer') => 'transfer',
+                str_contains($familyStr, 'damage') => 'damage',
+                str_contains($familyStr, 'order') => 'order',
+                default => 'system',
+            };
+            $storeId = isset($task->store_id) && $task->store_id ? (string) $task->store_id : null;
+            $bodyText = "Action required on {$task->family}{$amountStr}. Open {$deepLink}";
+            $meta = ['approval_id' => $task->id, 'family' => $task->family, 'url' => $deepLink];
+
+            if ($managers->isNotEmpty()) {
+                foreach ($managers as $mgr) {
+                    InAppNotificationService::dispatch(
+                        tenantId: $tenantId,
+                        category: $category,
+                        eventKey: 'approval.required',
+                        title: $title,
+                        body: $bodyText,
+                        actionUrl: $deepLink,
+                        meta: $meta,
+                        storeId: $storeId,
+                        audience: 'staff',
+                        recipientUserId: (string) $mgr->id,
+                    );
                 }
+            } else {
+                InAppNotificationService::dispatch(
+                    tenantId: $tenantId,
+                    category: $category,
+                    eventKey: 'approval.required',
+                    title: $title,
+                    body: $bodyText,
+                    actionUrl: $deepLink,
+                    meta: $meta,
+                    storeId: $storeId,
+                    audience: 'staff',
+                );
             }
         }
 

@@ -8,8 +8,10 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   FileSpreadsheet,
+  FileText,
   History,
   Mail,
   MessageCircle,
@@ -23,12 +25,14 @@ import {
   Search,
   Send,
   Trash2,
+  Users,
   Wallet,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 import { BarcodeQrScannerModal } from "../../../components/barcode-qr-scanner-modal";
 import { IconActionButton } from "../../../components/procurement/icon-action-button";
 import { PoActionsMenu, type PoActionGroup } from "../../../components/procurement/po-actions-menu";
@@ -74,6 +78,44 @@ type PurchaseRow = {
 type SupplierOption = { id: string; name: string };
 type LocationOption = { id: string; name: string };
 
+type RfqSupplierRow = {
+  id: string;
+  rfq_id: string;
+  supplier_id: string;
+  supplier_name?: string | null;
+  supplier_email?: string | null;
+  status: string;
+  sent_at?: string | null;
+};
+
+type RfqRow = {
+  id: string;
+  rfq_number: string;
+  title?: string | null;
+  status: string;
+  store_id?: string | null;
+  store_name?: string | null;
+  expected_delivery_date?: string | null;
+  response_deadline?: string | null;
+  notes?: string | null;
+  created_at: string;
+  lines?: Array<{
+    store_item_id?: string | null;
+    item_name?: string | null;
+    qty?: number;
+    estimated_unit_cost_paise?: number;
+  }>;
+  suppliers?: RfqSupplierRow[];
+};
+
+function rfqStatusMeta(status: string): { label: string; tone: "green" | "amber" | "purple" | "blue" | "neutral" } {
+  const s = (status || "draft").toLowerCase();
+  if (s === "awarded" || s === "converted") return { label: "Awarded", tone: "green" };
+  if (s === "sent" || s === "open") return { label: "Sent to Suppliers", tone: "purple" };
+  if (s === "closed" || s === "cancelled") return { label: "Closed", tone: "neutral" };
+  return { label: "Draft", tone: "amber" };
+}
+
 const inr = (paise: number) =>
   new Intl.NumberFormat("en-IN", {
     style: "currency",
@@ -94,7 +136,14 @@ function getCsrf(): string {
 function AllPurchasesContent() {
   const searchParams = useSearchParams();
 
+  const [activeTab, setActiveTab] = useState<"orders" | "rfqs">(() =>
+    searchParams.get("tab") === "rfqs" ? "rfqs" : "orders",
+  );
   const [allRows, setAllRows] = useState<PurchaseRow[]>([]);
+  const [rfqs, setRfqs] = useState<RfqRow[]>([]);
+  const [rfqsLoading, setRfqsLoading] = useState(false);
+  const [sendingRfqId, setSendingRfqId] = useState<string | null>(null);
+  const [rfqSearch, setRfqSearch] = useState("");
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -130,6 +179,7 @@ function AllPurchasesContent() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams();
+    if (activeTab === "rfqs") params.set("tab", "rfqs");
     if (stageTab !== "all") params.set("stage", stageTab);
     if (dateFrom) params.set("from", dateFrom);
     if (dateTo) params.set("to", dateTo);
@@ -140,34 +190,107 @@ function AllPurchasesContent() {
     const qs = params.toString();
     const target = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.replaceState(null, "", target);
-  }, [stageTab, dateFrom, dateTo, supplierFilter, storeFilter, paymentFilter, search]);
+  }, [activeTab, stageTab, dateFrom, dateTo, supplierFilter, storeFilter, paymentFilter, search]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setRfqsLoading(true);
+      setLoadError(null);
+    }
     try {
-      const res = await fetch("/api/v1/purchases", {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (!res.ok) {
-        setLoadError("Could not load purchase orders. Please try again.");
-        setAllRows([]);
-        return;
+      const [poRes, rfqRes] = await Promise.all([
+        fetch("/api/v1/purchases", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }),
+        fetch("/api/v1/procurement/rfqs", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).catch(() => null),
+      ]);
+      if (!poRes.ok) {
+        if (!silent) {
+          setLoadError("Could not load purchase orders. Please try again.");
+          setAllRows([]);
+        }
+      } else {
+        const json = await poRes.json();
+        const list: PurchaseRow[] = json?.data?.purchases ?? [];
+        setAllRows(list);
       }
-      const json = await res.json();
-      const list: PurchaseRow[] = json?.data?.purchases ?? [];
-      setAllRows(list);
+
+      if (rfqRes && rfqRes.ok) {
+        const rfqJson = await rfqRes.json().catch(() => null);
+        const rfqList: RfqRow[] = Array.isArray(rfqJson?.data)
+          ? rfqJson.data
+          : Array.isArray(rfqJson?.data?.rfqs)
+            ? rfqJson.data.rfqs
+            : [];
+        setRfqs(rfqList);
+      }
     } catch {
-      setLoadError("Network error while loading purchase orders.");
+      if (!silent) {
+        setLoadError("Network error while loading purchase orders.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+        setRfqsLoading(false);
+      }
     }
   }, []);
 
+  const load = useCallback(() => loadData(false), [loadData]);
+
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadData(false);
+  }, [loadData]);
+
+  useRealtimeTopic(
+    ["po.updated", "quotation.updated"],
+    () => {
+      void loadData(true);
+    },
+    { debounceMs: 250 },
+  );
+
+  async function sendRfq(rfq: RfqRow) {
+    setSendingRfqId(rfq.id);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(`/api/v1/procurement/rfqs/${encodeURIComponent(rfq.id)}/send`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": getCsrf(),
+        },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok) {
+        notify.success(`RFQ ${rfq.rfq_number} sent to invited suppliers.`);
+        void loadData(true);
+      } else {
+        notify.error(json?.error?.message || json?.message || "Could not send RFQ.");
+      }
+    } catch {
+      notify.error("Network error while sending RFQ.");
+    } finally {
+      setSendingRfqId(null);
+    }
+  }
+
+  const filteredRfqs = useMemo(() => {
+    const q = rfqSearch.trim().toLowerCase();
+    if (!q) return rfqs;
+    return rfqs.filter((r) => {
+      const supNames = (r.suppliers ?? []).map((s) => s.supplier_name || "").join(" ");
+      return `${r.rfq_number} ${r.title ?? ""} ${r.store_name ?? ""} ${supNames}`.toLowerCase().includes(q);
+    });
+  }, [rfqs, rfqSearch]);
 
   useEffect(() => {
     Promise.all([
@@ -607,17 +730,248 @@ function AllPurchasesContent() {
             Scan Delivery QR
           </button>
           <Link
-            href="/purchases/create"
+            href={activeTab === "rfqs" ? "/purchases/create?mode=rfq" : "/purchases/create"}
             className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
           >
             <Plus className="h-4 w-4" />
-            New Purchase Order
+            {activeTab === "rfqs" ? "New Multi-Supplier RFQ" : "New Purchase Order"}
           </Link>
         </div>
       </div>
 
-      {/* Filter Bar (with Stage dropdown replacing pill tabs) */}
-      <div className="rounded-[18px] border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(20,18,43,0.03)]">
+      {/* Purchase Orders | RFQs Tab Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-2 shadow-2xs">
+        <div role="tablist" aria-label="Procurement views" className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "orders"}
+            onClick={() => setActiveTab("orders")}
+            className={`inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl px-3.5 text-[13px] font-semibold transition ${
+              activeTab === "orders"
+                ? "bg-accent text-accent-ink shadow-2xs"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Purchase Orders</span>
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                activeTab === "orders" ? "bg-white/20 text-accent-ink" : "bg-surface-muted text-muted"
+              }`}
+            >
+              {allRows.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "rfqs"}
+            onClick={() => setActiveTab("rfqs")}
+            className={`inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl px-3.5 text-[13px] font-semibold transition ${
+              activeTab === "rfqs"
+                ? "bg-accent text-accent-ink shadow-2xs"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>RFQs</span>
+            <span
+              className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                activeTab === "rfqs" ? "bg-white/20 text-accent-ink" : "bg-surface-muted text-muted"
+              }`}
+            >
+              {rfqs.length}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 pr-1">
+          <Link
+            href="/suppliers/quotations?tab=rfqs"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-bg px-3 py-1.5 text-[12px] font-semibold text-accent transition hover:border-accent"
+          >
+            <ReceiptText className="h-3.5 w-3.5" />
+            Supplier Quotations
+            <ExternalLink className="h-3 w-3" />
+          </Link>
+        </div>
+      </div>
+
+      {activeTab === "rfqs" ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[18px] border border-line bg-surface p-4 shadow-2xs">
+            <div className="relative min-w-[240px] flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+              <input
+                value={rfqSearch}
+                onChange={(e) => setRfqSearch(e.target.value)}
+                placeholder="Search RFQ #, title, warehouse, or invited supplier..."
+                aria-label="Search RFQs"
+                className="h-10 w-full rounded-[12px] border border-line bg-surface pl-10 pr-3.5 text-[13.5px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/purchases/create?mode=rfq"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-accent/30 bg-accent-soft px-3.5 text-[12.5px] font-semibold text-accent transition hover:opacity-90"
+              >
+                <Plus className="h-4 w-4" />
+                Request Multi-Supplier Quotes
+              </Link>
+              <button
+                type="button"
+                aria-label="Refresh RFQs"
+                onClick={() => void load()}
+                className="inline-flex size-10 cursor-pointer items-center justify-center rounded-xl border border-line bg-surface text-muted hover:bg-surface-muted hover:text-ink"
+              >
+                <RefreshCw className={`h-4 w-4 ${rfqsLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[960px] border-collapse text-left">
+                <thead className="border-b border-line bg-surface-muted/70 text-[11px] font-bold uppercase tracking-[0.06em] text-muted">
+                  <tr>
+                    <th className="px-4 py-3.5">RFQ # / Title</th>
+                    <th className="px-4 py-3.5">Delivery Location</th>
+                    <th className="px-4 py-3.5">Items</th>
+                    <th className="px-4 py-3.5">Invited Suppliers</th>
+                    <th className="px-4 py-3.5">Responses</th>
+                    <th className="px-4 py-3.5">Status</th>
+                    <th className="px-4 py-3.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line text-[13px]">
+                  {rfqsLoading && rfqs.length === 0 ? (
+                    <PoTableSkeleton columns={7} rows={4} />
+                  ) : filteredRfqs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-14 text-center">
+                        <Users className="mx-auto mb-2.5 h-8 w-8 text-muted/60" />
+                        <p className="text-[14px] font-semibold text-ink">No multi-supplier RFQs yet</p>
+                        <p className="mt-1 text-[12.5px] text-muted">
+                          Invite 2 or more suppliers to submit competitive quotations and award the lowest landed cost.
+                        </p>
+                        <Link
+                          href="/purchases/create?mode=rfq"
+                          className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink hover:opacity-95"
+                        >
+                          <Plus className="h-4 w-4" />
+                          Create Multi-Supplier RFQ
+                        </Link>
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRfqs.map((rfq) => {
+                      const invited = rfq.suppliers ?? [];
+                      const quotedCount = invited.filter((s) =>
+                        ["quoted", "awarded", "accepted", "selected"].includes((s.status || "").toLowerCase()),
+                      ).length;
+                      const rMeta = rfqStatusMeta(rfq.status);
+                      const lineCount = rfq.lines?.length ?? 0;
+                      const isSending = sendingRfqId === rfq.id;
+                      const isAwarded = (rfq.status || "").toLowerCase() === "awarded";
+
+                      return (
+                        <tr key={rfq.id} className="transition-colors hover:bg-surface-muted/40">
+                          <td className="px-4 py-3.5">
+                            <div className="font-bold text-accent">{rfq.rfq_number}</div>
+                            {rfq.title ? (
+                              <div className="max-w-[260px] truncate text-[12.5px] font-medium text-ink">
+                                {rfq.title}
+                              </div>
+                            ) : null}
+                            <div className="text-[11px] text-muted">
+                              {new Date(rfq.created_at).toLocaleDateString("en-IN")}
+                              {rfq.expected_delivery_date ? ` · Req by ${rfq.expected_delivery_date.slice(0, 10)}` : ""}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 text-ink">{rfq.store_name || "—"}</td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-muted tabular-nums">
+                            {lineCount} item{lineCount === 1 ? "" : "s"}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-wrap gap-1.5">
+                              {invited.length === 0 ? (
+                                <span className="text-xs text-muted">None</span>
+                              ) : (
+                                invited.map((sup) => {
+                                  const st = (sup.status || "invited").toLowerCase();
+                                  const chipCls =
+                                    st === "awarded"
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                      : st === "quoted"
+                                        ? "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                        : "border-line bg-bg text-ink";
+                                  return (
+                                    <span
+                                      key={sup.id}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium ${chipCls}`}
+                                    >
+                                      <span>{sup.supplier_name || "Supplier"}</span>
+                                      <span className="text-[10px] opacity-75 capitalize">({st})</span>
+                                    </span>
+                                  );
+                                })
+                              )}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5">
+                            <span
+                              className={`inline-flex items-center rounded-lg px-2 py-0.5 text-[12px] font-bold tabular-nums ${
+                                quotedCount > 0
+                                  ? "bg-ok-soft text-ok"
+                                  : "bg-surface-muted text-muted"
+                              }`}
+                            >
+                              {quotedCount} / {invited.length} quoted
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5">
+                            <PoStatusPill label={rMeta.label} tone={rMeta.tone} />
+                          </td>
+                          <td className="whitespace-nowrap px-4 py-3.5 text-right">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              {!isAwarded ? (
+                                <button
+                                  type="button"
+                                  disabled={isSending}
+                                  onClick={() => void sendRfq(rfq)}
+                                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-[12px] font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                                >
+                                  <Send className="h-3.5 w-3.5" />
+                                  {isSending
+                                    ? "Sending..."
+                                    : (rfq.status || "").toLowerCase() === "draft"
+                                      ? "Send RFQ"
+                                      : "Remind"}
+                                </button>
+                              ) : null}
+                              <Link
+                                href={`/suppliers/quotations?tab=rfqs&rfq_id=${encodeURIComponent(rfq.id)}`}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-accent/30 bg-accent-soft px-2.5 text-[12px] font-semibold text-accent transition hover:opacity-90"
+                              >
+                                <ReceiptText className="h-3.5 w-3.5" />
+                                Quotes
+                              </Link>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Filter Bar (with Stage dropdown replacing pill tabs) */}
+          <div className="rounded-[18px] border border-line bg-surface p-4 shadow-[0_1px_2px_rgba(20,18,43,0.03)]">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
@@ -900,6 +1254,8 @@ function AllPurchasesContent() {
           </div>
         </div>
       ) : null}
+        </>
+      )}
 
       {/* Delivery QR Scanner & GRN Pop-up */}
       <BarcodeQrScannerModal

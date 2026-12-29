@@ -54,6 +54,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRealtimeTopic } from "../../lib/use-realtime-sse";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import { ReceiptData, ReceiptModal } from "../../../components/receipt-modal";
 import { CancelOrderModal, type CancelOrderTarget } from "../../../components/cancel-order-modal";
@@ -524,6 +525,14 @@ export default function OrdersPage() {
     },
     10_000,
     { immediate: true },
+  );
+
+  useRealtimeTopic(
+    ["order.created", "order.updated", "delivery.updated"],
+    () => {
+      void load();
+    },
+    { debounceMs: 250 },
   );
 
   useEffect(() => {

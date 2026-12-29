@@ -9,11 +9,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   MapPin,
   Package,
   Printer,
+  Radio,
   RefreshCw,
   Send,
   ShieldCheck,
@@ -23,6 +25,33 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRealtimeTopic } from "../../../../lib/use-realtime-sse";
+
+interface FleetVehicleOption {
+  id: string;
+  code?: string | null;
+  registration_number?: string | null;
+  name?: string | null;
+  vehicle_type?: string | null;
+  assigned_driver_id?: string | null;
+  assigned_driver_name?: string | null;
+  assigned_driver_phone?: string | null;
+}
+
+interface DriverOption {
+  id: string;
+  name: string;
+  phone?: string | null;
+  vehicle_number?: string | null;
+}
+
+function formatVehicleLabel(v: FleetVehicleOption): string {
+  const plate = (v.registration_number || v.code || "Vehicle").trim();
+  const title = (v.name || "").trim();
+  const vType = (v.vehicle_type || "").replace(/_/g, " ").trim();
+  const base = title && title.toLowerCase() !== plate.toLowerCase() ? `${plate} · ${title}` : plate;
+  return vType ? `${base} (${vType})` : base;
+}
 
 type TransferDoc = {
   document_number: string;
@@ -101,10 +130,16 @@ export default function TransferQuotationDocumentPage() {
   // Stage 2: Approve quantities
   const [approvedQtyMap, setApprovedQtyMap] = useState<Record<string, string>>({});
 
-  // Stage 4: Dispatch logistics
+  // Stage 4: Dispatch logistics & Fleet Trip
+  const [fleetVehicles, setFleetVehicles] = useState<FleetVehicleOption[]>([]);
+  const [drivers, setDrivers] = useState<DriverOption[]>([]);
+  const [fleetVehicleId, setFleetVehicleId] = useState("");
+  const [selectedDriverId, setSelectedDriverId] = useState("");
+  const [createFleetTrip, setCreateFleetTrip] = useState(true);
   const [vehicleNumber, setVehicleNumber] = useState("");
   const [driverName, setDriverName] = useState("");
   const [driverPhone, setDriverPhone] = useState("");
+  const [carrierName, setCarrierName] = useState("");
   const [routeName, setRouteName] = useState("");
 
   // Stage 5: Store Cross-Check receipt (supports both in_transit & partially_received)
@@ -161,9 +196,12 @@ export default function TransferQuotationDocumentPage() {
       }
       setApprovedQtyMap(appInit);
       setRecvMap(recvInit);
+      setFleetVehicleId(d.transfer.fleet_vehicle_id || "");
+      setSelectedDriverId(d.transfer.driver_id || "");
       setVehicleNumber(d.transfer.vehicle_number || "");
       setDriverName(d.transfer.driver_name || "");
       setDriverPhone(d.transfer.driver_phone || "");
+      setCarrierName(d.transfer.carrier_name || "");
       setRouteName(d.transfer.route_name || "");
       setEwbNo(d.transfer.eway_bill_no || "");
       setEwbValidUntil(
@@ -187,6 +225,71 @@ export default function TransferQuotationDocumentPage() {
     void load();
   }, [load]);
 
+  // Load fleet vehicles & drivers for the Dispatch stage panel
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      fetch("/api/v1/fleet/vehicles", { credentials: "include", headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("/api/v1/fleet/drivers", { credentials: "include", headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch("/api/v1/delivery/drivers", { credentials: "include", headers: { Accept: "application/json" } })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([vehRes, fleetDrvRes, delDrvRes]) => {
+      if (!active) return;
+      const rawVehicles = vehRes?.data?.vehicles ?? vehRes?.data ?? [];
+      setFleetVehicles(Array.isArray(rawVehicles) ? rawVehicles : []);
+
+      const drvMap = new Map<string, DriverOption>();
+      const fleetDrvs = Array.isArray(fleetDrvRes?.data?.drivers)
+        ? fleetDrvRes.data.drivers
+        : Array.isArray(fleetDrvRes?.data)
+          ? fleetDrvRes.data
+          : [];
+      for (const d of fleetDrvs) {
+        const did = String(d?.driver_id ?? d?.id ?? "");
+        if (!did) continue;
+        drvMap.set(did, {
+          id: did,
+          name: String(d?.name ?? d?.display_name ?? "Driver"),
+          phone: d?.phone ? String(d.phone) : null,
+          vehicle_number: d?.assigned_vehicle?.registration_number ?? d?.assigned_vehicle?.code ?? null,
+        });
+      }
+      const delDrvs = Array.isArray(delDrvRes?.data?.drivers)
+        ? delDrvRes.data.drivers
+        : Array.isArray(delDrvRes?.data)
+          ? delDrvRes.data
+          : [];
+      for (const d of delDrvs) {
+        const did = String(d?.id ?? d?.driver_id ?? "");
+        if (!did || drvMap.has(did)) continue;
+        drvMap.set(did, {
+          id: did,
+          name: String(d?.name ?? d?.display_name ?? "Driver"),
+          phone: d?.phone ? String(d.phone) : null,
+          vehicle_number: d?.vehicle_number ? String(d.vehicle_number) : null,
+        });
+      }
+      setDrivers(Array.from(drvMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subscribe to realtime transfer updates
+  useRealtimeTopic(
+    ["transfer.updated"],
+    () => {
+      void load();
+    },
+    { debounceMs: 400 },
+  );
+
   async function advanceStage(stage: "requested" | "approved" | "picking" | "in_transit", e?: FormEvent) {
     e?.preventDefault();
     if (!doc) return;
@@ -202,9 +305,13 @@ export default function TransferQuotationDocumentPage() {
         body.approved_quantities = map;
       }
       if (stage === "in_transit") {
+        body.fleet_vehicle_id = fleetVehicleId || null;
+        body.driver_id = selectedDriverId || null;
+        body.create_fleet_trip = Boolean(fleetVehicleId || selectedDriverId) ? createFleetTrip : false;
         body.vehicle_number = vehicleNumber.trim() || null;
         body.driver_name = driverName.trim() || null;
         body.driver_phone = driverPhone.trim() || null;
+        body.carrier_name = carrierName.trim() || null;
         body.route_name = routeName.trim() || null;
       }
       const res = await fetch(`/api/v1/stores/${doc.transfer.from_store_id}/transfers/${doc.transfer.id}/stage`, {
@@ -527,6 +634,42 @@ export default function TransferQuotationDocumentPage() {
           ) : null}
         </div>
       </div>
+
+      {/* Linked Fleet Trip Banner (shown whenever fleet_trip_id exists) */}
+      {doc.transfer.fleet_trip_id ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/75 px-4 py-3.5 text-xs text-emerald-950 dark:border-emerald-800/70 dark:bg-emerald-950/35 dark:text-emerald-100 print:hidden">
+          <div className="flex items-center gap-3">
+            <div className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald-600 text-white shadow-xs">
+              <Radio className="h-4.5 w-4.5 animate-pulse" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 font-bold">
+                <span>Live Tracked Fleet Trip Linked</span>
+                <span className="rounded-full bg-surface/85 px-2 py-0.5 font-mono text-[10.5px] text-ink">
+                  Trip #{String(doc.transfer.fleet_trip_id).slice(0, 8).toUpperCase()}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11.5px] opacity-90">
+                {[
+                  doc.transfer.vehicle_number && `Vehicle: ${doc.transfer.vehicle_number}`,
+                  doc.transfer.driver_name && `Driver: ${doc.transfer.driver_name}`,
+                  doc.transfer.driver_phone && doc.transfer.driver_phone,
+                  doc.transfer.route_name && `Route: ${doc.transfer.route_name}`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "Active GPS tracking & driver app workflow synced with Fleet Dispatch."}
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/fleet"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            Track Vehicle on Live Map →
+          </Link>
+        </div>
+      ) : null}
 
       {/* E-Way Bill Compliance Banner (auto-shown when transfer value >= ₹50,000 or EWB recorded) */}
       {ewbRequired || recordedEwbNo ? (
@@ -873,16 +1016,91 @@ export default function TransferQuotationDocumentPage() {
           onSubmit={(e) => void advanceStage("in_transit", e)}
           className="space-y-4 rounded-2xl border border-line bg-surface p-5 print:hidden"
         >
-          <h2 className="text-[15px] font-bold text-ink">Warehouse Action: Dispatch Delivery to Store</h2>
-          <p className="text-[12.5px] text-muted">
-            Dispatching deducts stock from the source ledger. Destination stock increases once receipt is confirmed.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-4">
+          <div>
+            <h2 className="text-[15px] font-bold text-ink">Warehouse Action: Dispatch Delivery to Store</h2>
+            <p className="text-[12.5px] text-muted">
+              Dispatching deducts stock from the source ledger. Assign a fleet vehicle or driver to track live GPS in Fleet Map.
+            </p>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-semibold text-ink">
+                Fleet Vehicle
+                <select
+                  value={fleetVehicleId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setFleetVehicleId(nextId);
+                    const veh = fleetVehicles.find((v) => v.id === nextId);
+                    if (veh) {
+                      setVehicleNumber(veh.registration_number || veh.code || "");
+                      if (veh.assigned_driver_id) {
+                        setSelectedDriverId(veh.assigned_driver_id);
+                        setDriverName(veh.assigned_driver_name || "");
+                        setDriverPhone(veh.assigned_driver_phone || "");
+                      }
+                    }
+                  }}
+                  className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+                >
+                  <option value="">
+                    {fleetVehicles.length > 0 ? "Manual / External carrier..." : "No vehicles registered yet"}
+                  </option>
+                  {fleetVehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {formatVehicleLabel(v)}
+                      {v.assigned_driver_name ? ` — ${v.assigned_driver_name}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {fleetVehicles.length === 0 ? (
+                <Link
+                  href="/fleet"
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline"
+                >
+                  Add vehicles in Fleet Management
+                  <ExternalLink className="h-3 w-3" />
+                </Link>
+              ) : null}
+            </div>
+
+            <label className="block text-xs font-semibold text-ink">
+              Driver Roster
+              <select
+                value={selectedDriverId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedDriverId(nextId);
+                  const drv = drivers.find((d) => d.id === nextId);
+                  if (drv) {
+                    setDriverName(drv.name);
+                    setDriverPhone(drv.phone || "");
+                    if (!vehicleNumber && drv.vehicle_number) {
+                      setVehicleNumber(drv.vehicle_number);
+                    }
+                  }
+                }}
+                className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+              >
+                <option value="">{drivers.length > 0 ? "Select driver (optional)..." : "No drivers found"}</option>
+                {drivers.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                    {d.phone ? ` · ${d.phone}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <input
               value={vehicleNumber}
-              onChange={(e) => setVehicleNumber(e.target.value)}
+              onChange={(e) => setVehicleNumber(e.target.value.toUpperCase())}
               placeholder="Vehicle # (KA-01-...)"
-              className="h-10 rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+              className="h-10 rounded-xl border border-line bg-bg px-3 font-mono text-[13px] text-ink outline-none focus:border-accent"
             />
             <input
               value={driverName}
@@ -897,12 +1115,39 @@ export default function TransferQuotationDocumentPage() {
               className="h-10 rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
             />
             <input
+              value={carrierName}
+              onChange={(e) => setCarrierName(e.target.value)}
+              placeholder="Carrier Name (Optional)"
+              className="h-10 rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+            />
+            <input
               value={routeName}
               onChange={(e) => setRouteName(e.target.value)}
               placeholder="Route / Trip Note"
               className="h-10 rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
             />
           </div>
+
+          {fleetVehicleId || selectedDriverId ? (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-800/60 dark:bg-emerald-950/35">
+              <input
+                type="checkbox"
+                checked={createFleetTrip}
+                onChange={(e) => setCreateFleetTrip(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-emerald-600"
+              />
+              <div>
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-900 dark:text-emerald-200">
+                  <Radio className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Create Tracked Fleet Trip (Live GPS &amp; Driver App)</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                  Syncs this transfer directly to Fleet Live Map (/fleet) and the Driver App for real-time tracking.
+                </p>
+              </div>
+            </label>
+          ) : null}
+
           <div className="flex justify-end">
             <button
               type="submit"

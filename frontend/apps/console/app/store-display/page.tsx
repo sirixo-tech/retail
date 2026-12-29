@@ -51,6 +51,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { plainToken } from "../lib/plain-token";
 import { checkAgentStatus } from "../lib/print-transport";
+import { useRealtimeTopic } from "../lib/use-realtime-sse";
 import { useSmartPoll } from "../lib/use-smart-poll";
 import { PasswordGate } from "../password-gate";
 import {
@@ -1471,6 +1472,19 @@ function StoreDisplayContent() {
     },
     6000,
     { enabled: authState === "authorized" && Boolean(storeId), immediate: false },
+  );
+
+  useRealtimeTopic(
+    ["order.created", "order.updated", "delivery.updated", "print.updated"],
+    (event) => {
+      if (authState !== "authorized" || !storeIdRef.current) return;
+      if (event.topic === "print.updated") {
+        void loadPrintJobsRef.current(storeIdRef.current, { silent: true });
+        return;
+      }
+      void loadBoardDataRef.current();
+    },
+    { enabled: authState === "authorized" && Boolean(storeId), debounceMs: 250 },
   );
 
   // Instant cross-tab sync via BroadcastChannel("selfx_orders_sync")

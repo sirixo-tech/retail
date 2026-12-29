@@ -9,6 +9,8 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReceivePurchase;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\OpeningStockService;
+use App\Modules\Notifications\Services\InAppNotificationService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\BatchManagementService;
 use App\Support\ApiResponse;
@@ -17,6 +19,7 @@ use App\Support\AuditLog;
 use App\Support\SpreadsheetSanitizer;
 use App\Support\TenantSettings;
 use App\Support\WorkflowNotifier;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -778,6 +781,13 @@ class ProjectOpsController
             ->orderBy('bin_code')
             ->get();
 
+        $locCapsByCode = Schema::hasTable('warehouse_locations')
+            ? DB::table('warehouse_locations')
+                ->where('store_id', $storeModel->id)
+                ->whereNotNull('max_capacity_units')
+                ->pluck('max_capacity_units', 'code')
+            : collect();
+
         $balances = DB::table('warehouse_bin_balances')
             ->join('store_items', 'store_items.id', '=', 'warehouse_bin_balances.store_item_id')
             ->where('warehouse_bin_balances.store_id', $storeModel->id)
@@ -789,23 +799,91 @@ class ProjectOpsController
             ])
             ->groupBy('bin_id');
 
-        $payload = $bins->map(function ($b) use ($balances) {
+        $payload = $bins->map(function ($b) use ($balances, $locCapsByCode) {
             $items = ($balances[$b->id] ?? collect())->values();
             $b->total_qty = (float) $items->sum('qty');
             $b->items = $items;
+            $rawBinCap = property_exists($b, 'max_capacity_units') ? $b->max_capacity_units : null;
+            $locCap = $locCapsByCode->get((string) $b->bin_code);
+            $b->max_capacity_units = $rawBinCap !== null
+                ? (int) $rawBinCap
+                : ($locCap !== null ? (int) round((float) $locCap) : null);
 
             return $b;
         });
+
+        // Compute unbinned stock queue: items at this store with on_hand > 0 and on_hand - binned_qty > 0
+        $binnedByItem = DB::table('warehouse_bin_balances')
+            ->where('store_id', $storeModel->id)
+            ->where('qty', '>', 0)
+            ->groupBy('store_item_id')
+            ->selectRaw('store_item_id, COALESCE(SUM(qty), 0) as binned_qty')
+            ->pluck('binned_qty', 'store_item_id')
+            ->map(static fn ($v): float => (float) $v)
+            ->all();
+
+        $stockedItems = DB::table('stock_balances as sb')
+            ->join('store_items as si', 'si.id', '=', 'sb.store_item_id')
+            ->where('sb.store_id', $storeModel->id)
+            ->where('si.store_id', $storeModel->id)
+            ->where('si.tenant_id', $storeModel->tenant_id)
+            ->whereNull('si.deleted_at')
+            ->where('sb.on_hand', '>', 0)
+            ->get([
+                'si.id as store_item_id',
+                'si.sku',
+                'si.name_override',
+                'si.master_product_id',
+                'sb.on_hand',
+            ]);
+
+        $masterIds = $stockedItems->pluck('master_product_id')->filter()->unique()->values()->all();
+        $masterNames = $masterIds !== []
+            ? Product::query()->whereIn('id', $masterIds)->pluck('name', 'id')
+            : collect();
+
+        $unbinnedItems = [];
+        foreach ($stockedItems as $si) {
+            $itemId = (string) $si->store_item_id;
+            $onHand = round((float) $si->on_hand, 3);
+            $binnedQty = round((float) ($binnedByItem[$itemId] ?? 0.0), 3);
+            $unbinnedQty = round($onHand - $binnedQty, 3);
+            if ($unbinnedQty <= 0.0001) {
+                continue;
+            }
+            $masterName = $si->master_product_id ? ($masterNames[$si->master_product_id] ?? null) : null;
+            $unbinnedItems[] = [
+                'store_item_id' => $itemId,
+                'sku' => (string) ($si->sku ?? ''),
+                'name' => (string) ($si->name_override ?: ($masterName ?: ($si->sku ?: 'Item'))),
+                'on_hand' => $onHand,
+                'binned_qty' => $binnedQty,
+                'unbinned_qty' => $unbinnedQty,
+            ];
+        }
+        usort($unbinnedItems, static fn (array $a, array $b): int => $b['unbinned_qty'] <=> $a['unbinned_qty']);
+        $unbinnedItems = array_slice($unbinnedItems, 0, 100);
 
         if ($request->filled('page') || $request->filled('per_page')) {
             $page = max(1, (int) $request->query('page', 1));
             $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
             $total = $payload->count();
 
-            return ApiResponse::paginated($payload->forPage($page, $perPage)->values(), $total, $page, $perPage);
+            $response = ApiResponse::paginated($payload->forPage($page, $perPage)->values(), $total, $page, $perPage);
+            $body = $response->getData(true);
+            $body['meta']['unbinned_items'] = $unbinnedItems;
+            $body['unbinned_items'] = $unbinnedItems;
+            $response->setData($body);
+
+            return $response;
         }
 
-        return ApiResponse::ok($payload);
+        $response = ApiResponse::ok($payload, 200, ['unbinned_items' => $unbinnedItems]);
+        $body = $response->getData(true);
+        $body['unbinned_items'] = $unbinnedItems;
+        $response->setData($body);
+
+        return $response;
     }
 
     public function storeBin(Request $request, string $store): JsonResponse
@@ -821,6 +899,7 @@ class ProjectOpsController
             'shelf' => ['nullable', 'string', 'max:80'],
             'bin_code' => ['required', 'string', 'max:80'],
             'status' => ['nullable', Rule::in(['active', 'inactive'])],
+            'max_capacity_units' => ['nullable', 'integer', 'min:1', 'max:1000000'],
         ]);
         $binCode = strtoupper(trim($data['bin_code']));
         $exists = DB::table('warehouse_bins')
@@ -832,7 +911,7 @@ class ProjectOpsController
         }
 
         $id = (string) Str::uuid7();
-        DB::table('warehouse_bins')->insert([
+        $insert = [
             'id' => $id,
             'tenant_id' => $storeModel->tenant_id,
             'store_id' => $storeModel->id,
@@ -844,10 +923,410 @@ class ProjectOpsController
             'status' => $data['status'] ?? 'active',
             'created_at' => now(),
             'updated_at' => now(),
+        ];
+        if (Schema::hasColumn('warehouse_bins', 'max_capacity_units')) {
+            $insert['max_capacity_units'] = array_key_exists('max_capacity_units', $data) && $data['max_capacity_units'] !== null
+                ? (int) $data['max_capacity_units']
+                : null;
+        }
+        DB::table('warehouse_bins')->insert($insert);
+
+        if (array_key_exists('max_capacity_units', $data) && Schema::hasTable('warehouse_locations')) {
+            DB::table('warehouse_locations')
+                ->where('store_id', $storeModel->id)
+                ->where('code', $binCode)
+                ->update([
+                    'max_capacity_units' => $data['max_capacity_units'] !== null ? (int) $data['max_capacity_units'] : null,
+                    'updated_at' => now(),
+                ]);
+        }
+
+        AuditLog::write($storeModel->tenant_id, $request->user()?->id, 'warehouse.bin_created', $id, [
+            'bin_code' => $binCode,
+            'max_capacity_units' => $data['max_capacity_units'] ?? null,
         ]);
-        AuditLog::write($storeModel->tenant_id, $request->user()?->id, 'warehouse.bin_created', $id, ['bin_code' => $binCode]);
 
         return ApiResponse::ok(DB::table('warehouse_bins')->where('id', $id)->first(), 201);
+    }
+
+    public function updateBin(Request $request, string $store, string $bin): JsonResponse
+    {
+        $storeModel = $this->resolveStore($request, $store);
+        if ($storeModel instanceof JsonResponse) {
+            return $storeModel;
+        }
+
+        $existing = DB::table('warehouse_bins')
+            ->where('id', $bin)
+            ->where('store_id', $storeModel->id)
+            ->where('tenant_id', $storeModel->tenant_id)
+            ->first();
+        if (! $existing) {
+            return ApiResponse::error('resource.not_found', 'Storage bin not found in this location.', 404);
+        }
+
+        $data = $request->validate([
+            'zone' => ['sometimes', 'required', 'string', 'max:80'],
+            'aisle' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'rack' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'shelf' => ['sometimes', 'nullable', 'string', 'max:80'],
+            'bin_code' => ['sometimes', 'required', 'string', 'max:80'],
+            'status' => ['sometimes', Rule::in(['active', 'inactive'])],
+            'max_capacity_units' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1000000'],
+        ]);
+
+        $newCode = array_key_exists('bin_code', $data)
+            ? strtoupper(trim((string) $data['bin_code']))
+            : (string) $existing->bin_code;
+
+        if ($newCode !== (string) $existing->bin_code) {
+            $dup = DB::table('warehouse_bins')
+                ->where('store_id', $storeModel->id)
+                ->where('bin_code', $newCode)
+                ->where('id', '!=', $bin)
+                ->exists();
+            if ($dup) {
+                return ApiResponse::error('conflict.duplicate_bin', 'A bin with this code already exists in this location.', 422);
+            }
+        }
+
+        $updates = ['updated_at' => now()];
+        if (array_key_exists('zone', $data)) {
+            $updates['zone'] = trim((string) $data['zone']);
+        }
+        foreach (['aisle', 'rack', 'shelf'] as $field) {
+            if (array_key_exists($field, $data)) {
+                $val = $data[$field];
+                $updates[$field] = ($val !== null && trim((string) $val) !== '') ? trim((string) $val) : null;
+            }
+        }
+        if (array_key_exists('bin_code', $data)) {
+            $updates['bin_code'] = $newCode;
+        }
+        if (array_key_exists('status', $data)) {
+            $updates['status'] = (string) $data['status'];
+        }
+        if (array_key_exists('max_capacity_units', $data) && Schema::hasColumn('warehouse_bins', 'max_capacity_units')) {
+            $updates['max_capacity_units'] = $data['max_capacity_units'] !== null ? (int) $data['max_capacity_units'] : null;
+        }
+
+        DB::transaction(function () use ($bin, $storeModel, $existing, $updates, $newCode, $data): void {
+            DB::table('warehouse_bins')->where('id', $bin)->update($updates);
+
+            if (Schema::hasTable('warehouse_locations')) {
+                $locRow = DB::table('warehouse_locations')
+                    ->where('store_id', $storeModel->id)
+                    ->where('code', (string) $existing->bin_code)
+                    ->first(['id']);
+                if ($locRow) {
+                    $locUpd = ['updated_at' => now()];
+                    if (array_key_exists('zone', $updates)) {
+                        $locUpd['zone'] = $updates['zone'];
+                    }
+                    foreach (['aisle', 'rack', 'shelf'] as $field) {
+                        if (array_key_exists($field, $updates)) {
+                            $locUpd[$field] = $updates[$field];
+                        }
+                    }
+                    if (array_key_exists('status', $updates)) {
+                        $locUpd['is_active'] = $updates['status'] === 'active';
+                    }
+                    if (array_key_exists('max_capacity_units', $data)) {
+                        $locUpd['max_capacity_units'] = $data['max_capacity_units'] !== null ? (int) $data['max_capacity_units'] : null;
+                    }
+                    if ($newCode !== (string) $existing->bin_code) {
+                        $locDup = DB::table('warehouse_locations')
+                            ->where('store_id', $storeModel->id)
+                            ->where('code', $newCode)
+                            ->where('id', '!=', $locRow->id)
+                            ->exists();
+                        if (! $locDup) {
+                            $locUpd['code'] = $newCode;
+                        }
+                    }
+                    DB::table('warehouse_locations')->where('id', $locRow->id)->update($locUpd);
+                }
+            }
+        });
+
+        AuditLog::write($storeModel->tenant_id, $request->user()?->id, 'warehouse.bin_updated', $bin, [
+            'store_id' => (string) $storeModel->id,
+            'bin_code' => $newCode,
+            'after' => $updates,
+        ]);
+
+        $updated = DB::table('warehouse_bins')->where('id', $bin)->first();
+        if ($updated) {
+            $items = DB::table('warehouse_bin_balances')
+                ->join('store_items', 'store_items.id', '=', 'warehouse_bin_balances.store_item_id')
+                ->where('warehouse_bin_balances.store_id', $storeModel->id)
+                ->where('warehouse_bin_balances.bin_id', $bin)
+                ->where('warehouse_bin_balances.qty', '>', 0)
+                ->get(['warehouse_bin_balances.*', 'store_items.sku', 'store_items.name_override'])
+                ->values();
+            $updated->total_qty = (float) $items->sum('qty');
+            $updated->items = $items;
+        }
+
+        return ApiResponse::ok($updated);
+    }
+
+    public function deleteBin(Request $request, string $store, string $bin): JsonResponse
+    {
+        $storeModel = $this->resolveStore($request, $store);
+        if ($storeModel instanceof JsonResponse) {
+            return $storeModel;
+        }
+
+        $existing = DB::table('warehouse_bins')
+            ->where('id', $bin)
+            ->where('store_id', $storeModel->id)
+            ->where('tenant_id', $storeModel->tenant_id)
+            ->first();
+        if (! $existing) {
+            return ApiResponse::error('resource.not_found', 'Storage bin not found in this location.', 404);
+        }
+
+        $binnedQty = (float) DB::table('warehouse_bin_balances')
+            ->where('store_id', $storeModel->id)
+            ->where('bin_id', $bin)
+            ->sum('qty');
+        if ($binnedQty > 0.0001) {
+            return ApiResponse::error(
+                'bin.not_empty',
+                'Move or clear units out of this bin before deleting.',
+                422,
+                ['total_qty' => $binnedQty],
+            );
+        }
+
+        DB::transaction(function () use ($storeModel, $bin): void {
+            DB::table('warehouse_bin_balances')
+                ->where('store_id', $storeModel->id)
+                ->where('bin_id', $bin)
+                ->where('qty', '<=', 0)
+                ->delete();
+            DB::table('warehouse_bins')
+                ->where('id', $bin)
+                ->where('store_id', $storeModel->id)
+                ->delete();
+        });
+
+        AuditLog::write($storeModel->tenant_id, $request->user()?->id, 'warehouse.bin_deleted', $bin, [
+            'store_id' => (string) $storeModel->id,
+            'bin_code' => (string) $existing->bin_code,
+        ]);
+
+        return ApiResponse::ok(['deleted' => true, 'id' => $bin]);
+    }
+
+    public function transferBin(Request $request, string $store): JsonResponse
+    {
+        $storeModel = $this->resolveStore($request, $store);
+        if ($storeModel instanceof JsonResponse) {
+            return $storeModel;
+        }
+
+        $data = $request->validate([
+            'from_bin_id' => ['required', 'uuid'],
+            'to_bin_id' => ['required', 'uuid', 'different:from_bin_id'],
+            'store_item_id' => ['required', 'uuid'],
+            'qty' => ['required', 'numeric', 'gt:0'],
+            'notes' => ['nullable', 'string', 'max:240'],
+        ]);
+
+        $qty = round((float) $data['qty'], 3);
+        $actorId = $request->user()?->id ? (string) $request->user()->id : null;
+        $notes = isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null;
+
+        try {
+            $result = DB::transaction(function () use ($storeModel, $data, $qty, $actorId, $notes): array {
+                $fromBin = DB::table('warehouse_bins')
+                    ->where('id', $data['from_bin_id'])
+                    ->where('store_id', $storeModel->id)
+                    ->where('tenant_id', $storeModel->tenant_id)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $fromBin) {
+                    throw new \RuntimeException('resource.not_found:Source storage bin not found in this location.');
+                }
+
+                $toBin = DB::table('warehouse_bins')
+                    ->where('id', $data['to_bin_id'])
+                    ->where('store_id', $storeModel->id)
+                    ->where('tenant_id', $storeModel->tenant_id)
+                    ->lockForUpdate()
+                    ->first();
+                if (! $toBin) {
+                    throw new \RuntimeException('resource.not_found:Destination storage bin not found in this location.');
+                }
+                if ((string) ($toBin->status ?? 'active') !== 'active') {
+                    throw new \RuntimeException('validation.failed:Destination bin is inactive.');
+                }
+
+                $item = StoreItem::query()
+                    ->where('id', $data['store_item_id'])
+                    ->where('store_id', $storeModel->id)
+                    ->where('tenant_id', $storeModel->tenant_id)
+                    ->first();
+                if (! $item) {
+                    throw new \RuntimeException('resource.not_found:Item not found in this location.');
+                }
+
+                $sourceRows = DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $fromBin->id)
+                    ->where('store_item_id', $item->id)
+                    ->where('qty', '>', 0)
+                    ->orderBy('created_at')
+                    ->lockForUpdate()
+                    ->get();
+
+                $sourceAvailable = (float) $sourceRows->sum('qty');
+                if ($sourceAvailable + 0.0001 < $qty) {
+                    throw new \RuntimeException("bin.insufficient_qty:Source bin {$fromBin->bin_code} only has {$sourceAvailable} unit(s) of this item.");
+                }
+
+                // Resolve destination bin capacity from warehouse_bins.max_capacity_units (fallback warehouse_locations)
+                $destCap = property_exists($toBin, 'max_capacity_units') && $toBin->max_capacity_units !== null
+                    ? (float) $toBin->max_capacity_units
+                    : null;
+                if ($destCap === null && Schema::hasTable('warehouse_locations')) {
+                    $locCap = DB::table('warehouse_locations')
+                        ->where('store_id', $storeModel->id)
+                        ->where('code', $toBin->bin_code)
+                        ->value('max_capacity_units');
+                    if ($locCap !== null && (float) $locCap > 0) {
+                        $destCap = (float) $locCap;
+                    }
+                }
+
+                $destTotalBefore = (float) DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $toBin->id)
+                    ->lockForUpdate()
+                    ->sum('qty');
+
+                if ($destCap !== null && $destCap > 0 && ($destTotalBefore + $qty > $destCap + 0.0001)) {
+                    $remaining = max(0.0, round($destCap - $destTotalBefore, 3));
+                    throw new \RuntimeException("bin.capacity_exceeded:Bin {$toBin->bin_code} capacity exceeded (max {$destCap} units, remaining {$remaining}).");
+                }
+
+                $remainingToMove = $qty;
+                $movedBatchId = null;
+                foreach ($sourceRows as $sRow) {
+                    if ($remainingToMove <= 0.0001) {
+                        break;
+                    }
+                    $take = min((float) $sRow->qty, $remainingToMove);
+                    if ($movedBatchId === null && ! empty($sRow->batch_id)) {
+                        $movedBatchId = (string) $sRow->batch_id;
+                    }
+                    $nextSrcQty = max(0.0, round((float) $sRow->qty - $take, 3));
+                    DB::table('warehouse_bin_balances')->where('id', $sRow->id)->update([
+                        'qty' => $nextSrcQty <= 0.0001 ? 0.0 : $nextSrcQty,
+                        'updated_at' => now(),
+                    ]);
+                    $remainingToMove = round($remainingToMove - $take, 3);
+                }
+
+                $destBal = DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $toBin->id)
+                    ->where('store_item_id', $item->id)
+                    ->where('status', 'available')
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($destBal) {
+                    DB::table('warehouse_bin_balances')->where('id', $destBal->id)->update([
+                        'qty' => round((float) $destBal->qty + $qty, 3),
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    DB::table('warehouse_bin_balances')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $storeModel->tenant_id,
+                        'store_id' => $storeModel->id,
+                        'bin_id' => $toBin->id,
+                        'store_item_id' => $item->id,
+                        'batch_id' => $movedBatchId,
+                        'qty' => $qty,
+                        'status' => 'available',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+
+                if (Schema::hasTable('putaway_movements')) {
+                    DB::table('putaway_movements')->insert([
+                        'id' => (string) Str::uuid7(),
+                        'tenant_id' => $storeModel->tenant_id,
+                        'store_id' => $storeModel->id,
+                        'goods_receipt_id' => null,
+                        'store_item_id' => $item->id,
+                        'batch_id' => $movedBatchId,
+                        'bin_id' => $toBin->id,
+                        'qty' => $qty,
+                        'scanned_barcode' => null,
+                        'status' => 'completed',
+                        'client_uuid' => (string) Str::uuid7(),
+                        'user_id' => $actorId,
+                        'notes' => trim("Re-slot from {$fromBin->bin_code} → {$toBin->bin_code}".($notes ? " · {$notes}" : '')),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+
+                $fromItemQty = (float) DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $fromBin->id)
+                    ->where('store_item_id', $item->id)
+                    ->sum('qty');
+                $toItemQty = (float) DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $toBin->id)
+                    ->where('store_item_id', $item->id)
+                    ->sum('qty');
+                $fromTotal = (float) DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $fromBin->id)
+                    ->sum('qty');
+                $toTotal = (float) DB::table('warehouse_bin_balances')
+                    ->where('store_id', $storeModel->id)
+                    ->where('bin_id', $toBin->id)
+                    ->sum('qty');
+
+                return [
+                    'from_bin_id' => (string) $fromBin->id,
+                    'from_bin_code' => (string) $fromBin->bin_code,
+                    'to_bin_id' => (string) $toBin->id,
+                    'to_bin_code' => (string) $toBin->bin_code,
+                    'store_item_id' => (string) $item->id,
+                    'qty' => $qty,
+                    'from_bin_qty' => round($fromItemQty, 3),
+                    'to_bin_qty' => round($toItemQty, 3),
+                    'from_bin_total_qty' => round($fromTotal, 3),
+                    'to_bin_total_qty' => round($toTotal, 3),
+                ];
+            });
+        } catch (\RuntimeException $e) {
+            [$code, $msg] = array_pad(explode(':', $e->getMessage(), 2), 2, $e->getMessage());
+            $httpStatus = $code === 'resource.not_found' ? 404 : 422;
+
+            return ApiResponse::error($code, $msg, $httpStatus);
+        }
+
+        AuditLog::write($storeModel->tenant_id, $actorId, 'warehouse.bin_transferred', (string) $data['from_bin_id'], [
+            'store_id' => (string) $storeModel->id,
+            'from_bin_id' => (string) $data['from_bin_id'],
+            'to_bin_id' => (string) $data['to_bin_id'],
+            'store_item_id' => (string) $data['store_item_id'],
+            'qty' => $qty,
+            'notes' => $notes,
+        ]);
+
+        return ApiResponse::ok($result);
     }
 
     public function putaways(Request $request, string $store): JsonResponse
@@ -921,33 +1400,38 @@ class ProjectOpsController
             );
         }
 
-        // Enforce max_capacity_units if configured on the corresponding warehouse_locations record (INV-18)
-        if (Schema::hasTable('warehouse_locations')) {
+        // Enforce max_capacity_units if configured on warehouse_bins or corresponding warehouse_locations (INV-18)
+        $maxUnits = property_exists($bin, 'max_capacity_units') && $bin->max_capacity_units !== null && (float) $bin->max_capacity_units > 0
+            ? (float) $bin->max_capacity_units
+            : null;
+        if ($maxUnits === null && Schema::hasTable('warehouse_locations')) {
             $locMeta = DB::table('warehouse_locations')
                 ->where('store_id', $storeModel->id)
                 ->where('code', $bin->bin_code)
                 ->first(['max_capacity_units']);
             if ($locMeta && $locMeta->max_capacity_units !== null && (float) $locMeta->max_capacity_units > 0) {
-                $currentBinUnits = (float) DB::table('warehouse_bin_balances')
-                    ->where('store_id', $storeModel->id)
-                    ->where('bin_id', $bin->id)
-                    ->sum('qty');
                 $maxUnits = (float) $locMeta->max_capacity_units;
-                if ($currentBinUnits + (float) $data['qty'] > $maxUnits + 0.0001) {
-                    $remaining = max(0.0, $maxUnits - $currentBinUnits);
+            }
+        }
+        if ($maxUnits !== null) {
+            $currentBinUnits = (float) DB::table('warehouse_bin_balances')
+                ->where('store_id', $storeModel->id)
+                ->where('bin_id', $bin->id)
+                ->sum('qty');
+            if ($currentBinUnits + (float) $data['qty'] > $maxUnits + 0.0001) {
+                $remaining = max(0.0, $maxUnits - $currentBinUnits);
 
-                    return ApiResponse::error(
-                        'bin.capacity_exceeded',
-                        "Bin {$bin->bin_code} capacity exceeded (max {$maxUnits} units, remaining {$remaining}).",
-                        422,
-                        [
-                            'bin_code' => $bin->bin_code,
-                            'max_capacity_units' => $maxUnits,
-                            'current_units' => $currentBinUnits,
-                            'remaining_units' => $remaining,
-                        ],
-                    );
-                }
+                return ApiResponse::error(
+                    'bin.capacity_exceeded',
+                    "Bin {$bin->bin_code} capacity exceeded (max {$maxUnits} units, remaining {$remaining}).",
+                    422,
+                    [
+                        'bin_code' => $bin->bin_code,
+                        'max_capacity_units' => $maxUnits,
+                        'current_units' => $currentBinUnits,
+                        'remaining_units' => $remaining,
+                    ],
+                );
             }
         }
 
@@ -1129,6 +1613,9 @@ class ProjectOpsController
             'return_reason' => ['nullable', 'string', 'max:255'],
             'notes' => ['nullable', 'string', 'max:1000'],
             'fleet_vehicle_id' => ['nullable', 'uuid'],
+            'driver_id' => ['nullable', 'uuid'],
+            'create_fleet_trip' => ['nullable', 'boolean'],
+            'expected_eta_at' => ['nullable', 'date'],
             'as_draft' => ['nullable', 'boolean'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.store_item_id' => ['required', 'uuid'],
@@ -1222,7 +1709,7 @@ class ProjectOpsController
 
         // Resolve optional fleet vehicle & assigned driver without overwriting explicit overrides
         $fleetVehicleId = ! empty($data['fleet_vehicle_id']) ? (string) $data['fleet_vehicle_id'] : null;
-        $driverId = null;
+        $driverId = ! empty($data['driver_id']) ? (string) $data['driver_id'] : null;
         $vehicleNumber = trim((string) ($data['vehicle_number'] ?? '')) !== '' ? trim((string) $data['vehicle_number']) : null;
         $driverName = trim((string) ($data['driver_name'] ?? '')) !== '' ? trim((string) $data['driver_name']) : null;
         $driverPhone = trim((string) ($data['driver_phone'] ?? '')) !== '' ? trim((string) $data['driver_phone']) : null;
@@ -1237,10 +1724,25 @@ class ProjectOpsController
                 return ApiResponse::error('validation.invalid_vehicle', 'Selected fleet vehicle does not belong to this workspace.', 422);
             }
             $vehicleNumber = $resolvedFleet['vehicle_number'];
-            $driverId = $resolvedFleet['driver_id'];
-            $driverName = $resolvedFleet['driver_name'];
-            $driverPhone = $resolvedFleet['driver_phone'];
+            $driverId = $driverId ?? $resolvedFleet['driver_id'];
+            $driverName = $driverName ?? $resolvedFleet['driver_name'];
+            $driverPhone = $driverPhone ?? $resolvedFleet['driver_phone'];
         }
+
+        if ($driverId !== null) {
+            $resolvedDriver = $this->resolveFleetDriverDetails((string) $sourceStore->tenant_id, $driverId, [
+                'driver_name' => $driverName,
+                'driver_phone' => $driverPhone,
+            ]);
+            if ($resolvedDriver === null) {
+                return ApiResponse::error('validation.invalid_driver', 'Selected driver does not belong to this workspace.', 422);
+            }
+            $driverName = $resolvedDriver['driver_name'];
+            $driverPhone = $resolvedDriver['driver_phone'];
+        }
+
+        $createFleetTrip = ! empty($data['create_fleet_trip']);
+        $expectedEtaAt = ! empty($data['expected_eta_at']) ? (string) $data['expected_eta_at'] : null;
 
         $notes = isset($data['notes']) && trim((string) $data['notes']) !== '' ? trim((string) $data['notes']) : null;
 
@@ -1351,7 +1853,33 @@ class ProjectOpsController
             }
         }
 
-        return ApiResponse::ok(DB::table('stock_transfers')->where('id', $transferId)->first(), 201);
+        $createdTransfer = DB::table('stock_transfers')->where('id', $transferId)->first();
+        if ($createdTransfer && $createFleetTrip) {
+            $linkedTrip = $this->ensureLinkedFleetTripForTransfer(
+                $createdTransfer,
+                $sourceStore,
+                $destStore,
+                true,
+                $expectedEtaAt,
+                $actorId,
+            );
+            $createdTransfer = DB::table('stock_transfers')->where('id', $transferId)->first();
+            if ($createdTransfer && $linkedTrip) {
+                $createdTransfer->fleet_trip_number = (string) $linkedTrip->trip_number;
+            }
+        }
+
+        if ($createdTransfer) {
+            $this->dispatchTransferNotification(
+                (string) $sourceStore->tenant_id,
+                $createdTransfer,
+                $initialStatus,
+                $sourceStore->name,
+                $destStore->name,
+            );
+        }
+
+        return ApiResponse::ok($createdTransfer, 201);
     }
 
     /**
@@ -1364,9 +1892,11 @@ class ProjectOpsController
             return ApiResponse::error('auth.unauthorized', 'Tenant session required.', 401);
         }
 
+        $hasFleetTripCol = Schema::hasColumn('stock_transfers', 'fleet_trip_id') && Schema::hasTable('fleet_trips');
         $q = DB::table('stock_transfers as st')
             ->leftJoin('stores as src', 'src.id', '=', 'st.from_store_id')
             ->leftJoin('stores as dst', 'dst.id', '=', 'st.to_store_id')
+            ->when($hasFleetTripCol, static fn ($qb) => $qb->leftJoin('fleet_trips as ft', 'ft.id', '=', 'st.fleet_trip_id'))
             ->where('st.tenant_id', $tenantId);
 
         $assignedStoreIds = app(PermissionResolver::class)->assignedStoreIdsForRequest($request, $tenantId);
@@ -1405,15 +1935,20 @@ class ProjectOpsController
         $perPage = max(1, min(100, (int) $request->query('per_page', $defaultPerPage)));
         $total = (clone $q)->count();
 
+        $selectCols = [
+            'st.*',
+            'src.name as from_store_name',
+            'src.location_role as from_location_role',
+            'dst.name as to_store_name',
+            'dst.location_role as to_location_role',
+        ];
+        if ($hasFleetTripCol) {
+            $selectCols[] = 'ft.trip_number as fleet_trip_number';
+            $selectCols[] = 'ft.status as fleet_trip_status';
+        }
         $rows = $q->orderByDesc('st.created_at')
             ->forPage($page, $perPage)
-            ->get([
-                'st.*',
-                'src.name as from_store_name',
-                'src.location_role as from_location_role',
-                'dst.name as to_store_name',
-                'dst.location_role as to_location_role',
-            ]);
+            ->get($selectCols);
 
         $transferIds = $rows->pluck('id')->filter()->values()->all();
         $rawLines = empty($transferIds)
@@ -1443,6 +1978,9 @@ class ProjectOpsController
             $isDispatchedOrLater = in_array($trStatus, ['in_transit', 'received', 'partially_received', 'discrepancy_open', 'closed'], true);
 
             $tr->fleet_vehicle_id = $tr->fleet_vehicle_id ?? null;
+            $tr->fleet_trip_id = $tr->fleet_trip_id ?? null;
+            $tr->fleet_trip_number = $tr->fleet_trip_number ?? null;
+            $tr->fleet_trip_status = $tr->fleet_trip_status ?? null;
             $tr->driver_id = $tr->driver_id ?? null;
             $tr->notes = $tr->notes ?? null;
             $tr->lines = ($linesByTransfer->get($tr->id) ?? collect())->map(function ($l) use ($masterNames, $isDispatchedOrLater): array {
@@ -1545,6 +2083,367 @@ class ProjectOpsController
             'driver_name' => $driverName,
             'driver_phone' => $driverPhone,
         ];
+    }
+
+    /**
+     * Resolve tenant-scoped driver profile name/phone without overwriting explicit caller overrides.
+     *
+     * @param  array{driver_name?: ?string, driver_phone?: ?string}  $overrides
+     * @return array{driver_id: string, driver_name: ?string, driver_phone: ?string}|null
+     */
+    private function resolveFleetDriverDetails(string $tenantId, string $driverId, array $overrides = []): ?array
+    {
+        if (! Schema::hasTable('staff_profiles')) {
+            return null;
+        }
+
+        $driver = DB::table('staff_profiles as sp')
+            ->leftJoin('users as u', 'u.id', '=', 'sp.user_id')
+            ->where('sp.tenant_id', $tenantId)
+            ->where('sp.id', $driverId)
+            ->first(['sp.id', 'sp.display_name', 'u.name as user_name', 'u.phone_e164']);
+
+        if (! $driver) {
+            return null;
+        }
+
+        $overrideName = trim((string) ($overrides['driver_name'] ?? ''));
+        $overridePhone = trim((string) ($overrides['driver_phone'] ?? ''));
+        $resolvedName = trim((string) ($driver->display_name ?: ($driver->user_name ?: '')));
+        $resolvedPhone = trim((string) ($driver->phone_e164 ?? ''));
+
+        return [
+            'driver_id' => (string) $driver->id,
+            'driver_name' => $overrideName !== '' ? $overrideName : ($resolvedName !== '' ? $resolvedName : null),
+            'driver_phone' => $overridePhone !== '' ? $overridePhone : ($resolvedPhone !== '' ? $resolvedPhone : null),
+        ];
+    }
+
+    /**
+     * Ensure a Stock Transfer has a real linked `fleet_trips` (`branch_replenishment`) + 2 `fleet_trip_stops`
+     * (`hub_pickup` at source, `branch_transfer` at destination) when `create_fleet_trip = true`,
+     * and synchronize linked trip state when the transfer advances to `in_transit` or `rejected`.
+     */
+    private function ensureLinkedFleetTripForTransfer(
+        object $tr,
+        Store $sourceStore,
+        Store $destStore,
+        bool $createFleetTrip,
+        ?string $expectedEtaAt = null,
+        ?string $actorId = null,
+    ): ?object {
+        if (! Schema::hasTable('fleet_trips') || ! Schema::hasTable('fleet_trip_stops') || ! Schema::hasTable('fleet_vehicles')) {
+            return null;
+        }
+
+        $tenantId = (string) $tr->tenant_id;
+        $trStatus = (string) ($tr->status ?? 'requested');
+        $isInTransit = $trStatus === 'in_transit';
+
+        // If already linked to a fleet trip, keep its lifecycle synced
+        $existingTripId = property_exists($tr, 'fleet_trip_id') && ! empty($tr->fleet_trip_id)
+            ? (string) $tr->fleet_trip_id
+            : null;
+        if ($existingTripId !== null) {
+            $existingTrip = DB::table('fleet_trips')->where('id', $existingTripId)->where('tenant_id', $tenantId)->first();
+            if ($existingTrip) {
+                if ($isInTransit && (string) $existingTrip->status === 'planned') {
+                    DB::table('fleet_trips')->where('id', $existingTripId)->update([
+                        'status' => 'in_transit',
+                        'started_at' => $existingTrip->started_at ?? now(),
+                        'eta_at' => $expectedEtaAt ? Carbon::parse($expectedEtaAt) : $existingTrip->eta_at,
+                        'updated_at' => now(),
+                    ]);
+                    DB::table('fleet_trip_stops')
+                        ->where('trip_id', $existingTripId)
+                        ->where('sequence', 1)
+                        ->update(['status' => 'completed', 'completed_at' => now(), 'updated_at' => now()]);
+                    DB::table('fleet_trip_stops')
+                        ->where('trip_id', $existingTripId)
+                        ->where('sequence', 2)
+                        ->update(['status' => 'en_route', 'updated_at' => now()]);
+                    if (! empty($existingTrip->vehicle_id)) {
+                        DB::table('fleet_vehicles')->where('id', $existingTrip->vehicle_id)->update([
+                            'status' => 'in_transit',
+                            'updated_at' => now(),
+                        ]);
+                    }
+                } elseif (in_array($trStatus, ['rejected', 'cancelled'], true) && ! in_array((string) $existingTrip->status, ['completed', 'cancelled'], true)) {
+                    DB::table('fleet_trips')->where('id', $existingTripId)->update([
+                        'status' => 'cancelled',
+                        'updated_at' => now(),
+                    ]);
+                    if (! empty($existingTrip->vehicle_id)) {
+                        DB::table('fleet_vehicles')->where('id', $existingTrip->vehicle_id)->update([
+                            'status' => 'idle',
+                            'updated_at' => now(),
+                        ]);
+                    }
+                }
+
+                return DB::table('fleet_trips')->where('id', $existingTripId)->first();
+            }
+        }
+
+        if (! $createFleetTrip) {
+            return null;
+        }
+
+        $fleetVehicleId = property_exists($tr, 'fleet_vehicle_id') && ! empty($tr->fleet_vehicle_id)
+            ? (string) $tr->fleet_vehicle_id
+            : null;
+        $driverId = property_exists($tr, 'driver_id') && ! empty($tr->driver_id)
+            ? (string) $tr->driver_id
+            : null;
+
+        if ($fleetVehicleId === null && $driverId === null) {
+            return null;
+        }
+
+        $vehicle = null;
+        if ($fleetVehicleId !== null) {
+            $vehicle = DB::table('fleet_vehicles')
+                ->where('id', $fleetVehicleId)
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->first();
+        }
+        if (! $vehicle && $driverId !== null) {
+            $vehicle = DB::table('fleet_vehicles')
+                ->where('tenant_id', $tenantId)
+                ->where('assigned_driver_id', $driverId)
+                ->whereNull('deleted_at')
+                ->first();
+        }
+        if (! $vehicle) {
+            $vehicle = DB::table('fleet_vehicles')
+                ->where('tenant_id', $tenantId)
+                ->whereNull('deleted_at')
+                ->orderByRaw('CASE WHEN home_store_id = ? THEN 0 ELSE 1 END', [(string) $sourceStore->id])
+                ->orderBy('created_at')
+                ->first();
+        }
+        if (! $vehicle) {
+            return null;
+        }
+
+        if ($driverId === null && ! empty($vehicle->assigned_driver_id)) {
+            $driverId = (string) $vehicle->assigned_driver_id;
+        }
+
+        // Generate unique tenant-scoped trip_number
+        $prefix = 'TRP-'.now()->format('ymd').'-';
+        $tripNumber = null;
+        for ($i = 0; $i < 10; $i++) {
+            $candidate = $prefix.strtoupper(Str::random(4));
+            if (! DB::table('fleet_trips')->where('tenant_id', $tenantId)->where('trip_number', $candidate)->exists()) {
+                $tripNumber = $candidate;
+                break;
+            }
+        }
+        if ($tripNumber === null) {
+            $tripNumber = $prefix.strtoupper(substr(str_replace('-', '', (string) Str::uuid7()), 0, 6));
+        }
+
+        $tripId = (string) Str::uuid7();
+        $now = now();
+        $etaAt = $expectedEtaAt ? Carbon::parse($expectedEtaAt) : $now->copy()->addHours(2);
+        $trNumber = (string) ($tr->transfer_number ?: ('TR-'.substr((string) $tr->id, 0, 8)));
+
+        $formatAddress = static function (Store $st): ?string {
+            $parts = array_filter([
+                trim((string) ($st->address_line ?? '')),
+                trim((string) ($st->city ?? '')),
+                trim((string) ($st->pincode ?? '')),
+            ]);
+
+            return $parts !== [] ? mb_substr(implode(', ', $parts), 0, 320) : null;
+        };
+
+        DB::transaction(function () use (
+            $tripId,
+            $tenantId,
+            $sourceStore,
+            $destStore,
+            $vehicle,
+            $driverId,
+            $tripNumber,
+            $isInTransit,
+            $now,
+            $etaAt,
+            $tr,
+            $trNumber,
+            $formatAddress
+        ): void {
+            DB::table('fleet_trips')->insert([
+                'id' => $tripId,
+                'tenant_id' => $tenantId,
+                'origin_store_id' => (string) $sourceStore->id,
+                'vehicle_id' => (string) $vehicle->id,
+                'driver_id' => $driverId,
+                'trip_number' => $tripNumber,
+                'trip_kind' => 'branch_replenishment',
+                'status' => $isInTransit ? 'in_transit' : 'planned',
+                'total_load_kg' => 0.0,
+                'total_distance_km' => 0.0,
+                'remaining_distance_km' => 0.0,
+                'planned_start_at' => $now,
+                'started_at' => $isInTransit ? $now : null,
+                'eta_at' => $etaAt,
+                'completed_at' => null,
+                'route_polyline' => null,
+                'notes' => trim("Auto-linked from Stock Transfer {$trNumber}".(! empty($tr->route_name) ? " · Route: {$tr->route_name}" : '')),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            DB::table('fleet_trip_stops')->insert([
+                [
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'trip_id' => $tripId,
+                    'sequence' => 1,
+                    'stop_type' => 'hub_pickup',
+                    'order_id' => null,
+                    'stock_transfer_id' => (string) $tr->id,
+                    'store_id' => (string) $sourceStore->id,
+                    'label' => mb_substr('Pickup: '.$sourceStore->name, 0, 160),
+                    'address' => $formatAddress($sourceStore),
+                    'lat' => $sourceStore->lat ?? null,
+                    'lng' => $sourceStore->lng ?? null,
+                    'load_kg' => 0.0,
+                    'status' => $isInTransit ? 'completed' : 'pending',
+                    'eta_at' => $now,
+                    'arrived_at' => $isInTransit ? $now : null,
+                    'completed_at' => $isInTransit ? $now : null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ],
+                [
+                    'id' => (string) Str::uuid7(),
+                    'tenant_id' => $tenantId,
+                    'trip_id' => $tripId,
+                    'sequence' => 2,
+                    'stop_type' => 'branch_transfer',
+                    'order_id' => null,
+                    'stock_transfer_id' => (string) $tr->id,
+                    'store_id' => (string) $destStore->id,
+                    'label' => mb_substr('Deliver: '.$destStore->name, 0, 160),
+                    'address' => $formatAddress($destStore),
+                    'lat' => $destStore->lat ?? null,
+                    'lng' => $destStore->lng ?? null,
+                    'load_kg' => 0.0,
+                    'status' => $isInTransit ? 'en_route' : 'pending',
+                    'eta_at' => $etaAt,
+                    'arrived_at' => null,
+                    'completed_at' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ],
+            ]);
+
+            $trUpdate = ['updated_at' => $now];
+            if (Schema::hasColumn('stock_transfers', 'fleet_trip_id')) {
+                $trUpdate['fleet_trip_id'] = $tripId;
+            }
+            if (Schema::hasColumn('stock_transfers', 'fleet_vehicle_id') && empty($tr->fleet_vehicle_id)) {
+                $trUpdate['fleet_vehicle_id'] = (string) $vehicle->id;
+            }
+            if (Schema::hasColumn('stock_transfers', 'driver_id') && empty($tr->driver_id) && $driverId !== null) {
+                $trUpdate['driver_id'] = $driverId;
+            }
+            DB::table('stock_transfers')->where('id', $tr->id)->update($trUpdate);
+
+            if ($isInTransit) {
+                DB::table('fleet_vehicles')->where('id', $vehicle->id)->update([
+                    'status' => 'in_transit',
+                    'updated_at' => $now,
+                ]);
+            }
+        });
+
+        AuditLog::write($tenantId, $actorId, 'fleet.trip_created', $tripId, [
+            'trip_number' => $tripNumber,
+            'trip_kind' => 'branch_replenishment',
+            'stock_transfer_id' => (string) $tr->id,
+            'vehicle_id' => (string) $vehicle->id,
+            'driver_id' => $driverId,
+        ]);
+
+        return DB::table('fleet_trips')->where('id', $tripId)->first();
+    }
+
+    /**
+     * Dispatch persistent in-app notification + live SSE `transfer.updated` event for transfer lifecycle stages.
+     */
+    private function dispatchTransferNotification(
+        string $tenantId,
+        object $tr,
+        string $stage,
+        ?string $fromStoreName = null,
+        ?string $toStoreName = null,
+        ?string $note = null,
+    ): void {
+        $transferId = (string) $tr->id;
+        $trNumber = (string) ($tr->transfer_number ?: ('TR-'.substr($transferId, 0, 8)));
+
+        if ($fromStoreName === null || $toStoreName === null) {
+            $storeNames = DB::table('stores')
+                ->whereIn('id', array_filter([(string) $tr->from_store_id, (string) $tr->to_store_id]))
+                ->pluck('name', 'id');
+            $fromStoreName = $fromStoreName ?: (string) ($storeNames[$tr->from_store_id] ?? 'Source Branch');
+            $toStoreName = $toStoreName ?: (string) ($storeNames[$tr->to_store_id] ?? 'Destination Branch');
+        }
+
+        $stageLabel = match ($stage) {
+            'draft' => 'Draft Saved',
+            'requested' => 'Requested',
+            'approved' => 'Approved',
+            'rejected' => 'Rejected',
+            'picking' => 'Picking Started',
+            'in_transit' => 'Dispatched (In Transit)',
+            'partially_received' => 'Partially Received',
+            'received' => 'Received',
+            'cancelled' => 'Cancelled',
+            default => ucwords(str_replace('_', ' ', $stage)),
+        };
+
+        $payload = [
+            'transfer_id' => $transferId,
+            'transfer_number' => $trNumber,
+            'status' => (string) ($tr->status ?? $stage),
+            'stage' => $stage,
+            'from_store_id' => (string) $tr->from_store_id,
+            'to_store_id' => (string) $tr->to_store_id,
+            'from_store_name' => $fromStoreName,
+            'to_store_name' => $toStoreName,
+            'fleet_trip_id' => property_exists($tr, 'fleet_trip_id') ? ($tr->fleet_trip_id ?: null) : null,
+            'fleet_trip_number' => property_exists($tr, 'fleet_trip_number') ? ($tr->fleet_trip_number ?: null) : null,
+        ];
+
+        $body = "{$fromStoreName} → {$toStoreName} · {$stageLabel}"
+            .(! empty($payload['fleet_trip_number']) ? " · Fleet Trip {$payload['fleet_trip_number']}" : '')
+            .($note ? " · {$note}" : '');
+
+        InAppNotificationService::dispatch(
+            tenantId: $tenantId,
+            category: 'transfer',
+            eventKey: "transfer.{$stage}",
+            title: "Transfer {$trNumber}: {$stageLabel}",
+            body: $body,
+            actionUrl: "/warehouse/transfers/{$transferId}",
+            meta: $payload,
+            storeId: null,
+            audience: 'staff',
+        );
+
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'transfer.updated',
+            payload: $payload,
+            storeId: null,
+            audience: 'staff',
+        );
     }
 
     /**
@@ -1695,8 +2594,24 @@ class ProjectOpsController
 
         $docNumber = 'TRQ-'.preg_replace('/^TR-/', '', (string) ($tr->transfer_number ?: substr($tr->id, 0, 6)));
 
+        $fleetTripId = property_exists($tr, 'fleet_trip_id') && ! empty($tr->fleet_trip_id)
+            ? (string) $tr->fleet_trip_id
+            : null;
+        $fleetTrip = ($fleetTripId !== null && Schema::hasTable('fleet_trips'))
+            ? DB::table('fleet_trips')
+                ->where('id', $fleetTripId)
+                ->where('tenant_id', $tenantId)
+                ->first(['id', 'trip_number', 'trip_kind', 'status', 'vehicle_id', 'driver_id', 'eta_at', 'started_at', 'completed_at'])
+            : null;
+        $tr->fleet_trip_id = $fleetTripId;
+        $tr->fleet_trip_number = $fleetTrip ? (string) $fleetTrip->trip_number : null;
+        $tr->fleet_trip_status = $fleetTrip ? (string) $fleetTrip->status : null;
+
         return ApiResponse::ok([
             'document_number' => $docNumber,
+            'fleet_trip_id' => $fleetTripId,
+            'fleet_trip_number' => $fleetTrip ? (string) $fleetTrip->trip_number : null,
+            'fleet_trip' => $fleetTrip,
             'transfer' => $tr,
             'tenant' => $tenant,
             'from_location' => $fromLocation,
@@ -1785,6 +2700,9 @@ class ProjectOpsController
             'dispatched_quantities.*' => ['numeric', 'gt:0'],
             'reason' => ['nullable', 'string', 'max:500'],
             'fleet_vehicle_id' => ['nullable', 'uuid'],
+            'driver_id' => ['nullable', 'uuid'],
+            'create_fleet_trip' => ['nullable', 'boolean'],
+            'expected_eta_at' => ['nullable', 'date'],
             'vehicle_number' => ['nullable', 'string', 'max:60'],
             'route_name' => ['nullable', 'string', 'max:140'],
             'driver_name' => ['nullable', 'string', 'max:140'],
@@ -1794,6 +2712,8 @@ class ProjectOpsController
 
         $actorId = $request->user()?->id ? (string) $request->user()->id : null;
         $stage = (string) $data['stage'];
+        $createFleetTrip = ! empty($data['create_fleet_trip']);
+        $expectedEtaAt = ! empty($data['expected_eta_at']) ? (string) $data['expected_eta_at'] : null;
 
         try {
             $updated = DB::transaction(function () use ($transfer, $storeModel, $data, $stage, $actorId) {
@@ -1995,6 +2915,7 @@ class ProjectOpsController
                     'updated_at' => now(),
                 ];
 
+                $resolvedDriverId = ! empty($data['driver_id']) ? (string) $data['driver_id'] : null;
                 if (! empty($data['fleet_vehicle_id'])) {
                     $resolvedFleet = $this->resolveFleetVehicleDetails((string) $storeModel->tenant_id, (string) $data['fleet_vehicle_id'], [
                         'vehicle_number' => trim((string) ($data['vehicle_number'] ?? '')) !== '' ? trim((string) $data['vehicle_number']) : null,
@@ -2007,12 +2928,25 @@ class ProjectOpsController
                     if (Schema::hasColumn('stock_transfers', 'fleet_vehicle_id')) {
                         $dispatchUpdate['fleet_vehicle_id'] = $resolvedFleet['fleet_vehicle_id'];
                     }
-                    if (Schema::hasColumn('stock_transfers', 'driver_id')) {
-                        $dispatchUpdate['driver_id'] = $resolvedFleet['driver_id'];
-                    }
+                    $resolvedDriverId = $resolvedDriverId ?? $resolvedFleet['driver_id'];
                     $dispatchUpdate['vehicle_number'] = $resolvedFleet['vehicle_number'] ?? $dispatchUpdate['vehicle_number'];
                     $dispatchUpdate['driver_name'] = $resolvedFleet['driver_name'] ?? $dispatchUpdate['driver_name'];
                     $dispatchUpdate['driver_phone'] = $resolvedFleet['driver_phone'] ?? $dispatchUpdate['driver_phone'];
+                }
+
+                if ($resolvedDriverId !== null) {
+                    $resolvedDriver = $this->resolveFleetDriverDetails((string) $storeModel->tenant_id, $resolvedDriverId, [
+                        'driver_name' => trim((string) ($data['driver_name'] ?? '')) !== '' ? trim((string) $data['driver_name']) : null,
+                        'driver_phone' => trim((string) ($data['driver_phone'] ?? '')) !== '' ? trim((string) $data['driver_phone']) : null,
+                    ]);
+                    if ($resolvedDriver === null) {
+                        throw new \RuntimeException('validation.invalid_driver:Selected driver does not belong to this workspace.');
+                    }
+                    if (Schema::hasColumn('stock_transfers', 'driver_id')) {
+                        $dispatchUpdate['driver_id'] = $resolvedDriver['driver_id'];
+                    }
+                    $dispatchUpdate['driver_name'] = $resolvedDriver['driver_name'] ?? $dispatchUpdate['driver_name'];
+                    $dispatchUpdate['driver_phone'] = $resolvedDriver['driver_phone'] ?? $dispatchUpdate['driver_phone'];
                 }
 
                 DB::table('stock_transfers')->where('id', $transfer)->update($dispatchUpdate);
@@ -2036,6 +2970,83 @@ class ProjectOpsController
             };
 
             return ApiResponse::error($code, $msg, $httpStatus);
+        }
+
+        // Apply optional vehicle/driver metadata when sent on approved/picking stages as well
+        if ($updated && in_array($stage, ['approved', 'picking'], true) && (! empty($data['fleet_vehicle_id']) || ! empty($data['driver_id']) || ! empty($data['carrier_name']) || ! empty($data['route_name']))) {
+            $metaUpd = ['updated_at' => now()];
+            if (! empty($data['carrier_name'])) {
+                $metaUpd['carrier_name'] = $data['carrier_name'];
+            }
+            if (! empty($data['route_name'])) {
+                $metaUpd['route_name'] = $data['route_name'];
+            }
+            if (! empty($data['vehicle_number'])) {
+                $metaUpd['vehicle_number'] = $data['vehicle_number'];
+            }
+            if (! empty($data['fleet_vehicle_id'])) {
+                $rf = $this->resolveFleetVehicleDetails((string) $storeModel->tenant_id, (string) $data['fleet_vehicle_id'], [
+                    'vehicle_number' => $data['vehicle_number'] ?? null,
+                    'driver_name' => $data['driver_name'] ?? null,
+                    'driver_phone' => $data['driver_phone'] ?? null,
+                ]);
+                if ($rf !== null) {
+                    if (Schema::hasColumn('stock_transfers', 'fleet_vehicle_id')) {
+                        $metaUpd['fleet_vehicle_id'] = $rf['fleet_vehicle_id'];
+                    }
+                    if (Schema::hasColumn('stock_transfers', 'driver_id') && empty($data['driver_id']) && $rf['driver_id'] !== null) {
+                        $metaUpd['driver_id'] = $rf['driver_id'];
+                    }
+                    $metaUpd['vehicle_number'] = $rf['vehicle_number'] ?? ($metaUpd['vehicle_number'] ?? null);
+                    $metaUpd['driver_name'] = $rf['driver_name'] ?? ($data['driver_name'] ?? null);
+                    $metaUpd['driver_phone'] = $rf['driver_phone'] ?? ($data['driver_phone'] ?? null);
+                }
+            }
+            if (! empty($data['driver_id'])) {
+                $rd = $this->resolveFleetDriverDetails((string) $storeModel->tenant_id, (string) $data['driver_id'], [
+                    'driver_name' => $data['driver_name'] ?? null,
+                    'driver_phone' => $data['driver_phone'] ?? null,
+                ]);
+                if ($rd !== null) {
+                    if (Schema::hasColumn('stock_transfers', 'driver_id')) {
+                        $metaUpd['driver_id'] = $rd['driver_id'];
+                    }
+                    $metaUpd['driver_name'] = $rd['driver_name'];
+                    $metaUpd['driver_phone'] = $rd['driver_phone'];
+                }
+            }
+            if (count($metaUpd) > 1) {
+                DB::table('stock_transfers')->where('id', $transfer)->update($metaUpd);
+                $updated = DB::table('stock_transfers')->where('id', $transfer)->first();
+            }
+        }
+
+        if ($updated) {
+            $srcStore = Store::query()->where('id', $updated->from_store_id)->where('tenant_id', $storeModel->tenant_id)->first();
+            $dstStore = Store::query()->where('id', $updated->to_store_id)->where('tenant_id', $storeModel->tenant_id)->first();
+            if ($srcStore && $dstStore) {
+                $linkedTrip = $this->ensureLinkedFleetTripForTransfer(
+                    $updated,
+                    $srcStore,
+                    $dstStore,
+                    $createFleetTrip,
+                    $expectedEtaAt,
+                    $actorId,
+                );
+                $updated = DB::table('stock_transfers')->where('id', $transfer)->first();
+                if ($updated && $linkedTrip) {
+                    $updated->fleet_trip_number = (string) $linkedTrip->trip_number;
+                }
+            }
+
+            $this->dispatchTransferNotification(
+                (string) $storeModel->tenant_id,
+                $updated,
+                $stage,
+                $srcStore?->name,
+                $dstStore?->name,
+                ! empty($data['reason']) ? trim((string) $data['reason']) : null,
+            );
         }
 
         AuditLog::write($storeModel->tenant_id, $actorId, 'transfer.'.($stage === 'in_transit' ? 'dispatched' : $stage), $transfer);

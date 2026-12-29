@@ -2398,7 +2398,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                       <div>
                         <div className="text-[13px] font-semibold text-slate-900">Auto-confirm online orders</div>
                         <p className="mt-0.5 text-[12px] text-slate-500">
-                          Auto-confirms PAID online orders immediately. Cash on Delivery (COD) orders always require store admin acceptance before dispatch.
+                          Automatically confirms both Prepaid (once paid) and Cash on Delivery (COD) online orders straight to Accepted without manual review.
                         </p>
                       </div>
                       <button
@@ -2414,7 +2414,7 @@ export function OnlineStoreWorkspace({ initialSection = "settings" }: { initialS
                           void persistConfigImmediately(
                             next,
                             nextVal
-                              ? "Paid online orders will confirm automatically (COD still requires manual acceptance)."
+                              ? "Both Prepaid (once paid) and COD online orders will confirm automatically."
                               : "All online orders will wait for store admin acceptance.",
                           );
                         }}

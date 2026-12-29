@@ -80,16 +80,28 @@ class StoreItemController
                     ->orWhereNotExists(function ($catSub): void {
                         $catSub->select(DB::raw(1))
                             ->from('tenant_categories as tc_chk')
+                            ->leftJoin('tenant_categories as tc_parent', 'tc_parent.id', '=', 'tc_chk.parent_id')
+                            ->leftJoin('tenant_categories as tc_gp', 'tc_gp.id', '=', 'tc_parent.parent_id')
                             ->whereColumn('tc_chk.id', 'store_items.category_id')
-                            ->where('tc_chk.status', 'inactive');
+                            ->where(function ($q): void {
+                                $q->where('tc_chk.status', 'inactive')
+                                    ->orWhere('tc_parent.status', 'inactive')
+                                    ->orWhere('tc_gp.status', 'inactive');
+                            });
                     });
             })->where(function ($sub): void {
                 $sub->whereNull('store_items.sub_category_id')
                     ->orWhereNotExists(function ($subCatSub): void {
                         $subCatSub->select(DB::raw(1))
                             ->from('tenant_categories as tsc_chk')
+                            ->leftJoin('tenant_categories as tsc_parent', 'tsc_parent.id', '=', 'tsc_chk.parent_id')
+                            ->leftJoin('tenant_categories as tsc_gp', 'tsc_gp.id', '=', 'tsc_parent.parent_id')
                             ->whereColumn('tsc_chk.id', 'store_items.sub_category_id')
-                            ->where('tsc_chk.status', 'inactive');
+                            ->where(function ($q): void {
+                                $q->where('tsc_chk.status', 'inactive')
+                                    ->orWhere('tsc_parent.status', 'inactive')
+                                    ->orWhere('tsc_gp.status', 'inactive');
+                            });
                     });
             })->where(function ($sub): void {
                 $sub->whereNull('store_items.brand_id')
@@ -569,7 +581,12 @@ class StoreItemController
         }
 
         $code = (string) $request->query('code', '');
-        $found = $this->items->lookup($model, $code);
+        $channel = strtolower(trim((string) $request->query('channel', '')));
+        $availableOnly = $request->boolean('available_only', false);
+        $includeInactive = $request->boolean('include_inactive', false);
+        $excludeInactiveCatalog = ($channel === 'pos' || $availableOnly) ? true : ! $includeInactive;
+
+        $found = $this->items->lookup($model, $code, $excludeInactiveCatalog);
         if (! $found) {
             return ApiResponse::error('resource.not_found', 'No store item uses that code.', 404);
         }

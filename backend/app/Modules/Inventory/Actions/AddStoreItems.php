@@ -11,6 +11,7 @@ use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Tenancy\Models\Store;
 use App\Services\BatchManagementService;
 use App\Support\ActiveItemPrice;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -565,7 +566,7 @@ class AddStoreItems
         });
     }
 
-    public function lookup(Store $store, string $code): ?array
+    public function lookup(Store $store, string $code, bool $excludeInactiveCatalog = true): ?array
     {
         $rawCode = trim($code);
         try {
@@ -604,8 +605,8 @@ class AddStoreItems
             }
         }
 
+        $trimmed = ltrim($code, '0');
         if (! $item) {
-            $trimmed = ltrim($code, '0');
             $item = StoreItem::query()->where('store_id', $store->id)
                 ->where(function ($q) use ($code, $normalised, $trimmed) {
                     $q->where('sku', $code)
@@ -635,16 +636,23 @@ class AddStoreItems
         }
 
         if (! $item && $trimmed !== '') {
-            $item = StoreItem::query()->where('store_id', $store->id)
+            $fuzzyQuery = StoreItem::query()->where('store_id', $store->id)
                 ->where(function ($q) use ($code, $trimmed) {
                     $q->where('sku', 'like', "%{$code}%")
                         ->orWhere('sku', 'like', "%{$trimmed}%");
-                })
-                ->first();
+                });
+            if ($excludeInactiveCatalog) {
+                $this->applyActiveCatalogFilter($fuzzyQuery);
+            }
+            $item = $fuzzyQuery->first();
         }
 
         if (! $item) {
             return app(CatalogIngestor::class)->resolveForStore($store, $code, $this);
+        }
+
+        if ($excludeInactiveCatalog && $this->hasInactiveCatalogTaxonomy((string) $store->tenant_id, $item)) {
+            return null;
         }
 
         $masterName = $item->master_product_id
@@ -652,6 +660,93 @@ class AddStoreItems
             : null;
 
         return $this->present($item, $masterName ?: $item->name_override ?: $item->sku);
+    }
+
+    /**
+     * Check whether an item's category, subcategory, ancestor category, or brand is marked inactive.
+     */
+    private function hasInactiveCatalogTaxonomy(string $tenantId, StoreItem $item): bool
+    {
+        $details = is_array($item->details) ? $item->details : [];
+        $categoryIds = array_values(array_unique(array_filter([
+            $item->category_id ? (string) $item->category_id : null,
+            $item->sub_category_id ? (string) $item->sub_category_id : null,
+            ! empty($details['sub_category_id']) ? (string) $details['sub_category_id'] : null,
+        ])));
+
+        if ($categoryIds !== [] && Schema::hasTable('tenant_categories')) {
+            $inactiveCat = DB::table('tenant_categories as tc')
+                ->leftJoin('tenant_categories as tc_parent', 'tc_parent.id', '=', 'tc.parent_id')
+                ->leftJoin('tenant_categories as tc_gp', 'tc_gp.id', '=', 'tc_parent.parent_id')
+                ->where('tc.tenant_id', $tenantId)
+                ->whereIn('tc.id', $categoryIds)
+                ->where(function ($q): void {
+                    $q->where('tc.status', 'inactive')
+                        ->orWhere('tc_parent.status', 'inactive')
+                        ->orWhere('tc_gp.status', 'inactive');
+                })
+                ->exists();
+            if ($inactiveCat) {
+                return true;
+            }
+        }
+
+        if ($item->brand_id && Schema::hasTable('tenant_brands')) {
+            $inactiveBrand = DB::table('tenant_brands')
+                ->where('tenant_id', $tenantId)
+                ->where('id', $item->brand_id)
+                ->where('status', 'inactive')
+                ->exists();
+            if ($inactiveBrand) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  Builder<StoreItem>  $query
+     */
+    private function applyActiveCatalogFilter($query): void
+    {
+        $query->where(function ($sub): void {
+            $sub->whereNull('store_items.category_id')
+                ->orWhereNotExists(function ($catSub): void {
+                    $catSub->select(DB::raw(1))
+                        ->from('tenant_categories as tc_chk')
+                        ->leftJoin('tenant_categories as tc_parent', 'tc_parent.id', '=', 'tc_chk.parent_id')
+                        ->leftJoin('tenant_categories as tc_gp', 'tc_gp.id', '=', 'tc_parent.parent_id')
+                        ->whereColumn('tc_chk.id', 'store_items.category_id')
+                        ->where(function ($q): void {
+                            $q->where('tc_chk.status', 'inactive')
+                                ->orWhere('tc_parent.status', 'inactive')
+                                ->orWhere('tc_gp.status', 'inactive');
+                        });
+                });
+        })->where(function ($sub): void {
+            $sub->whereNull('store_items.sub_category_id')
+                ->orWhereNotExists(function ($subCatSub): void {
+                    $subCatSub->select(DB::raw(1))
+                        ->from('tenant_categories as tsc_chk')
+                        ->leftJoin('tenant_categories as tsc_parent', 'tsc_parent.id', '=', 'tsc_chk.parent_id')
+                        ->leftJoin('tenant_categories as tsc_gp', 'tsc_gp.id', '=', 'tsc_parent.parent_id')
+                        ->whereColumn('tsc_chk.id', 'store_items.sub_category_id')
+                        ->where(function ($q): void {
+                            $q->where('tsc_chk.status', 'inactive')
+                                ->orWhere('tsc_parent.status', 'inactive')
+                                ->orWhere('tsc_gp.status', 'inactive');
+                        });
+                });
+        })->where(function ($sub): void {
+            $sub->whereNull('store_items.brand_id')
+                ->orWhereNotExists(function ($brandSub): void {
+                    $brandSub->select(DB::raw(1))
+                        ->from('tenant_brands as tb_chk')
+                        ->whereColumn('tb_chk.id', 'store_items.brand_id')
+                        ->where('tb_chk.status', 'inactive');
+                });
+        });
     }
 
     private function selling(int $mrp, int $marginBps): int

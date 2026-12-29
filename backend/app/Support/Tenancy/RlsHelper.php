@@ -182,6 +182,7 @@ class RlsHelper
         'product_reviews',
         'gift_cards',
         'gift_card_transactions',
+        'in_app_notifications',
     ];
 
     /**

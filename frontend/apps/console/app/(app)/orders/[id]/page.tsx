@@ -53,6 +53,7 @@ import {
   getRoutingSummary,
   type RoutingDecisionLog,
 } from "../../../../components/routing-decision-modal";
+import { useRealtimeTopic } from "../../../lib/use-realtime-sse";
 import { useSmartPoll } from "../../../lib/use-smart-poll";
 
 type OrderLine = {
@@ -633,6 +634,18 @@ export default function OrderDetailPage() {
   }, [loadOrder]);
 
   // 10-second live auto-refresh polling (paused while mutating or editing modals)
+  const orderLiveRefreshEnabled =
+    Boolean(orderId) &&
+    !busy &&
+    !cancelModalOpen &&
+    !routingModalOpen &&
+    !reassignModalOpen &&
+    !otpModalOpen &&
+    !savingEstDate &&
+    !rejectModalTarget &&
+    !inspectModalTarget &&
+    !returnBusyId;
+
   useSmartPoll(
     async (signal) => {
       await loadOrder(true, signal);
@@ -640,17 +653,20 @@ export default function OrderDetailPage() {
     10_000,
     {
       immediate: false,
-      enabled:
-        Boolean(orderId) &&
-        !busy &&
-        !cancelModalOpen &&
-        !routingModalOpen &&
-        !reassignModalOpen &&
-        !otpModalOpen &&
-        !savingEstDate &&
-        !rejectModalTarget &&
-        !inspectModalTarget &&
-        !returnBusyId,
+      enabled: orderLiveRefreshEnabled,
+    },
+  );
+
+  useRealtimeTopic(
+    ["order.created", "order.updated", "delivery.updated"],
+    (event) => {
+      const eventOrderId = String(event.data?.order_id ?? event.data?.id ?? "");
+      if (eventOrderId && orderId && eventOrderId !== orderId) return;
+      void loadOrder(true);
+    },
+    {
+      enabled: orderLiveRefreshEnabled,
+      debounceMs: 250,
     },
   );
 

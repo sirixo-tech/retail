@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeTopic } from "../../../lib/use-realtime-sse";
 import { useSmartPoll } from "../../../lib/use-smart-poll";
 
 type StoreLocationRow = {
@@ -524,6 +525,16 @@ export default function PrinterQueuePage() {
     (signal) => fetchQueue(storeId, signal, !initialLoading),
     POLL_INTERVAL_MS,
     { enabled: Boolean(storeId) && !pollPaused, immediate: true },
+  );
+
+  useRealtimeTopic(
+    ["print.updated"],
+    () => {
+      if (storeId && !pollPaused) {
+        void fetchQueue(storeId, undefined, true);
+      }
+    },
+    { enabled: Boolean(storeId) && !pollPaused, debounceMs: 200 },
   );
 
   // Immediate refresh whenever storeId changes while polling is paused

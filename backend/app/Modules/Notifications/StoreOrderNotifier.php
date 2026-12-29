@@ -4,9 +4,11 @@ namespace App\Modules\Notifications;
 
 use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Identity\Support\PermissionResolver;
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\Services\TenantNotificationService;
 use App\Modules\Platform\Http\Controllers\PlatformPushController;
 use App\Modules\Platform\Services\FcmHttpV1Service;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Support\Tenancy\TenantContext;
@@ -186,8 +188,74 @@ class StoreOrderNotifier
         // 4b. High-priority FCM push to POS app devices registered for the fulfilling store
         $this->notifyPosDevicesNewOrder($store, $order, $notif, $formattedTotal);
 
+        // 4c. Wave 2/3: Unified in-app notification + Realtime SSE broadcast for ALL fulfilling stores (retail stores & warehouses)
+        $this->notifyStoreStaffOrderCreated($store, $order, $formattedTotal, $paymentMethod);
+
         // 5. B2-01: Notify fulfilling warehouse's assigned warehouse_manager / orders.manage staff
         $this->notifyFulfillingWarehouseManagers($store, $order, $notif, $formattedTotal);
+    }
+
+    /**
+     * Dispatch persistent in-app notification + live SSE `order.created` event to the fulfilling store
+     * (works for BOTH regular retail stores AND warehouses/dark stores).
+     */
+    private function notifyStoreStaffOrderCreated(Store $store, object $order, string $formattedTotal, string $paymentMethod): void
+    {
+        try {
+            $allocatedStoreId = ! empty($order->allocated_store_id)
+                ? (string) $order->allocated_store_id
+                : (string) $store->id;
+
+            $allocatedStore = $allocatedStoreId === (string) $store->id
+                ? $store
+                : (Store::query()->withoutGlobalScopes()->where('id', $allocatedStoreId)->first() ?? $store);
+
+            $targetTenantId = (string) ($allocatedStore->tenant_id ?: $store->tenant_id);
+            $orderNumber = (string) ($order->number ?? $order->id);
+            $customerName = (string) ($order->customer_name ?? 'Customer');
+            $fulfillmentLabel = ($order->fulfillment ?? 'delivery') === 'delivery' ? 'Delivery' : 'Pickup';
+            $statusLabel = (string) ($order->status ?? 'placed');
+            $title = "New Online Order #{$orderNumber}";
+            $body = "{$customerName} placed a {$fulfillmentLabel} order ({$formattedTotal})"
+                .($allocatedStore->id !== $store->id ? " — routed to {$allocatedStore->name}." : '.');
+
+            $meta = [
+                'order_id' => (string) $order->id,
+                'order_number' => $orderNumber,
+                'store_id' => (string) $allocatedStore->id,
+                'origin_store_id' => (string) $store->id,
+                'status' => $statusLabel,
+                'total_paise' => (int) ($order->total_paise ?? 0),
+                'payment_method' => $paymentMethod,
+                'fulfillment' => (string) ($order->fulfillment ?? 'delivery'),
+                'customer_name' => $customerName,
+            ];
+
+            $dispatchForTenant = static function (string $tId, string $sId) use ($title, $body, $meta): void {
+                InAppNotificationService::dispatch(
+                    tenantId: $tId,
+                    category: 'order',
+                    eventKey: 'order.created',
+                    title: $title,
+                    body: $body,
+                    actionUrl: '/orders',
+                    meta: $meta,
+                    storeId: $sId,
+                    audience: 'staff',
+                );
+                RealtimeBroker::publish($tId, 'order.created', $meta, storeId: $sId, audience: 'staff');
+            };
+
+            if ($targetTenantId !== (string) $store->tenant_id) {
+                app(TenantContext::class)->actingAsTenant($targetTenantId, static function () use ($dispatchForTenant, $targetTenantId, $allocatedStore): void {
+                    $dispatchForTenant($targetTenantId, (string) $allocatedStore->id);
+                });
+                $dispatchForTenant((string) $store->tenant_id, (string) $store->id);
+            } else {
+                $dispatchForTenant($targetTenantId, (string) $allocatedStore->id);
+            }
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -228,6 +296,30 @@ class StoreOrderNotifier
                     ]);
 
                 if ($rows->isEmpty()) {
+                    InAppNotificationService::dispatch(
+                        tenantId: $targetTenantId,
+                        category: 'order',
+                        eventKey: 'order.reassigned',
+                        title: $title,
+                        body: $body,
+                        actionUrl: '/orders',
+                        meta: [
+                            'order_id' => (string) $order->id,
+                            'order_number' => $orderNumber,
+                            'store_id' => (string) $targetStore->id,
+                            'store_name' => (string) $targetStore->name,
+                            'reason' => $reason,
+                        ],
+                        storeId: (string) $targetStore->id,
+                        audience: 'staff',
+                    );
+                    RealtimeBroker::publish($targetTenantId, 'order.updated', [
+                        'order_id' => (string) $order->id,
+                        'order_number' => $orderNumber,
+                        'allocated_store_id' => (string) $targetStore->id,
+                        'reassigned' => true,
+                    ], storeId: (string) $targetStore->id, audience: 'staff');
+
                     return;
                 }
 
@@ -261,7 +353,14 @@ class StoreOrderNotifier
                         'order.reassigned',
                         $title,
                         $body,
-                        '/orders'
+                        '/orders',
+                        (string) $targetStore->id,
+                        [
+                            'order_id' => (string) $order->id,
+                            'order_number' => $orderNumber,
+                            'store_id' => (string) $targetStore->id,
+                            'reason' => $reason,
+                        ]
                     );
 
                     if ($hasNotifLogs) {
@@ -304,7 +403,31 @@ class StoreOrderNotifier
                         $this->recordPushIfConfigured($targetStore, $notif, 'order_reassigned', (string) $order->id, $title." (#{$orderNumber})");
                     } catch (\Throwable) {
                     }
+                } else {
+                    InAppNotificationService::dispatch(
+                        tenantId: $targetTenantId,
+                        category: 'order',
+                        eventKey: 'order.reassigned',
+                        title: $title,
+                        body: $body,
+                        actionUrl: '/orders',
+                        meta: [
+                            'order_id' => (string) $order->id,
+                            'order_number' => $orderNumber,
+                            'store_id' => (string) $targetStore->id,
+                            'store_name' => (string) $targetStore->name,
+                            'reason' => $reason,
+                        ],
+                        storeId: (string) $targetStore->id,
+                        audience: 'staff',
+                    );
                 }
+                RealtimeBroker::publish($targetTenantId, 'order.updated', [
+                    'order_id' => (string) $order->id,
+                    'order_number' => $orderNumber,
+                    'allocated_store_id' => (string) $targetStore->id,
+                    'reassigned' => true,
+                ], storeId: (string) $targetStore->id, audience: 'staff');
             };
 
             if ($targetTenantId !== (string) $originStore->tenant_id) {
@@ -393,14 +516,6 @@ class StoreOrderNotifier
                     }
 
                     $recipientUserIds[] = $uid;
-                    $notifier->notifyInPlatform(
-                        $whTenantId,
-                        $uid,
-                        'warehouse.online_order',
-                        $title,
-                        $body,
-                        '/orders'
-                    );
 
                     if ($hasNotifLogs) {
                         $logRow = [

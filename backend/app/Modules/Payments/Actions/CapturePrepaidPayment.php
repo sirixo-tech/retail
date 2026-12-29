@@ -3,6 +3,7 @@
 namespace App\Modules\Payments\Actions;
 
 use App\Jobs\DispatchIntegrationNotificationsJob;
+use App\Modules\Customers\Services\StorefrontCustomerAuthService;
 use App\Modules\Inventory\Actions\ReserveStock;
 use App\Modules\Loyalty\Services\LoyaltyProgramService;
 use App\Modules\Marketing\Services\MarketingDispatchService;
@@ -11,6 +12,7 @@ use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Payments\Http\Controllers\GatewayController;
 use App\Modules\Printing\Services\ReceiptDispatch;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\Tenancy\TenantContext;
 use Illuminate\Database\QueryException;
@@ -87,7 +89,8 @@ class CapturePrepaidPayment
                 ]);
                 if ($type === 'payment.captured') {
                     $amount = $payload['amount_paise'] ?? null;
-                    if (! is_numeric($amount) || (int) $amount !== (int) $order->total_paise) {
+                    $expectedPayablePaise = max(0, (int) $order->total_paise - (int) ($order->gift_card_discount_paise ?? 0));
+                    if (! is_numeric($amount) || (int) $amount !== $expectedPayablePaise) {
                         throw new RuntimeException('amount');
                     }
                     $this->markCaptured($order->id, $provider);
@@ -211,6 +214,15 @@ class CapturePrepaidPayment
             }
             DB::table('orders')->where('id', $order->id)->update($orderUpdate);
             if ($wasAwaitingPayment && $nextStatus !== null) {
+                if (Schema::hasTable('order_fulfillments')) {
+                    DB::table('order_fulfillments')
+                        ->where('order_id', $order->id)
+                        ->where('status', 'awaiting_payment')
+                        ->update([
+                            'status' => $nextStatus,
+                            'updated_at' => now(),
+                        ]);
+                }
                 DB::table('order_status_events')->insert([
                     'id' => (string) Str::uuid7(),
                     'order_id' => $order->id,
@@ -253,6 +265,37 @@ class CapturePrepaidPayment
             app(TenantContext::class)->actingAsTenant((string) $order->tenant_id, function () use ($order): void {
                 $this->invoices->create($order);
             });
+        }
+
+        // Publish real-time SSE update for both staff consoles and the customer's public tracking stream.
+        $capturedOrderSnapshot = clone $order;
+        $publishCapturedRealtime = static function () use ($capturedOrderSnapshot): void {
+            try {
+                $tenantId = (string) $capturedOrderSnapshot->tenant_id;
+                $storeId = (string) ($capturedOrderSnapshot->allocated_store_id ?: $capturedOrderSnapshot->store_id);
+                $eventPayload = [
+                    'order_id' => (string) $capturedOrderSnapshot->id,
+                    'order_number' => (string) ($capturedOrderSnapshot->number ?? ''),
+                    'status' => (string) ($capturedOrderSnapshot->status ?? ''),
+                    'payment_status' => (string) ($capturedOrderSnapshot->payment_status ?? 'captured'),
+                    'delivery_status' => (string) ($capturedOrderSnapshot->delivery_status ?? ''),
+                    'packing_status' => (string) ($capturedOrderSnapshot->packing_status ?? ''),
+                    'store_id' => (string) ($capturedOrderSnapshot->store_id ?? $storeId),
+                    'allocated_store_id' => $capturedOrderSnapshot->allocated_store_id ?? null,
+                ];
+                RealtimeBroker::publish($tenantId, 'order.updated', $eventPayload, storeId: $storeId, audience: 'staff');
+
+                $trackingToken = app(StorefrontCustomerAuthService::class)
+                    ->makeOrderTrackingToken((string) $capturedOrderSnapshot->id, $tenantId);
+                RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $capturedOrderSnapshot->id, $tenantId);
+                RealtimeBroker::publishPublicOrder($trackingToken, 'order.updated', $eventPayload);
+            } catch (\Throwable) {
+            }
+        };
+        if (DB::transactionLevel() > 0) {
+            DB::afterCommit($publishCapturedRealtime);
+        } else {
+            $publishCapturedRealtime();
         }
 
         // Auto-print prepaid online orders immediately upon payment capture — even when

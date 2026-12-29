@@ -3674,6 +3674,9 @@
             "name": "Purchases & Procurement"
         },
         {
+            "name": "Realtime"
+        },
+        {
             "name": "Reports & Analytics"
         },
         {
@@ -38747,6 +38750,133 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/inventory/batches/{batch}": {
+            "patch": {
+                "operationId": "patch_inventory_batches_by_batch",
+                "tags": [
+                    "Inventory & Transfers"
+                ],
+                "summary": "Update batch (Batch)",
+                "description": "Updates `/api/v1/inventory/batches/{batch}` under Inventory & Transfers (`BatchController@updateBatch`). Requires authenticated Bearer token or session cookie. Required tenant permissions: inventory.adjust.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update batch (Batch).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "batch_number": {
+                                        "type": "string",
+                                        "maxLength": 100
+                                    },
+                                    "manufacturing_date": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
+                                    },
+                                    "expiry_date": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
+                                    },
+                                    "unit_cost_paise": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0
+                                    },
+                                    "cost_paise": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 0
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "batch_number"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "batch",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`batch`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "inventory.adjust"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/inventory/batches/{batch}/mark-expired": {
             "post": {
                 "operationId": "post_inventory_batches_by_batch_mark_expired",
@@ -39017,6 +39147,106 @@
                                 "properties": {
                                     "reason": {
                                         "type": "string",
+                                        "maxLength": 300
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "reason"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "batch",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`batch`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "inventory.adjust"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/inventory/batches/{batch}/unrecall": {
+            "post": {
+                "operationId": "post_inventory_batches_by_batch_unrecall",
+                "tags": [
+                    "Inventory & Transfers"
+                ],
+                "summary": "Unrecall batch (Batch)",
+                "description": "Processes or creates `/api/v1/inventory/batches/{batch}/unrecall` under Inventory & Transfers (`BatchController@unrecallBatch`). Requires authenticated Bearer token or session cookie. Required tenant permissions: inventory.adjust.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Unrecall batch (Batch).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "reason": {
+                                        "type": "string",
+                                        "minLength": 3,
                                         "maxLength": 300
                                     }
                                 },
@@ -44908,6 +45138,83 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/notifications/read-all": {
+            "post": {
+                "operationId": "post_notifications_read_all",
+                "tags": [
+                    "Notifications"
+                ],
+                "summary": "Mark all read (Notification)",
+                "description": "Processes or creates `/api/v1/notifications/read-all` under Notifications (`NotificationController@markAllRead`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Mark all read (Notification).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/notifications/{id}": {
             "delete": {
                 "operationId": "delete_notifications_by_id",
@@ -44962,6 +45269,92 @@
                                 "schema": {
                                     "$ref": "#/components/schemas/ErrorEnvelope"
                                 }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`id`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/notifications/{id}/read": {
+            "post": {
+                "operationId": "post_notifications_by_id_read",
+                "tags": [
+                    "Notifications"
+                ],
+                "summary": "Mark read (Notification)",
+                "description": "Processes or creates `/api/v1/notifications/{id}/read` under Notifications (`NotificationController@markRead`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": false,
+                    "description": "JSON request payload for Mark read (Notification).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/GenericMutationPayload"
                             }
                         }
                     }
@@ -77691,6 +78084,51 @@
                 "x-idempotent": true
             }
         },
+        "/api/v1/public/orders/{trackingToken}/stream": {
+            "get": {
+                "operationId": "get_public_orders_by_tracking_token_stream",
+                "tags": [
+                    "Public & Storefront"
+                ],
+                "summary": "Public order stream (Realtime Stream)",
+                "description": "Retrieves `/api/v1/public/orders/{trackingToken}/stream` under Public & Storefront (`RealtimeStreamController@publicOrderStream`). Public endpoint (no authentication required).",
+                "security": [],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "trackingToken",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`trackingToken`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "x-rate-limit": "60,1"
+            }
+        },
         "/api/v1/public/org-kiosk-pairings": {
             "post": {
                 "operationId": "post_public_org_kiosk_pairings",
@@ -85351,6 +85789,87 @@
                 "x-rate-limit": "api"
             }
         },
+        "/api/v1/purchases/{purchase}/delivered-lines": {
+            "get": {
+                "operationId": "get_purchases_by_purchase_delivered_lines",
+                "tags": [
+                    "Purchases & Procurement"
+                ],
+                "summary": "Delivered lines (Purchase)",
+                "description": "Retrieves `/api/v1/purchases/{purchase}/delivered-lines` under Purchases & Procurement (`PurchaseController@deliveredLines`). Requires authenticated Bearer token or session cookie. Required tenant permissions: purchases.view, purchases.manage, inventory.view, warehouse.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "purchase",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`purchase`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "purchases.view",
+                    "purchases.manage",
+                    "inventory.view",
+                    "warehouse.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
         "/api/v1/purchases/{purchase}/goods-receipts": {
             "post": {
                 "operationId": "post_purchases_by_purchase_goods_receipts",
@@ -86682,6 +87201,72 @@
                         }
                     }
                 }
+            }
+        },
+        "/api/v1/realtime/stream": {
+            "get": {
+                "operationId": "get_realtime_stream",
+                "tags": [
+                    "Realtime"
+                ],
+                "summary": "Stream (Realtime Stream)",
+                "description": "Retrieves `/api/v1/realtime/stream` under Realtime (`RealtimeStreamController@stream`). Requires authenticated Bearer token or session cookie.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-rate-limit": "api"
             }
         },
         "/api/v1/reports/accounting-export": {
@@ -97136,6 +97721,14 @@
                                             "string",
                                             "null"
                                         ]
+                                    },
+                                    "max_capacity_units": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1,
+                                        "maximum": 1000000
                                     }
                                 },
                                 "additionalProperties": true,
@@ -97156,6 +97749,363 @@
                         "schema": {
                             "type": "string",
                             "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "warehouse.bins",
+                    "warehouse.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/stores/{store}/bins/transfer": {
+            "post": {
+                "operationId": "post_stores_by_store_bins_transfer",
+                "tags": [
+                    "Stores & Warehouses"
+                ],
+                "summary": "Transfer bin (Project Ops)",
+                "description": "Processes or creates `/api/v1/stores/{store}/bins/transfer` under Stores & Warehouses (`ProjectOpsController@transferBin`). Requires authenticated Bearer token or session cookie. Required tenant permissions: warehouse.bins, warehouse.putaway, warehouse.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Transfer bin (Project Ops).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "from_bin_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "to_bin_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "store_item_id": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "qty": {
+                                        "type": "number"
+                                    },
+                                    "notes": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 240
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "from_bin_id",
+                                    "to_bin_id",
+                                    "store_item_id",
+                                    "qty"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "store",
+                        "in": "path",
+                        "required": true,
+                        "description": "Store or branch UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "warehouse.bins",
+                    "warehouse.putaway",
+                    "warehouse.manage"
+                ],
+                "x-rate-limit": "api"
+            }
+        },
+        "/api/v1/stores/{store}/bins/{bin}": {
+            "put": {
+                "operationId": "put_stores_by_store_bins_by_bin",
+                "tags": [
+                    "Stores & Warehouses"
+                ],
+                "summary": "Update bin (Project Ops)",
+                "description": "Updates `/api/v1/stores/{store}/bins/{bin}` under Stores & Warehouses (`ProjectOpsController@updateBin`). Requires authenticated Bearer token or session cookie. Required tenant permissions: warehouse.bins, warehouse.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "requestBody": {
+                    "required": true,
+                    "description": "JSON request payload for Update bin (Project Ops).",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "zone": {
+                                        "type": "string",
+                                        "maxLength": 80
+                                    },
+                                    "aisle": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 80
+                                    },
+                                    "rack": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 80
+                                    },
+                                    "shelf": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "maxLength": 80
+                                    },
+                                    "bin_code": {
+                                        "type": "string",
+                                        "maxLength": 80
+                                    },
+                                    "status": {
+                                        "type": "string"
+                                    },
+                                    "max_capacity_units": {
+                                        "type": [
+                                            "integer",
+                                            "null"
+                                        ],
+                                        "minimum": 1,
+                                        "maximum": 1000000
+                                    }
+                                },
+                                "additionalProperties": true,
+                                "required": [
+                                    "zone",
+                                    "bin_code"
+                                ]
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "store",
+                        "in": "path",
+                        "required": true,
+                        "description": "Store or branch UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "bin",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`bin`).",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "$ref": "#/components/parameters/XStoreIdHeader"
+                    }
+                ],
+                "x-permissions": [
+                    "warehouse.bins",
+                    "warehouse.manage"
+                ],
+                "x-rate-limit": "api"
+            },
+            "delete": {
+                "operationId": "delete_stores_by_store_bins_by_bin",
+                "tags": [
+                    "Stores & Warehouses"
+                ],
+                "summary": "Delete bin (Project Ops)",
+                "description": "Removes or revokes `/api/v1/stores/{store}/bins/{bin}` under Stores & Warehouses (`ProjectOpsController@deleteBin`). Requires authenticated Bearer token or session cookie. Required tenant permissions: warehouse.bins, warehouse.manage.",
+                "security": [
+                    {
+                        "bearerAuth": []
+                    },
+                    {
+                        "cookieAuth": []
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Successful response envelope",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ApiEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated (missing, expired, or revoked Bearer token or session cookie)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden (RBAC permission, branch scope, or module/plan entitlement gate)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Validation or domain rule error",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorEnvelope"
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "store",
+                        "in": "path",
+                        "required": true,
+                        "description": "Store or branch UUID identifier.",
+                        "schema": {
+                            "type": "string",
+                            "format": "uuid"
+                        }
+                    },
+                    {
+                        "name": "bin",
+                        "in": "path",
+                        "required": true,
+                        "description": "Resource identifier (`bin`).",
+                        "schema": {
+                            "type": "string"
                         }
                     },
                     {
@@ -108072,6 +109022,26 @@
                                         ],
                                         "format": "uuid"
                                     },
+                                    "driver_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "create_fleet_trip": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "expected_eta_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
+                                    },
                                     "as_draft": {
                                         "type": [
                                             "boolean",
@@ -108804,6 +109774,26 @@
                                             "null"
                                         ],
                                         "format": "uuid"
+                                    },
+                                    "driver_id": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "uuid"
+                                    },
+                                    "create_fleet_trip": {
+                                        "type": [
+                                            "boolean",
+                                            "null"
+                                        ]
+                                    },
+                                    "expected_eta_at": {
+                                        "type": [
+                                            "string",
+                                            "null"
+                                        ],
+                                        "format": "date"
                                     },
                                     "vehicle_number": {
                                         "type": [
@@ -117554,7 +118544,7 @@
             }
         }
     },
-    "x-total-endpoints": 970,
-    "x-total-paths": 970,
-    "x-total-operations": 1205
+    "x-total-endpoints": 979,
+    "x-total-paths": 979,
+    "x-total-operations": 1215
 }

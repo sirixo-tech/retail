@@ -6,6 +6,8 @@ namespace App\Modules\Inventory\Http\Controllers;
 
 use App\Modules\Documents\Services\DocumentPdfService;
 use App\Modules\Inventory\Support\PurchaseLifecycleStateMachine;
+use App\Modules\Notifications\Services\InAppNotificationService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Support\ApiResponse;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -132,8 +134,12 @@ final class SupplierWorkspaceController
             'id',
             'supplier_id',
             'status',
+            'lifecycle_stage',
             'quotation_status',
             'supplier_stage',
+            'supplier_status',
+            'payment_status',
+            'delivery_qr_token',
             'total_paise',
             'paid_paise',
             'due_paise',
@@ -324,11 +330,49 @@ final class SupplierWorkspaceController
             ? round(($onTimeOrders->count() / $deliveredOrders->count()) * 100, 1)
             : null;
 
+        $pendingActionCount = $allOrders->filter(function (object $ord): bool {
+            $ls = strtolower(trim((string) ($ord->lifecycle_stage ?? '')));
+            $st = strtolower(trim((string) ($ord->status ?? '')));
+            $qs = strtolower(trim((string) ($ord->quotation_status ?? '')));
+            if ($ls === 'cancelled' || $st === 'cancelled' || $ls === 'payment_clearance' || in_array($st, ['received', 'fully_received', 'closed'], true)) {
+                return false;
+            }
+            if (in_array($ls, ['po_created', 'quotation_accepted', 'order_confirmed', 'delivery_date_set', 'partially_received'], true)) {
+                return true;
+            }
+            if ($ls === 'quotation_sent' && $qs === 'rejected') {
+                return true;
+            }
+            if ($ls === '') {
+                $derived = $this->deriveStage($ord);
+
+                return in_array($derived, ['new', 'accepted', 'preparing', 'dispatched'], true);
+            }
+
+            return false;
+        })->count();
+
+        $unreadNotificationsCount = 0;
+        if (Schema::hasTable('in_app_notifications')) {
+            $notifQuery = DB::table('in_app_notifications')
+                ->where('tenant_id', $scope['tenant_id'])
+                ->whereNull('read_at');
+            if ($scope['filter_supplier_id'] !== null) {
+                $notifQuery->where('audience', 'supplier')
+                    ->where('recipient_supplier_id', $scope['filter_supplier_id']);
+            } else {
+                $notifQuery->where('audience', 'staff');
+            }
+            $unreadNotificationsCount = (int) $notifQuery->count();
+        }
+
         return ApiResponse::ok([
             'is_locked_supplier' => $scope['locked_supplier_id'] !== null,
             'supplier' => $supplierProfile,
             'kpis' => [
                 'total_orders' => $allOrders->count(),
+                'pending_action_count' => (int) $pendingActionCount,
+                'unread_notifications_count' => $unreadNotificationsCount,
                 'quote_requested' => $stageMap['new']['count'],
                 'accepted_preparing' => $stageMap['accepted']['count'] + $stageMap['preparing']['count'],
                 'dispatched' => $stageMap['dispatched']['count'],
@@ -339,7 +383,7 @@ final class SupplierWorkspaceController
                 'quotations_total' => $quoteStats->count(),
                 'quotations_sent' => $sentQuotesCount,
                 'quotations_accepted' => $acceptedQuotesCount,
-                'quotations_pending' => $pendingQuotesCount,
+                'quotations_pending' => (int) $pendingQuotesCount,
                 'quotations_rejected' => $rejectedQuotesCount,
                 'quote_win_rate_pct' => $quoteStats->count() > 0 ? round(($acceptedQuotesCount / $quoteStats->count()) * 100, 1) : 0.0,
                 'avg_lead_time_days' => $avgLeadDays,
@@ -929,6 +973,51 @@ final class SupplierWorkspaceController
             $created->lines = DB::table('supplier_quotation_lines')->where('quotation_id', $quoteId)->get();
         }
 
+        $poStoreId = $po && ! empty($po->store_id) ? (string) $po->store_id : null;
+        if (! $po) {
+            $supplierName = (string) (DB::table('suppliers')->where('id', $supplierId)->value('name') ?? 'Supplier');
+            InAppNotificationService::dispatch(
+                tenantId: $scope['tenant_id'],
+                category: 'purchase',
+                eventKey: 'quotation.submitted',
+                title: "Quotation {$quoteNumber} submitted by {$supplierName}",
+                body: 'Total ₹'.number_format($grandTotal / 100, 2).(! empty($data['expected_delivery_date']) ? " · ETA {$data['expected_delivery_date']}" : ''),
+                actionUrl: '/purchases/quotations',
+                meta: [
+                    'quotation_id' => $quoteId,
+                    'quote_number' => $quoteNumber,
+                    'supplier_id' => (string) $supplierId,
+                    'total_paise' => $grandTotal,
+                ],
+                storeId: $poStoreId,
+                audience: 'staff',
+            );
+        }
+
+        $rtQuotePayload = [
+            'quotation_id' => $quoteId,
+            'quote_number' => $quoteNumber,
+            'purchase_order_id' => $po?->id ? (string) $po->id : null,
+            'supplier_id' => (string) $supplierId,
+            'status' => $status,
+            'total_paise' => $grandTotal,
+        ];
+        RealtimeBroker::publish(
+            tenantId: $scope['tenant_id'],
+            topic: 'quotation.updated',
+            payload: $rtQuotePayload,
+            storeId: $poStoreId,
+            audience: 'staff',
+        );
+        RealtimeBroker::publish(
+            tenantId: $scope['tenant_id'],
+            topic: 'quotation.updated',
+            payload: $rtQuotePayload,
+            storeId: $poStoreId,
+            audience: 'supplier',
+            supplierId: (string) $supplierId,
+        );
+
         return ApiResponse::ok($created, 201);
     }
 
@@ -1038,9 +1127,58 @@ final class SupplierWorkspaceController
             return ApiResponse::error('conflict.invalid_transition', $e->getMessage(), 409);
         }
 
+        $freshQuote = DB::table('supplier_quotations')->where('id', $q->id)->first();
+        $freshPo = $q->purchase_order_id ? DB::table('purchase_orders')->where('id', $q->purchase_order_id)->first() : null;
+        $poStoreId = $freshPo && ! empty($freshPo->store_id) ? (string) $freshPo->store_id : null;
+        $supplierId = ! empty($q->supplier_id) ? (string) $q->supplier_id : null;
+
+        if (! $freshPo && $supplierId !== null) {
+            InAppNotificationService::dispatch(
+                tenantId: $scope['tenant_id'],
+                category: 'purchase',
+                eventKey: 'quotation.accepted',
+                title: "Quotation {$q->quote_number} accepted",
+                body: trim((string) $request->input('note', 'Your quotation has been accepted by the retailer.')),
+                actionUrl: '/suppliers/quotations',
+                meta: [
+                    'quotation_id' => (string) $q->id,
+                    'quote_number' => (string) $q->quote_number,
+                    'supplier_id' => $supplierId,
+                ],
+                storeId: $poStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $supplierId,
+            );
+        }
+
+        $rtQuotePayload = [
+            'quotation_id' => (string) $q->id,
+            'quote_number' => (string) ($q->quote_number ?? ''),
+            'purchase_order_id' => $q->purchase_order_id ? (string) $q->purchase_order_id : null,
+            'supplier_id' => $supplierId,
+            'status' => 'accepted',
+        ];
+        RealtimeBroker::publish(
+            tenantId: $scope['tenant_id'],
+            topic: 'quotation.updated',
+            payload: $rtQuotePayload,
+            storeId: $poStoreId,
+            audience: 'staff',
+        );
+        if ($supplierId !== null) {
+            RealtimeBroker::publish(
+                tenantId: $scope['tenant_id'],
+                topic: 'quotation.updated',
+                payload: $rtQuotePayload,
+                storeId: $poStoreId,
+                audience: 'supplier',
+                supplierId: $supplierId,
+            );
+        }
+
         return ApiResponse::ok([
-            'quotation' => DB::table('supplier_quotations')->where('id', $q->id)->first(),
-            'purchase_order' => $q->purchase_order_id ? DB::table('purchase_orders')->where('id', $q->purchase_order_id)->first() : null,
+            'quotation' => $freshQuote,
+            'purchase_order' => $freshPo,
         ]);
     }
 
@@ -1160,7 +1298,87 @@ final class SupplierWorkspaceController
             return ApiResponse::error('conflict.invalid_transition', $e->getMessage(), 409);
         }
 
-        return ApiResponse::ok(DB::table('supplier_quotations')->where('id', $q->id)->first());
+        $rejected = DB::table('supplier_quotations')->where('id', $q->id)->first();
+        $linkedPo = $q->purchase_order_id ? DB::table('purchase_orders')->where('id', $q->purchase_order_id)->first() : null;
+        $poStoreId = $linkedPo && ! empty($linkedPo->store_id) ? (string) $linkedPo->store_id : null;
+        $supplierId = ! empty($q->supplier_id) ? (string) $q->supplier_id : null;
+        $rejectNote = trim((string) $request->input('note', 'Rejected by retailer'));
+
+        if ($supplierId !== null) {
+            InAppNotificationService::dispatch(
+                tenantId: $scope['tenant_id'],
+                category: 'purchase',
+                eventKey: 'quotation.rejected',
+                title: "Quotation {$q->quote_number} rejected",
+                body: $rejectNote !== '' ? $rejectNote : 'The retailer rejected your quotation. You may submit a revised quotation.',
+                actionUrl: $q->purchase_order_id ? "/suppliers/orders/{$q->purchase_order_id}" : '/suppliers/quotations',
+                meta: [
+                    'quotation_id' => (string) $q->id,
+                    'quote_number' => (string) ($q->quote_number ?? ''),
+                    'purchase_order_id' => $q->purchase_order_id ? (string) $q->purchase_order_id : null,
+                    'supplier_id' => $supplierId,
+                    'note' => $rejectNote,
+                ],
+                storeId: $poStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $supplierId,
+            );
+        }
+
+        $rtPayload = [
+            'quotation_id' => (string) $q->id,
+            'quote_number' => (string) ($q->quote_number ?? ''),
+            'purchase_order_id' => $q->purchase_order_id ? (string) $q->purchase_order_id : null,
+            'supplier_id' => $supplierId,
+            'status' => 'rejected',
+        ];
+        RealtimeBroker::publish(
+            tenantId: $scope['tenant_id'],
+            topic: 'quotation.updated',
+            payload: $rtPayload,
+            storeId: $poStoreId,
+            audience: 'staff',
+        );
+        if ($supplierId !== null) {
+            RealtimeBroker::publish(
+                tenantId: $scope['tenant_id'],
+                topic: 'quotation.updated',
+                payload: $rtPayload,
+                storeId: $poStoreId,
+                audience: 'supplier',
+                supplierId: $supplierId,
+            );
+        }
+
+        if ($linkedPo) {
+            $poPayload = [
+                'purchase_order_id' => (string) $linkedPo->id,
+                'po_number' => (string) ($linkedPo->number ?? $linkedPo->id),
+                'stage' => (string) ($linkedPo->lifecycle_stage ?? 'po_created'),
+                'quotation_status' => 'rejected',
+                'supplier_id' => $supplierId,
+                'store_id' => $poStoreId,
+            ];
+            RealtimeBroker::publish(
+                tenantId: $scope['tenant_id'],
+                topic: 'po.updated',
+                payload: $poPayload,
+                storeId: $poStoreId,
+                audience: 'staff',
+            );
+            if ($supplierId !== null) {
+                RealtimeBroker::publish(
+                    tenantId: $scope['tenant_id'],
+                    topic: 'po.updated',
+                    payload: $poPayload,
+                    storeId: $poStoreId,
+                    audience: 'supplier',
+                    supplierId: $supplierId,
+                );
+            }
+        }
+
+        return ApiResponse::ok($rejected);
     }
 
     private function resolveDeliveryQrEnabled(string $tenantId): bool

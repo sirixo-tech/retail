@@ -23,8 +23,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeliveryNav } from "../delivery-nav";
+import { useRealtimeTopic } from "../../../lib/use-realtime-sse";
 import { useSmartPoll } from "../../../lib/use-smart-poll";
 
 type Thread = {
@@ -159,9 +160,8 @@ function DeliveryChatContent() {
     messagesEndRef.current?.scrollIntoView({ behavior });
   };
 
-  // Poll Inbox threads
-  useSmartPoll(
-    async (signal) => {
+  const fetchInbox = useCallback(
+    async (signal?: AbortSignal) => {
       try {
         const res = await fetch("/api/v1/delivery/inbox", {
           credentials: "include",
@@ -190,6 +190,14 @@ function DeliveryChatContent() {
         setThreadsLoading(false);
       }
     },
+    [paramOrderId],
+  );
+
+  // Poll Inbox threads
+  useSmartPoll(
+    async (signal) => {
+      await fetchInbox(signal);
+    },
     8000,
     { immediate: true },
   );
@@ -203,8 +211,8 @@ function DeliveryChatContent() {
     }
   }, [activeId]);
 
-  useSmartPoll(
-    async (signal) => {
+  const fetchActiveMessages = useCallback(
+    async (signal?: AbortSignal) => {
       if (!activeId) return;
       const isInitial = initialThreadRef.current !== activeId;
       if (isInitial) setMessagesLoading(true);
@@ -227,8 +235,27 @@ function DeliveryChatContent() {
         if (isInitial) setMessagesLoading(false);
       }
     },
+    [activeId],
+  );
+
+  useSmartPoll(
+    async (signal) => {
+      await fetchActiveMessages(signal);
+    },
     5000,
     { enabled: Boolean(activeId), immediate: true },
+  );
+
+  useRealtimeTopic(
+    ["chat.message"],
+    (event) => {
+      void fetchInbox();
+      const eventOrderId = String(event.data?.order_id ?? "");
+      if (activeId && (!eventOrderId || eventOrderId === activeId)) {
+        void fetchActiveMessages();
+      }
+    },
+    { debounceMs: 150 },
   );
 
   // Scroll to bottom when new messages arrive

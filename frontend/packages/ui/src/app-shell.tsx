@@ -47,6 +47,8 @@ import { toUiLanguageOptions, usePlatformLocalization } from "./localization";
 import { translateNavLabel, type UiLanguageOption } from "./nav-i18n";
 import { UnsavedChangesProvider } from "./unsaved-changes";
 
+export type NavBadgeTone = "brand" | "danger" | "amber" | "neutral";
+
 export type NavItem = {
   href: string;
   label: string;
@@ -54,9 +56,48 @@ export type NavItem = {
   exact?: boolean;
   target?: string;
   external?: boolean;
-  children?: { href: string; label: string; target?: string; icon?: LucideIcon }[];
+  badge?: number | string;
+  badgeTone?: NavBadgeTone;
+  children?: {
+    href: string;
+    label: string;
+    target?: string;
+    icon?: LucideIcon;
+    badge?: number | string;
+    badgeTone?: NavBadgeTone;
+  }[];
 };
 export type NavGroup = { label: string; items: NavItem[] };
+
+function formatNavBadge(badge?: number | string): string | null {
+  if (badge === undefined || badge === null || badge === "") return null;
+  if (typeof badge === "number") {
+    if (!Number.isFinite(badge) || badge <= 0) return null;
+    return badge > 99 ? "99+" : String(Math.floor(badge));
+  }
+  const trimmed = badge.trim();
+  if (!trimmed || trimmed === "0") return null;
+  const asNum = Number(trimmed);
+  if (Number.isFinite(asNum) && String(asNum) === trimmed) {
+    if (asNum <= 0) return null;
+    return asNum > 99 ? "99+" : String(Math.floor(asNum));
+  }
+  return trimmed;
+}
+
+function navBadgeToneClass(tone: NavBadgeTone = "brand"): string {
+  switch (tone) {
+    case "danger":
+      return "bg-danger text-white";
+    case "amber":
+      return "bg-amber-500 text-white";
+    case "neutral":
+      return "border border-line bg-surface-muted text-muted";
+    case "brand":
+    default:
+      return "bg-accent text-accent-ink";
+  }
+}
 
 export type AccentPalette =
   | "green"
@@ -804,6 +845,10 @@ export function AppShell({
                       const isExpanded = Boolean(openMenus[item.href]);
                       const Icon = item.icon;
                       const translatedItemLabel = tNav(item.label);
+                      const itemBadgeText = formatNavBadge(item.badge);
+                      const collapsedItemTitle = itemBadgeText
+                        ? `${translatedItemLabel} (${itemBadgeText})`
+                        : translatedItemLabel;
 
                       if (hasChildren) {
                         const expandedWrapper =
@@ -839,8 +884,8 @@ export function AppShell({
                                 }
                                 toggleMenu(item.href);
                               }}
-                              title={!sidebarOpen ? translatedItemLabel : undefined}
-                              aria-label={!sidebarOpen ? translatedItemLabel : undefined}
+                              title={!sidebarOpen ? collapsedItemTitle : undefined}
+                              aria-label={!sidebarOpen ? collapsedItemTitle : undefined}
                               className={cn(
                                 "selfx-nav-row relative flex cursor-pointer items-center rounded-xl transition-colors",
                                 navRowHeight,
@@ -871,7 +916,16 @@ export function AppShell({
                               {sidebarOpen ? (
                                 <>
                                   <span className="flex-1 truncate">{translatedItemLabel}</span>
-                                  {showChildCounts && item.children && item.children.length > 0 ? (
+                                  {itemBadgeText ? (
+                                    <span
+                                      className={cn(
+                                        "inline-flex h-[18px] min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none tabular-nums",
+                                        navBadgeToneClass(item.badgeTone),
+                                      )}
+                                    >
+                                      {itemBadgeText}
+                                    </span>
+                                  ) : showChildCounts && item.children && item.children.length > 0 ? (
                                     <span className="rounded-md bg-bg px-1.5 py-0.5 text-[10.5px] font-medium text-muted">
                                       {item.children.length}
                                     </span>
@@ -888,6 +942,15 @@ export function AppShell({
                                     )}
                                   />
                                 </>
+                              ) : itemBadgeText ? (
+                                <span
+                                  className={cn(
+                                    "absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none tabular-nums ring-2 ring-surface",
+                                    navBadgeToneClass(item.badgeTone),
+                                  )}
+                                >
+                                  {itemBadgeText}
+                                </span>
                               ) : null}
                             </button>
                             {sidebarOpen && isExpanded ? (
@@ -898,6 +961,7 @@ export function AppShell({
                                   const isExternal = child.href.startsWith("http") || child.target === "_blank";
                                   const ChildIcon = child.icon ?? childIcon(child.label);
                                   const translatedChildLabel = tNav(child.label);
+                                  const childBadgeText = formatNavBadge(child.badge);
                                   return (
                                     <li key={child.href + child.label}>
                                       {renderNavLink({
@@ -931,12 +995,25 @@ export function AppShell({
                                                   : "selfx-nav-muted text-ink/60",
                                               )}
                                             />
-                                            <span className="truncate">{translatedChildLabel}</span>
+                                            <span className="min-w-0 flex-1 truncate">{translatedChildLabel}</span>
+                                            {childBadgeText ? (
+                                              <span
+                                                className={cn(
+                                                  "ms-auto inline-flex h-[18px] min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none tabular-nums",
+                                                  navBadgeToneClass(child.badgeTone),
+                                                )}
+                                              >
+                                                {childBadgeText}
+                                              </span>
+                                            ) : null}
                                             {isExternal ? (
                                               <ExternalLink
                                                 size={12}
                                                 strokeWidth={1.75}
-                                                className="ms-auto shrink-0 text-faint"
+                                                className={cn(
+                                                  "shrink-0 text-faint",
+                                                  !childBadgeText && "ms-auto",
+                                                )}
                                               />
                                             ) : null}
                                           </>
@@ -960,8 +1037,8 @@ export function AppShell({
                             href: item.href,
                             target: isDirectExternal ? "_blank" : undefined,
                             rel: isDirectExternal ? "noopener noreferrer" : undefined,
-                            title: !sidebarOpen ? translatedItemLabel : undefined,
-                            "aria-label": !sidebarOpen ? translatedItemLabel : undefined,
+                            title: !sidebarOpen ? collapsedItemTitle : undefined,
+                            "aria-label": !sidebarOpen ? collapsedItemTitle : undefined,
                             className: cn(
                               "selfx-nav-row relative flex items-center transition-colors",
                               navRowHeight,
@@ -992,15 +1069,37 @@ export function AppShell({
                                 />
                                 {sidebarOpen ? (
                                   <>
-                                    <span className="truncate">{translatedItemLabel}</span>
+                                    <span className="min-w-0 flex-1 truncate">{translatedItemLabel}</span>
+                                    {itemBadgeText ? (
+                                      <span
+                                        className={cn(
+                                          "ms-auto inline-flex h-[18px] min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none tabular-nums",
+                                          navBadgeToneClass(item.badgeTone),
+                                        )}
+                                      >
+                                        {itemBadgeText}
+                                      </span>
+                                    ) : null}
                                     {isDirectExternal ? (
                                       <ExternalLink
                                         size={12}
                                         strokeWidth={1.75}
-                                        className="ms-auto shrink-0 text-faint"
+                                        className={cn(
+                                          "shrink-0 text-faint",
+                                          !itemBadgeText && "ms-auto",
+                                        )}
                                       />
                                     ) : null}
                                   </>
+                                ) : itemBadgeText ? (
+                                  <span
+                                    className={cn(
+                                      "absolute -end-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none tabular-nums ring-2 ring-surface",
+                                      navBadgeToneClass(item.badgeTone),
+                                    )}
+                                  >
+                                    {itemBadgeText}
+                                  </span>
                                 ) : null}
                               </>
                             ),
@@ -1079,6 +1178,7 @@ export function AppShell({
                     const isChildCurrent = pathname === child.href || isChildRouteMatch(pathname, child.href);
                     const isExternal = child.href.startsWith("http") || child.target === "_blank";
                     const ChildIcon = child.icon ?? childIcon(child.label);
+                    const flyoutBadgeText = formatNavBadge(child.badge);
                     return (
                       <li key={child.href + child.label}>
                         {renderNavLink({
@@ -1093,9 +1193,19 @@ export function AppShell({
                           children: (
                             <>
                               <ChildIcon size={15} strokeWidth={1.75} className={isChildCurrent ? "shrink-0 text-accent" : "shrink-0 text-muted"} />
-                              <span className="truncate">{tNav(child.label)}</span>
+                              <span className="min-w-0 flex-1 truncate">{tNav(child.label)}</span>
+                              {flyoutBadgeText ? (
+                                <span
+                                  className={cn(
+                                    "ms-auto inline-flex h-[18px] min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none tabular-nums",
+                                    navBadgeToneClass(child.badgeTone),
+                                  )}
+                                >
+                                  {flyoutBadgeText}
+                                </span>
+                              ) : null}
                               {isExternal ? (
-                                <ExternalLink size={12} strokeWidth={1.75} className="ms-auto shrink-0 text-faint" />
+                                <ExternalLink size={12} strokeWidth={1.75} className={cn("shrink-0 text-faint", !flyoutBadgeText && "ms-auto")} />
                               ) : null}
                             </>
                           ),

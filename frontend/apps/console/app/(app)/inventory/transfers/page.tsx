@@ -1,29 +1,39 @@
 "use client";
 
-import { HeaderKpiChips, PageHeader, PaginationBar, StatusBadge, StatusStrip, confirmAction, notify } from "@selfx/ui";
 import {
-  AlertCircle,
+  HeaderKpiChips,
+  Modal,
+  PageHeader,
+  PaginationBar,
+  StatusBadge,
+  StatusStrip,
+  confirmAction,
+  notify,
+} from "@selfx/ui";
+import {
   ArrowLeftRight,
   Ban,
   Check,
   ClipboardList,
   Download,
+  ExternalLink,
   Eye,
   LayoutGrid,
   List,
   PackageCheck,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Send,
-  ShieldCheck,
   Truck,
   User,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { IconActionButton } from "@/components/procurement/icon-action-button";
+import { useRealtimeTopic } from "../../../lib/use-realtime-sse";
 import { OrgCentralSupplyCard } from "./org-central-supply-card";
 
 interface LocationRow {
@@ -45,6 +55,13 @@ interface FleetVehicleOption {
   assigned_driver_id?: string | null;
   assigned_driver_name?: string | null;
   assigned_driver_phone?: string | null;
+}
+
+interface DriverOption {
+  id: string;
+  name: string;
+  phone?: string | null;
+  vehicle_number?: string | null;
 }
 
 interface TransferLine {
@@ -73,23 +90,19 @@ interface TransferRow {
   status: string;
   transfer_type?: string;
   fleet_vehicle_id?: string | null;
+  fleet_trip_id?: string | null;
+  driver_id?: string | null;
   vehicle_number?: string | null;
   driver_name?: string | null;
   driver_phone?: string | null;
+  carrier_name?: string | null;
+  route_name?: string | null;
   discrepancy_status?: string | null;
   eway_bill_no?: string | null;
   total_value_paise?: number | null;
   notes?: string | null;
   created_at: string;
   lines?: TransferLine[];
-}
-
-interface StockItemOption {
-  id: string;
-  name: string;
-  sku: string;
-  on_hand: number;
-  available: number;
 }
 
 function xsrfToken(): string {
@@ -132,19 +145,6 @@ const TRANSFER_TYPE_LABELS: Record<string, string> = {
   emergency: "Urgent Stock Transfer",
 };
 
-function deriveTransferType(
-  fromLoc?: LocationRow,
-  toLoc?: LocationRow,
-): "replenishment" | "reverse_return" | "inter_store" {
-  if (fromLoc?.location_role === "warehouse" && toLoc && toLoc.location_role !== "warehouse") {
-    return "replenishment";
-  }
-  if (fromLoc && fromLoc.location_role !== "warehouse" && toLoc?.location_role === "warehouse") {
-    return "reverse_return";
-  }
-  return "inter_store";
-}
-
 function formatVehicleOptionLabel(v: FleetVehicleOption): string {
   const plate = (v.registration_number || v.code || "Vehicle").trim();
   const title = (v.name || "").trim();
@@ -162,25 +162,22 @@ export default function InterBranchTransfersPage() {
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [destinationLocations, setDestinationLocations] = useState<LocationRow[]>([]);
   const [fleetVehicles, setFleetVehicles] = useState<FleetVehicleOption[]>([]);
+  const [drivers, setDrivers] = useState<DriverOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusTab, setStatusTab] = useState("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "card">("list");
 
-  // Create Transfer modal state (decluttered)
-  const [createOpen, setCreateOpen] = useState(false);
-  const [fromId, setFromId] = useState("");
-  const [toId, setToId] = useState("");
-  const [isUrgent, setIsUrgent] = useState(false);
-  const [asDraft, setAsDraft] = useState(false);
-  const [fleetVehicleId, setFleetVehicleId] = useState("");
-  const [transferNote, setTransferNote] = useState("");
-  const [sourceItems, setSourceItems] = useState<StockItemOption[]>([]);
-  const [loadingSourceItems, setLoadingSourceItems] = useState(false);
-  const [draftLines, setDraftLines] = useState<Array<{ store_item_id: string; requested_qty: string }>>([
-    { store_item_id: "", requested_qty: "1" },
-  ]);
-  const [submitting, setSubmitting] = useState(false);
+  // Dispatch & Fleet Assignment Modal state
+  const [dispatchTarget, setDispatchTarget] = useState<TransferRow | null>(null);
+  const [dispVehicleId, setDispVehicleId] = useState("");
+  const [dispDriverId, setDispDriverId] = useState("");
+  const [dispVehicleNo, setDispVehicleNo] = useState("");
+  const [dispDriverName, setDispDriverName] = useState("");
+  const [dispDriverPhone, setDispDriverPhone] = useState("");
+  const [dispCarrierName, setDispCarrierName] = useState("");
+  const [dispRouteName, setDispRouteName] = useState("");
+  const [dispCreateFleetTrip, setDispCreateFleetTrip] = useState(true);
 
   // Receive modal state
   const [receiveTarget, setReceiveTarget] = useState<TransferRow | null>(null);
@@ -190,11 +187,13 @@ export default function InterBranchTransfersPage() {
   const [receiveClientUuid, setReceiveClientUuid] = useState<string>("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const receiveReqRef = useRef(0);
+  const pageRef = useRef(page);
+  pageRef.current = page;
 
-  async function loadAll(targetPage = page) {
+  const loadAll = useCallback(async (targetPage = pageRef.current) => {
     setLoading(true);
     try {
-      const [trRes, stRes, destRes, fleetRes] = await Promise.all([
+      const [trRes, stRes, destRes, fleetRes, fleetDrvRes, delDrvRes] = await Promise.all([
         fetch(`/api/v1/transfers?page=${targetPage}&per_page=${TRANSFERS_PER_PAGE}`, {
           credentials: "include",
           headers: { Accept: "application/json" },
@@ -209,6 +208,18 @@ export default function InterBranchTransfersPage() {
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
         fetch("/api/v1/fleet/vehicles", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/api/v1/fleet/drivers", {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/api/v1/delivery/drivers", {
           credentials: "include",
           headers: { Accept: "application/json" },
         })
@@ -251,77 +262,56 @@ export default function InterBranchTransfersPage() {
       const rawVehicles = fleetRes?.data?.vehicles ?? fleetRes?.data ?? [];
       setFleetVehicles(Array.isArray(rawVehicles) ? rawVehicles : []);
 
-      if (!fromId) {
-        const firstSource = locList.find((l) => l.location_role === "warehouse") ?? locList[0];
-        if (firstSource) {
-          setFromId(firstSource.id);
-          const defaultDest =
-            destList.find((l) => l.id !== firstSource.id && l.location_role === "store") ??
-            destList.find((l) => l.id !== firstSource.id);
-          if (defaultDest) setToId(defaultDest.id);
-        }
+      // Merge driver rosters from /fleet/drivers and /delivery/drivers
+      const drvMap = new Map<string, DriverOption>();
+      const fleetDrvs = Array.isArray(fleetDrvRes?.data?.drivers)
+        ? fleetDrvRes.data.drivers
+        : Array.isArray(fleetDrvRes?.data)
+          ? fleetDrvRes.data
+          : [];
+      for (const d of fleetDrvs) {
+        const id = String(d?.driver_id ?? d?.id ?? "");
+        if (!id) continue;
+        drvMap.set(id, {
+          id,
+          name: String(d?.name ?? d?.display_name ?? "Driver"),
+          phone: d?.phone ? String(d.phone) : null,
+          vehicle_number: d?.assigned_vehicle?.registration_number ?? d?.assigned_vehicle?.code ?? null,
+        });
       }
+      const delDrvs = Array.isArray(delDrvRes?.data?.drivers)
+        ? delDrvRes.data.drivers
+        : Array.isArray(delDrvRes?.data)
+          ? delDrvRes.data
+          : [];
+      for (const d of delDrvs) {
+        const id = String(d?.id ?? d?.driver_id ?? "");
+        if (!id || drvMap.has(id)) continue;
+        drvMap.set(id, {
+          id,
+          name: String(d?.name ?? d?.display_name ?? "Driver"),
+          phone: d?.phone ? String(d.phone) : null,
+          vehicle_number: d?.vehicle_number ? String(d.vehicle_number) : null,
+        });
+      }
+      setDrivers(Array.from(drvMap.values()).sort((a, b) => a.name.localeCompare(b.name)));
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    void loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (!fromId || !createOpen) return;
-    const controller = new AbortController();
-    setDraftLines([{ store_item_id: "", requested_qty: "1" }]);
-    setSourceItems([]);
-    setLoadingSourceItems(true);
-    fetch(`/api/v1/stores/${fromId}/stock`, {
-      credentials: "include",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    })
-      .then(async (r) => {
-        const body = await r.json().catch(() => null);
-        if (!r.ok) {
-          throw new Error(body?.error?.message ?? body?.message ?? `Could not load stock (HTTP ${r.status}).`);
-        }
-        return body;
-      })
-      .then((body) => {
-        if (controller.signal.aborted) return;
-        const items = body?.data?.items ?? body?.data ?? [];
-        if (Array.isArray(items)) {
-          setSourceItems(
-            items.map((it: any) => {
-              const onHand = Number(it.on_hand ?? 0);
-              const available =
-                it.available !== undefined && it.available !== null
-                  ? Math.max(0, Number(it.available))
-                  : Math.max(0, onHand);
-              return {
-                id: String(it.id ?? it.store_item_id),
-                name: String(it.name ?? it.name_override ?? it.sku ?? "Item"),
-                sku: String(it.sku ?? ""),
-                on_hand: onHand,
-                available,
-              };
-            }),
-          );
-        }
-      })
-      .catch((err) => {
-        if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-        notify.error(err instanceof Error ? err.message : "Could not load source branch stock.");
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingSourceItems(false);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [fromId, createOpen]);
+    void loadAll(1);
+  }, [loadAll]);
+
+  // Live SSE refresh when any transfer changes stage, dispatches, or is received
+  useRealtimeTopic(
+    ["transfer.updated"],
+    () => {
+      void loadAll(pageRef.current);
+    },
+    { debounceMs: 400 },
+  );
 
   const effectiveDestinations = useMemo(
     () => (destinationLocations.length > 0 ? destinationLocations : locations),
@@ -334,70 +324,6 @@ export default function InterBranchTransfersPage() {
     locations.forEach((l) => m.set(l.id, l));
     return m;
   }, [locations, effectiveDestinations]);
-
-  const selectedFromLoc = locationMap.get(fromId);
-  const selectedToLoc = locationMap.get(toId);
-  const derivedBaseType = useMemo(
-    () => deriveTransferType(selectedFromLoc, selectedToLoc),
-    [selectedFromLoc, selectedToLoc],
-  );
-  const effectiveTransferType: "replenishment" | "reverse_return" | "inter_store" | "emergency" = isUrgent
-    ? "emergency"
-    : derivedBaseType;
-
-  const selectedVehicle = useMemo(
-    () => fleetVehicles.find((v) => v.id === fleetVehicleId) ?? null,
-    [fleetVehicles, fleetVehicleId],
-  );
-
-  const activeWarehouse =
-    selectedFromLoc?.location_role === "warehouse"
-      ? selectedFromLoc
-      : selectedToLoc?.location_role === "warehouse"
-        ? selectedToLoc
-        : null;
-  const willAutoApprove = Boolean(activeWarehouse?.auto_approve_transfers && !asDraft);
-
-  // Aggregate requested qty per item so duplicate lines cannot bypass the stock guard
-  const lineValidation = useMemo(() => {
-    const totalsByItem = new Map<string, number>();
-    for (const l of draftLines) {
-      if (!l.store_item_id) continue;
-      const qty = Number(l.requested_qty || 0);
-      if (Number.isFinite(qty) && qty > 0) {
-        totalsByItem.set(l.store_item_id, (totalsByItem.get(l.store_item_id) ?? 0) + qty);
-      }
-    }
-
-    const rowErrors: Record<number, string> = {};
-    let hasError = false;
-    draftLines.forEach((l, idx) => {
-      if (!l.store_item_id) return;
-      const chosen = sourceItems.find((it) => it.id === l.store_item_id);
-      const qty = Number(l.requested_qty);
-      if (!Number.isFinite(qty) || qty <= 0) {
-        rowErrors[idx] = "Quantity must be greater than 0.";
-        hasError = true;
-        return;
-      }
-      if (chosen) {
-        const totalForItem = totalsByItem.get(l.store_item_id) ?? qty;
-        if (chosen.available <= 0) {
-          rowErrors[idx] = `No available stock in ${selectedFromLoc?.name || "source"} (Available: 0).`;
-          hasError = true;
-        } else if (totalForItem > chosen.available) {
-          rowErrors[idx] =
-            totalForItem !== qty
-              ? `Combined requested qty (${totalForItem}) exceeds available stock (${chosen.available}).`
-              : `Requested qty (${qty}) exceeds available stock (${chosen.available}).`;
-          hasError = true;
-        }
-      }
-    });
-
-    const validCount = draftLines.filter((l) => l.store_item_id && Number(l.requested_qty) > 0).length;
-    return { rowErrors, hasError, validCount };
-  }, [draftLines, sourceItems, selectedFromLoc]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -461,75 +387,70 @@ export default function InterBranchTransfersPage() {
     };
   }, [transfers]);
 
-  async function handleCreateTransfer() {
-    if (!fromId || !toId || fromId === toId) {
-      notify.error("Choose different source and destination locations.");
-      return;
-    }
-    const validLines = draftLines
-      .filter((l) => l.store_item_id && Number(l.requested_qty) > 0)
-      .map((l) => ({ store_item_id: l.store_item_id, requested_qty: Number(l.requested_qty) }));
-    if (validLines.length === 0) {
-      notify.error("Add at least one product line with quantity > 0.");
-      return;
-    }
-    if (lineValidation.hasError) {
-      notify.error("Fix stock quantity errors before creating this transfer.");
-      return;
-    }
+  function openDispatchModal(t: TransferRow) {
+    setDispatchTarget(t);
+    setDispVehicleId(t.fleet_vehicle_id || "");
+    setDispDriverId(t.driver_id || "");
+    setDispVehicleNo(t.vehicle_number || "");
+    setDispDriverName(t.driver_name || "");
+    setDispDriverPhone(t.driver_phone || "");
+    setDispCarrierName(t.carrier_name || "");
+    setDispRouteName(t.route_name || "");
+    setDispCreateFleetTrip(Boolean(t.fleet_vehicle_id || t.driver_id || fleetVehicles.length > 0 || drivers.length > 0));
+  }
 
-    setSubmitting(true);
-    try {
-      const res = await fetch(`/api/v1/stores/${fromId}/transfer-requests`, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-XSRF-TOKEN": xsrfToken(),
-        },
-        body: JSON.stringify({
-          to_store_id: toId,
-          transfer_type: effectiveTransferType,
-          as_draft: asDraft,
-          fleet_vehicle_id: fleetVehicleId || null,
-          vehicle_number: selectedVehicle
-            ? selectedVehicle.registration_number || selectedVehicle.code || null
-            : null,
-          driver_name: selectedVehicle?.assigned_driver_name || null,
-          driver_phone: selectedVehicle?.assigned_driver_phone || null,
-          notes: transferNote.trim() || null,
-          return_reason: effectiveTransferType === "reverse_return" ? transferNote.trim() || null : null,
-          lines: validLines,
-        }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (res.ok) {
-        notify.success(
-          willAutoApprove
-            ? "Transfer created & auto-approved (warehouse auto-approval is ON)."
-            : asDraft
-              ? "Transfer saved as Draft."
-              : "Transfer requested and queued for manager approval.",
-        );
-        setCreateOpen(false);
-        setFleetVehicleId("");
-        setIsUrgent(false);
-        setTransferNote("");
-        setDraftLines([{ store_item_id: "", requested_qty: "1" }]);
-        await loadAll();
-      } else {
-        notify.error(body?.error?.message ?? body?.message ?? "Failed to create transfer.");
+  function handleDispatchVehicleSelect(vehId: string) {
+    setDispVehicleId(vehId);
+    const veh = fleetVehicles.find((v) => v.id === vehId);
+    if (veh) {
+      setDispVehicleNo(veh.registration_number || veh.code || "");
+      if (veh.assigned_driver_id) {
+        setDispDriverId(veh.assigned_driver_id);
+        setDispDriverName(veh.assigned_driver_name || "");
+        setDispDriverPhone(veh.assigned_driver_phone || "");
       }
-    } finally {
-      setSubmitting(false);
     }
   }
 
-  async function advanceStage(transfer: TransferRow, stage: string, extra: Record<string, unknown> = {}) {
-    if (busyId) return;
+  function handleDispatchDriverSelect(drvId: string) {
+    setDispDriverId(drvId);
+    const drv = drivers.find((d) => d.id === drvId);
+    if (drv) {
+      setDispDriverName(drv.name);
+      setDispDriverPhone(drv.phone || "");
+      if (!dispVehicleNo && drv.vehicle_number) {
+        setDispVehicleNo(drv.vehicle_number);
+      }
+    }
+  }
+
+  async function handleConfirmDispatch(e: FormEvent) {
+    e.preventDefault();
+    if (!dispatchTarget) return;
+    const ok = await advanceStage(dispatchTarget, "in_transit", {
+      fleet_vehicle_id: dispVehicleId || null,
+      driver_id: dispDriverId || null,
+      vehicle_number: dispVehicleNo.trim() || null,
+      driver_name: dispDriverName.trim() || null,
+      driver_phone: dispDriverPhone.trim() || null,
+      carrier_name: dispCarrierName.trim() || null,
+      route_name: dispRouteName.trim() || null,
+      create_fleet_trip: Boolean(dispVehicleId || dispDriverId) ? dispCreateFleetTrip : false,
+    });
+    if (ok) {
+      setDispatchTarget(null);
+    }
+  }
+
+  async function advanceStage(
+    transfer: TransferRow,
+    stage: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<boolean> {
+    if (busyId) return false;
     setBusyId(transfer.id);
     try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
       const res = await fetch(`/api/v1/stores/${transfer.from_store_id}/transfers/${transfer.id}/stage`, {
         method: "POST",
         credentials: "include",
@@ -544,10 +465,11 @@ export default function InterBranchTransfersPage() {
       if (res.ok) {
         notify.success(`Transfer moved to ${stage.replace(/_/g, " ")}.`);
         setReceiveTarget(null);
-        await loadAll();
-      } else {
-        notify.error(body?.error?.message ?? body?.message ?? "Could not update transfer stage.");
+        await loadAll(page);
+        return true;
       }
+      notify.error(body?.error?.message ?? body?.message ?? "Could not update transfer stage.");
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -592,10 +514,12 @@ export default function InterBranchTransfersPage() {
       });
       const body = await res.json().catch(() => ({}));
       if (res.ok) {
-        notify.success(`Transfer ${transfer.transfer_number || transfer.id.slice(0, 8)} receipt posted to destination stock.`);
+        notify.success(
+          `Transfer ${transfer.transfer_number || transfer.id.slice(0, 8)} receipt posted to destination stock.`,
+        );
         setReceiveTarget(null);
         setReceiveLines([]);
-        await loadAll();
+        await loadAll(page);
       } else {
         notify.error(body?.error?.message ?? body?.message ?? "Could not post transfer receipt.");
       }
@@ -640,7 +564,7 @@ export default function InterBranchTransfersPage() {
             ? `Transfer ${ref} cancelled and stock restored to source.`
             : `Transfer ${ref} cancelled.`,
         );
-        await loadAll();
+        await loadAll(page);
       } else {
         notify.error(body?.error?.message ?? body?.message ?? "Could not cancel transfer.");
       }
@@ -680,7 +604,6 @@ export default function InterBranchTransfersPage() {
       return;
     }
 
-    // Resilient fallback: always fetch transfer document lines if list row had empty lines
     setReceiveLines([]);
     setReceiveQtys({});
     setReceiveLoadingLines(true);
@@ -765,7 +688,7 @@ export default function InterBranchTransfersPage() {
             tone="accent"
             disabled={isBusy}
             icon={<Truck className="h-3.5 w-3.5" />}
-            onClick={() => void advanceStage(t, "in_transit")}
+            onClick={() => openDispatchModal(t)}
           />
         ) : null}
 
@@ -803,25 +726,24 @@ export default function InterBranchTransfersPage() {
     <div className="space-y-5 pb-12">
       <PageHeader
         title="Stock Transfer"
-        description="Move stock between warehouses and retail stores with approval controls, fleet linking, partial receipt verification, and printable challans."
+        description="Move stock between warehouses and retail stores with approval controls, live fleet tracking, partial receipt verification, and printable challans."
         aside={
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void loadAll()}
+              onClick={() => void loadAll(page)}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-muted cursor-pointer"
             >
               <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
               Refresh
             </button>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
+            <Link
+              href="/inventory/transfers/new"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-semibold text-accent-ink hover:opacity-95 cursor-pointer"
             >
               <Plus size={14} />
               New Transfer
-            </button>
+            </Link>
           </div>
         }
       />
@@ -845,7 +767,7 @@ export default function InterBranchTransfersPage() {
         ]}
       />
 
-      <OrgCentralSupplyCard onChanged={() => void loadAll()} />
+      <OrgCentralSupplyCard onChanged={() => void loadAll(page)} />
 
       {/* Filter Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface p-3.5">
@@ -925,13 +847,12 @@ export default function InterBranchTransfersPage() {
           <p className="mt-1 text-xs text-muted">
             Create a transfer to move verified warehouse stock into your retail store for POS sales.
           </p>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
+          <Link
+            href="/inventory/transfers/new"
             className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-ink cursor-pointer"
           >
             <Plus size={14} /> New Transfer
-          </button>
+          </Link>
         </div>
       ) : viewMode === "list" ? (
         <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
@@ -940,7 +861,7 @@ export default function InterBranchTransfersPage() {
               <thead className="border-b border-line bg-surface-muted/40 text-[11px] uppercase tracking-wider text-muted">
                 <tr>
                   <th className="px-5 py-3.5 font-semibold">Transfer #</th>
-                  <th className="px-4 py-3.5 font-semibold">Route</th>
+                  <th className="px-4 py-3.5 font-semibold">Route &amp; Transport</th>
                   <th className="px-4 py-3.5 font-semibold">Progress</th>
                   <th className="px-4 py-3.5 font-semibold">Status</th>
                   <th className="px-5 py-3.5 text-right font-semibold">Actions</th>
@@ -997,13 +918,16 @@ export default function InterBranchTransfersPage() {
                         <div className="mt-0.5 text-[11.5px] text-muted">
                           {createdDate.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
                         </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                           <span className="font-semibold text-amber-700 dark:text-amber-400">{ageLabel}</span>
-                          {t.vehicle_number ? (
-                            <span className="inline-flex items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                              <Truck className="h-2.5 w-2.5" />
-                              {t.vehicle_number}
-                            </span>
+                          {t.fleet_trip_id ? (
+                            <Link
+                              href="/fleet"
+                              className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            >
+                              <Radio className="h-2.5 w-2.5 animate-pulse" />
+                              Live Track
+                            </Link>
                           ) : null}
                           {t.eway_bill_no ? (
                             <span className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
@@ -1027,9 +951,23 @@ export default function InterBranchTransfersPage() {
                             {toName}
                           </span>
                         </div>
-                        <div className="mt-1.5 text-[11.5px] text-muted">
-                          {TRANSFER_TYPE_LABELS[t.transfer_type || "replenishment"] ||
-                            (t.transfer_type || "replenishment").replace(/_/g, " ")}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                          <span>
+                            {TRANSFER_TYPE_LABELS[t.transfer_type || "replenishment"] ||
+                              (t.transfer_type || "replenishment").replace(/_/g, " ")}
+                          </span>
+                          {t.vehicle_number ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-ink">
+                              <Truck className="h-3 w-3 text-accent" />
+                              {t.vehicle_number}
+                            </span>
+                          ) : null}
+                          {t.driver_name ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 text-[10.5px] font-medium text-ink">
+                              <User className="h-3 w-3 text-muted" />
+                              {t.driver_name}
+                            </span>
+                          ) : null}
                         </div>
                       </td>
 
@@ -1076,12 +1014,23 @@ export default function InterBranchTransfersPage() {
                 <div className="space-y-3 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <Link
-                        href={`/warehouse/transfers/${t.id}`}
-                        className="text-sm font-semibold text-ink hover:text-accent hover:underline"
-                      >
-                        {t.transfer_number || t.id.slice(0, 8).toUpperCase()}
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          href={`/warehouse/transfers/${t.id}`}
+                          className="text-sm font-semibold text-ink hover:text-accent hover:underline"
+                        >
+                          {t.transfer_number || t.id.slice(0, 8).toUpperCase()}
+                        </Link>
+                        {t.fleet_trip_id ? (
+                          <Link
+                            href="/fleet"
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          >
+                            <Radio className="h-2.5 w-2.5 animate-pulse" />
+                            Live Track
+                          </Link>
+                        ) : null}
+                      </div>
                       <div className="text-[11px] text-muted">
                         {TRANSFER_TYPE_LABELS[t.transfer_type || "replenishment"] ||
                           (t.transfer_type || "replenishment").replace(/_/g, " ")}
@@ -1095,11 +1044,19 @@ export default function InterBranchTransfersPage() {
                     <div className="my-0.5 text-[11px] text-muted">↓ transferring to</div>
                     <div className="font-medium text-ink">{toName}</div>
                     {t.vehicle_number || t.driver_name ? (
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-line pt-2 text-[11px] text-muted">
-                        <Truck className="h-3 w-3 text-accent" />
-                        <span>
-                          {[t.vehicle_number, t.driver_name].filter(Boolean).join(" · ")}
-                        </span>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2 text-[11px] text-muted">
+                        {t.vehicle_number ? (
+                          <span className="inline-flex items-center gap-1 font-mono font-semibold text-ink">
+                            <Truck className="h-3 w-3 text-accent" />
+                            {t.vehicle_number}
+                          </span>
+                        ) : null}
+                        {t.driver_name ? (
+                          <span className="inline-flex items-center gap-1 text-ink">
+                            <User className="h-3 w-3 text-muted" />
+                            {t.driver_name}
+                          </span>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -1131,289 +1088,174 @@ export default function InterBranchTransfersPage() {
         </div>
       ) : null}
 
-      {/* Decluttered Create Transfer Modal */}
-      {createOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-          onClick={() => setCreateOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="New Stock Transfer"
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <div>
-                <h2 className="text-base font-semibold text-ink">New Stock Transfer</h2>
-                <p className="text-xs text-muted">
-                  Move verified stock between warehouses and retail stores with transit tracking.
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close transfer modal"
-                onClick={() => setCreateOpen(false)}
-                className="cursor-pointer rounded-lg p-1.5 text-muted hover:bg-surface-muted hover:text-ink"
-              >
-                <X size={16} />
-              </button>
+      {/* Dispatch & Fleet Assignment Modal */}
+      <Modal
+        open={Boolean(dispatchTarget)}
+        onClose={() => {
+          if (!busyId) setDispatchTarget(null);
+        }}
+        title={
+          dispatchTarget
+            ? `Dispatch ${dispatchTarget.transfer_number || dispatchTarget.id.slice(0, 8).toUpperCase()}`
+            : "Dispatch Transfer"
+        }
+        eyebrow="WAREHOUSE DISPATCH & FLEET"
+        description="Confirm transport, assign a fleet vehicle or driver, and optionally start a live GPS tracked Fleet Trip."
+        icon={<Truck size={16} />}
+        tone="brand"
+        size="md"
+      >
+        {dispatchTarget ? (
+          <form onSubmit={(e) => void handleConfirmDispatch(e)} className="space-y-4">
+            <div className="rounded-xl border border-line bg-bg/70 px-3.5 py-2.5 text-xs">
+              <span className="font-semibold text-ink">
+                {dispatchTarget.from_store_name || locationMap.get(dispatchTarget.from_store_id)?.name || "Source"}
+              </span>
+              <span className="mx-2 font-bold text-accent">→</span>
+              <span className="font-semibold text-ink">
+                {dispatchTarget.to_store_name || locationMap.get(dispatchTarget.to_store_id)?.name || "Destination"}
+              </span>
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              {/* 1 & 2. Source & Destination Locations */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-xs font-medium text-ink">
-                  From (Source Location) <span className="text-danger">*</span>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-ink">
+                  Fleet Vehicle
                   <select
-                    value={fromId}
-                    onChange={(e) => {
-                      const nextFrom = e.target.value;
-                      setFromId(nextFrom);
-                      if (nextFrom && nextFrom === toId) {
-                        const altDest = effectiveDestinations.find((l) => l.id !== nextFrom);
-                        setToId(altDest?.id ?? "");
-                      }
-                    }}
+                    value={dispVehicleId}
+                    onChange={(e) => handleDispatchVehicleSelect(e.target.value)}
                     className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
                   >
-                    <option value="">Select source...</option>
-                    {locations.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.name} ({l.location_role === "warehouse" ? "Warehouse" : "Store"})
+                    <option value="">
+                      {fleetVehicles.length > 0 ? "Manual / No fleet vehicle" : "No vehicles registered"}
+                    </option>
+                    {fleetVehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {formatVehicleOptionLabel(v)}
+                        {v.assigned_driver_name ? ` — ${v.assigned_driver_name}` : ""}
                       </option>
                     ))}
                   </select>
                 </label>
-
-                <label className="block text-xs font-medium text-ink">
-                  To (Destination Location) <span className="text-danger">*</span>
-                  <select
-                    value={toId}
-                    onChange={(e) => setToId(e.target.value)}
-                    className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                {fleetVehicles.length === 0 ? (
+                  <Link
+                    href="/fleet"
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline"
                   >
-                    <option value="">Select destination...</option>
-                    {effectiveDestinations
-                      .filter((l) => l.id !== fromId)
-                      .map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name} ({l.location_role === "warehouse" ? "Warehouse" : "Store"})
-                        </option>
-                      ))}
-                  </select>
-                </label>
+                    Register vehicles in Fleet
+                    <ExternalLink className="h-3 w-3" />
+                  </Link>
+                ) : null}
               </div>
 
-              {/* Compact auto-derived transfer type badge pill + Urgent toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent-soft px-3 py-1 text-[11.5px] font-semibold text-accent">
-                    <ArrowLeftRight className="h-3 w-3" />
-                    {TRANSFER_TYPE_LABELS[effectiveTransferType]}
-                  </span>
-                  {activeWarehouse ? (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                        willAutoApprove
-                          ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
-                          : "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300"
-                      }`}
-                    >
-                      <ShieldCheck className="h-3 w-3" />
-                      {willAutoApprove ? "Auto-approve ON" : "Requires approval"}
-                    </span>
-                  ) : null}
-                </div>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] font-medium text-muted hover:text-ink">
-                  <input
-                    type="checkbox"
-                    checked={isUrgent}
-                    onChange={(e) => setIsUrgent(e.target.checked)}
-                    className="cursor-pointer accent-rose-600"
-                  />
-                  <span>Mark urgent</span>
-                </label>
-              </div>
-
-              {/* 3. Fleet Vehicle (Optional) — hidden cleanly when no fleet vehicles exist or 403 */}
-              {fleetVehicles.length > 0 ? (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-ink">
-                    Fleet Vehicle (Optional)
-                    <select
-                      value={fleetVehicleId}
-                      onChange={(e) => setFleetVehicleId(e.target.value)}
-                      className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-                    >
-                      <option value="">Assign later at dispatch...</option>
-                      {fleetVehicles.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {formatVehicleOptionLabel(v)}
-                          {v.assigned_driver_name ? ` — Driver: ${v.assigned_driver_name}` : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {selectedVehicle ? (
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      {selectedVehicle.assigned_driver_name ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300">
-                          <User className="h-3 w-3" />
-                          Driver: {selectedVehicle.assigned_driver_name}
-                          {selectedVehicle.assigned_driver_phone
-                            ? ` · ${selectedVehicle.assigned_driver_phone}`
-                            : ""}
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-muted px-2.5 py-0.5 text-muted">
-                          <Truck className="h-3 w-3" />
-                          No default driver linked to this vehicle
-                        </span>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {/* 4. Transfer Items with real stock guard */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-ink">
-                    Transfer Items <span className="text-danger">*</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setDraftLines((prev) => [...prev, { store_item_id: "", requested_qty: "1" }])}
-                    className="cursor-pointer text-xs font-semibold text-accent hover:underline"
-                  >
-                    + Add Line
-                  </button>
-                </div>
-
-                {loadingSourceItems ? (
-                  <div className="rounded-xl border border-line bg-bg px-3 py-4 text-center text-xs text-muted">
-                    Loading available stock for {selectedFromLoc?.name || "source"}...
-                  </div>
-                ) : (
-                  draftLines.map((line, idx) => {
-                    const chosen = sourceItems.find((it) => it.id === line.store_item_id);
-                    const maxAvail = chosen ? chosen.available : undefined;
-                    const rowErr = lineValidation.rowErrors[idx];
-                    return (
-                      <div key={idx} className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <select
-                            value={line.store_item_id}
-                            onChange={(e) =>
-                              setDraftLines((prev) =>
-                                prev.map((l, i) => (i === idx ? { ...l, store_item_id: e.target.value } : l)),
-                              )
-                            }
-                            className="h-9.5 flex-1 cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-                          >
-                            <option value="">Select item from source...</option>
-                            {sourceItems.map((it) => (
-                              <option key={it.id} value={it.id}>
-                                {it.name} ({it.sku}) — Avail: {it.available}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="number"
-                            min="0.001"
-                            max={maxAvail && maxAvail > 0 ? maxAvail : undefined}
-                            step="any"
-                            aria-label={`Quantity for line ${idx + 1}`}
-                            value={line.requested_qty}
-                            onChange={(e) =>
-                              setDraftLines((prev) =>
-                                prev.map((l, i) => (i === idx ? { ...l, requested_qty: e.target.value } : l)),
-                              )
-                            }
-                            className={`h-9.5 w-24 rounded-xl border bg-bg px-3 text-xs font-semibold tabular-nums text-ink outline-none ${
-                              rowErr ? "border-danger text-danger focus:border-danger" : "border-line focus:border-accent"
-                            }`}
-                          />
-                          {draftLines.length > 1 ? (
-                            <button
-                              type="button"
-                              aria-label="Remove line"
-                              onClick={() => setDraftLines((prev) => prev.filter((_, i) => i !== idx))}
-                              className="cursor-pointer rounded-lg p-1.5 text-muted hover:text-danger"
-                            >
-                              <X size={14} />
-                            </button>
-                          ) : null}
-                        </div>
-                        {rowErr ? (
-                          <p className="flex items-center gap-1 text-[11px] font-medium text-danger">
-                            <AlertCircle className="h-3 w-3 shrink-0" />
-                            <span>{rowErr}</span>
-                          </p>
-                        ) : null}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              {/* 5. Compact Optional Notes + Save as Draft */}
-              <div className="space-y-3 border-t border-line pt-3">
-                <label className="block text-xs font-medium text-ink">
-                  {effectiveTransferType === "reverse_return" ? "Return Notes (Optional)" : "Notes (Optional)"}
-                  <input
-                    type="text"
-                    value={transferNote}
-                    onChange={(e) => setTransferNote(e.target.value)}
-                    placeholder={
-                      effectiveTransferType === "reverse_return"
-                        ? "Return reason (e.g. seasonal excess, recall)..."
-                        : "Gate pass ref or handling instructions..."
-                    }
-                    className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-muted">
-                  <input
-                    type="checkbox"
-                    checked={asDraft}
-                    onChange={(e) => setAsDraft(e.target.checked)}
-                    className="cursor-pointer"
-                  />
-                  <span>Save as Draft first (do not submit or auto-approve yet)</span>
-                </label>
-              </div>
+              <label className="block text-xs font-semibold text-ink">
+                Driver
+                <select
+                  value={dispDriverId}
+                  onChange={(e) => handleDispatchDriverSelect(e.target.value)}
+                  className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                >
+                  <option value="">{drivers.length > 0 ? "Select driver (optional)..." : "No drivers found"}</option>
+                  {drivers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                      {d.phone ? ` · ${d.phone}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3.5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-ink">
+                Vehicle #
+                <input
+                  value={dispVehicleNo}
+                  onChange={(e) => setDispVehicleNo(e.target.value.toUpperCase())}
+                  placeholder="e.g. KA-01-AB-1234"
+                  className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-ink">
+                Driver Name
+                <input
+                  value={dispDriverName}
+                  onChange={(e) => setDispDriverName(e.target.value)}
+                  placeholder="Driver / courier name"
+                  className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-ink">
+                Driver Phone
+                <input
+                  value={dispDriverPhone}
+                  onChange={(e) => setDispDriverPhone(e.target.value)}
+                  placeholder="+91 98..."
+                  className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                />
+              </label>
+              <label className="block text-xs font-semibold text-ink">
+                Carrier / Route
+                <input
+                  value={dispRouteName}
+                  onChange={(e) => setDispRouteName(e.target.value)}
+                  placeholder="Route name or trip label"
+                  className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                />
+              </label>
+            </div>
+
+            <label className="block text-xs font-semibold text-ink">
+              Carrier / Transporter Name (Optional)
+              <input
+                value={dispCarrierName}
+                onChange={(e) => setDispCarrierName(e.target.value)}
+                placeholder="e.g. In-House Fleet, VRL, Porter"
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+
+            {dispVehicleId || dispDriverId ? (
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 dark:border-emerald-800/60 dark:bg-emerald-950/35">
+                <input
+                  type="checkbox"
+                  checked={dispCreateFleetTrip}
+                  onChange={(e) => setDispCreateFleetTrip(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-emerald-600"
+                />
+                <div className="text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-900 dark:text-emerald-200">
+                    <Radio className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Track Live via Fleet Trip</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                    Creates a live GPS trip in Fleet Map and dispatches stops to the Driver App.
+                  </p>
+                </div>
+              </label>
+            ) : null}
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
-                className="cursor-pointer rounded-xl border border-line px-4 py-2 text-xs font-medium text-ink hover:bg-surface-muted"
+                disabled={Boolean(busyId)}
+                onClick={() => setDispatchTarget(null)}
+                className="cursor-pointer rounded-xl border border-line bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
-                type="button"
-                disabled={submitting || lineValidation.hasError || lineValidation.validCount === 0}
-                onClick={() => void handleCreateTransfer()}
-                className="cursor-pointer rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-ink disabled:cursor-not-allowed disabled:opacity-45"
+                type="submit"
+                disabled={Boolean(busyId)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-50"
               >
-                {submitting
-                  ? "Saving..."
-                  : asDraft
-                    ? "Save Draft"
-                    : willAutoApprove
-                      ? "Create & Auto-Approve"
-                      : "Submit Request"}
+                <Truck className="h-3.5 w-3.5" />
+                {busyId === dispatchTarget.id ? "Dispatching..." : "Confirm Dispatch"}
               </button>
             </div>
-          </div>
-        </div>
-      ) : null}
+          </form>
+        ) : null}
+      </Modal>
 
       {/* Verify & Receive Modal */}
       {receiveTarget ? (

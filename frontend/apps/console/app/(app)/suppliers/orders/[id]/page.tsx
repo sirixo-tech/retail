@@ -23,6 +23,7 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 import {
   getPaymentStatusMeta,
   getSupplierStageMeta,
@@ -129,28 +130,39 @@ export default function SupplierOrderDetailPage() {
   // QR modal
   const [qrModal, setQrModal] = useState<{ poNumber: string; token: string } | null>(null);
 
-  const load = useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/v1/supplier-workspace/orders/${id}`, {
-        credentials: "include",
-        headers: { Accept: "application/json" },
-      });
-      if (res.ok) {
-        const j = await res.json();
-        setData(j?.data ?? null);
-      } else {
-        setData(null);
+  const load = useCallback(
+    async (silent = false) => {
+      if (!id) return;
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetch(`/api/v1/supplier-workspace/orders/${id}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        });
+        if (res.ok) {
+          const j = await res.json();
+          setData(j?.data ?? null);
+        } else if (!silent) {
+          setData(null);
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
+    },
+    [id],
+  );
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useRealtimeTopic(
+    ["po.updated", "quotation.updated", "damage.updated"],
+    () => {
+      void load(true);
+    },
+    { debounceMs: 250 },
+  );
 
   async function advanceStage(stage: string) {
     if (!data?.order) return;
@@ -293,7 +305,7 @@ export default function SupplierOrderDetailPage() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-[12px] font-medium text-muted">
-            <Link href="/suppliers/orders" className="hover:text-[#6D28D9] hover:underline">
+            <Link href="/suppliers/orders" className="hover:text-accent hover:underline">
               Suppliers / Purchase Orders
             </Link>{" "}
             / <span className="text-ink">{po.number}</span>
@@ -302,7 +314,7 @@ export default function SupplierOrderDetailPage() {
             <h1 className="text-[26px] font-bold tracking-tight text-ink">
               Purchase Order Detail
             </h1>
-            <span className="inline-flex items-center rounded-full bg-[#6D28D9] px-3 py-1 text-[12.5px] font-bold text-white shadow-2xs">
+            <span className="inline-flex items-center rounded-full bg-accent px-3 py-1 text-[12.5px] font-bold text-accent-ink shadow-2xs">
               {po.number}
             </span>
             <PoStatusPill label={stageMeta.label} tone={stageMeta.tone} />
@@ -322,7 +334,7 @@ export default function SupplierOrderDetailPage() {
           {col === "new" ? (
             <Link
               href={`/suppliers/quotations/new?po_id=${po.id}`}
-              className="inline-flex h-10 items-center gap-1.5 rounded-[12px] bg-[#6D28D9] px-4 text-[13px] font-semibold text-white shadow-[0_4px_12px_rgba(109,40,217,0.25)] transition hover:bg-[#5B21B6]"
+              className="inline-flex h-10 items-center gap-1.5 rounded-[12px] bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-sm transition hover:bg-accent-hover"
             >
               <FilePlus2 className="h-4 w-4" />
               Create Quotation
@@ -334,7 +346,7 @@ export default function SupplierOrderDetailPage() {
               type="button"
               disabled={busy}
               onClick={() => void advanceStage("order_confirmed")}
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-[#6D28D9] px-4 text-[13px] font-semibold text-white shadow-[0_4px_12px_rgba(109,40,217,0.25)] transition hover:bg-[#5B21B6] disabled:opacity-50"
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-sm transition hover:bg-accent-hover disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" />
               Confirm Order
@@ -352,7 +364,7 @@ export default function SupplierOrderDetailPage() {
                   setVehicleNo(po.vehicle_number || "");
                   setDeliveryModalOpen(true);
                 }}
-                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-[#F1EAFE] px-4 text-[13px] font-semibold text-[#5B21B6] transition hover:bg-[#E5D5FC] dark:bg-violet-950/60 dark:text-violet-200"
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-accent-soft px-4 text-[13px] font-semibold text-accent transition hover:opacity-90"
               >
                 <CalendarClock className="h-4 w-4" />
                 Set Delivery Date
@@ -361,7 +373,7 @@ export default function SupplierOrderDetailPage() {
                 type="button"
                 disabled={busy}
                 onClick={() => void advanceStage("delivered")}
-                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-[#6D28D9] px-4 text-[13px] font-semibold text-white shadow-[0_4px_12px_rgba(109,40,217,0.25)] transition hover:bg-[#5B21B6] disabled:opacity-50"
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-sm transition hover:bg-accent-hover disabled:opacity-50"
               >
                 <PackageCheck className="h-4 w-4" />
                 Mark Delivered
@@ -373,7 +385,7 @@ export default function SupplierOrderDetailPage() {
             <button
               type="button"
               onClick={() => setQrModal({ poNumber: po.number, token: po.delivery_qr_token! })}
-              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-[#F1EAFE] px-4 text-[13px] font-semibold text-[#5B21B6] transition hover:bg-[#E5D5FC] dark:bg-violet-950/60 dark:text-violet-200"
+              className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-[12px] bg-accent-soft px-4 text-[13px] font-semibold text-accent transition hover:opacity-90"
             >
               <QrCode className="h-4 w-4" />
               Show Delivery QR
@@ -418,13 +430,13 @@ export default function SupplierOrderDetailPage() {
       {/* Delivery Address, Supplier & Shipment Cards */}
       <div className="grid gap-4 md:grid-cols-3">
         {/* Prominent Delivery Destination & Address */}
-        <div className="rounded-[18px] border border-[#6D28D9]/20 bg-surface p-5 shadow-[0_1px_2px_rgba(20,18,43,0.03)] space-y-2.5 md:col-span-2">
+        <div className="rounded-[18px] border border-accent/20 bg-surface p-5 shadow-[0_1px_2px_rgba(20,18,43,0.03)] space-y-2.5 md:col-span-2">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-bold uppercase tracking-[0.07em] text-[#6D28D9] dark:text-violet-400">
+            <p className="text-[11px] font-bold uppercase tracking-[0.07em] text-accent">
               Delivery Destination &amp; Address
             </p>
             {etaFormatted ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#F1EAFE] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#5B21B6] dark:bg-violet-950/60 dark:text-violet-200">
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[11.5px] font-semibold text-accent">
                 <Calendar className="h-3 w-3" />
                 ETA: {etaFormatted}
               </span>
@@ -432,7 +444,7 @@ export default function SupplierOrderDetailPage() {
           </div>
 
           <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#F1EAFE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300">
+            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-accent-soft text-accent">
               <MapPin className="h-5 w-5" />
             </span>
             <div className="space-y-1">
@@ -448,7 +460,7 @@ export default function SupplierOrderDetailPage() {
 
           <div className="flex flex-wrap items-center gap-4 border-t border-line/70 pt-3 text-[12.5px] text-muted">
             <span className="inline-flex items-center gap-1.5">
-              <Truck className="h-3.5 w-3.5 text-[#6D28D9] dark:text-violet-400" />
+              <Truck className="h-3.5 w-3.5 text-accent" />
               Tracking:{" "}
               <strong className="font-mono text-ink">{po.tracking_number || "Not assigned"}</strong>
             </span>
@@ -475,13 +487,13 @@ export default function SupplierOrderDetailPage() {
           <div className="space-y-1.5 text-[13px] text-muted">
             {po.supplier_phone ? (
               <p className="flex items-center gap-2">
-                <Phone className="h-3.5 w-3.5 text-[#6D28D9] dark:text-violet-400" />
+                <Phone className="h-3.5 w-3.5 text-accent" />
                 <span>{po.supplier_phone}</span>
               </p>
             ) : null}
             {po.supplier_email ? (
               <p className="flex items-center gap-2">
-                <Mail className="h-3.5 w-3.5 text-[#6D28D9] dark:text-violet-400" />
+                <Mail className="h-3.5 w-3.5 text-accent" />
                 <span className="truncate">{po.supplier_email}</span>
               </p>
             ) : null}
@@ -587,7 +599,7 @@ export default function SupplierOrderDetailPage() {
                 </div>
                 <div className="flex items-center justify-between text-muted">
                   <span>Discount</span>
-                  <span className="num font-medium text-[#9F1239] dark:text-rose-400">
+                  <span className="num font-medium text-danger">
                     - {inr(po.discount_paise || 0)}
                   </span>
                 </div>
@@ -601,13 +613,13 @@ export default function SupplierOrderDetailPage() {
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted">Paid</span>
-                  <span className="num font-semibold text-[#065F46] dark:text-emerald-400">
+                  <span className="num font-semibold text-ok">
                     {inr(po.paid_paise)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted">Due</span>
-                  <span className="num font-semibold text-[#9F1239] dark:text-rose-400">
+                  <span className="num font-semibold text-danger">
                     {inr(po.due_paise)}
                   </span>
                 </div>
@@ -623,7 +635,7 @@ export default function SupplierOrderDetailPage() {
           <div className="rounded-[18px] border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(20,18,43,0.03)]">
             <div className="flex items-center justify-between pb-3">
               <h3 className="flex items-center gap-2 text-[15px] font-bold text-ink">
-                <ReceiptText className="h-4 w-4 text-[#6D28D9] dark:text-violet-400" />
+                <ReceiptText className="h-4 w-4 text-accent" />
                 Quotations
               </h3>
               <span className="text-[12px] font-semibold text-muted">{quotations.length}</span>
@@ -644,10 +656,10 @@ export default function SupplierOrderDetailPage() {
                     <Link
                       key={q.id}
                       href={`/suppliers/quotations/${q.id}`}
-                      className="flex items-center justify-between rounded-[12px] border border-line bg-surface-muted/40 px-3.5 py-2.5 transition hover:border-[#6D28D9]/40 hover:bg-[#F1EAFE]/40 dark:hover:bg-violet-950/30"
+                      className="flex items-center justify-between rounded-[12px] border border-line bg-surface-muted/40 px-3.5 py-2.5 transition hover:border-accent/40 hover:bg-accent-soft/40"
                     >
                       <div>
-                        <p className="text-[13.5px] font-bold text-[#6D28D9] dark:text-violet-400">
+                        <p className="text-[13.5px] font-bold text-accent">
                           {q.quote_number}
                         </p>
                         <p className="num text-[12px] font-semibold text-ink">{inr(q.total_paise)}</p>
@@ -702,7 +714,7 @@ export default function SupplierOrderDetailPage() {
                 value={trackingNo}
                 onChange={(e) => setTrackingNo(e.target.value)}
                 placeholder="TRK-00981"
-                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13.5px] text-ink outline-none focus:border-[#6D28D9]"
+                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13.5px] text-ink outline-none focus:border-accent"
               />
             </label>
             <label className="block text-[12.5px] font-semibold text-ink">
@@ -711,7 +723,7 @@ export default function SupplierOrderDetailPage() {
                 value={vehicleNo}
                 onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
                 placeholder="KA-01-AB-1234"
-                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 font-mono text-[13.5px] text-ink outline-none focus:border-[#6D28D9]"
+                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 font-mono text-[13.5px] text-ink outline-none focus:border-accent"
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
@@ -725,7 +737,7 @@ export default function SupplierOrderDetailPage() {
               <button
                 type="submit"
                 disabled={busy}
-                className="inline-flex h-10 cursor-pointer items-center rounded-[12px] bg-[#6D28D9] px-5 text-[13px] font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
+                className="inline-flex h-10 cursor-pointer items-center rounded-[12px] bg-accent px-5 text-[13px] font-semibold text-accent-ink hover:bg-accent-hover disabled:opacity-50"
               >
                 {busy ? "Updating..." : "Save Delivery Date"}
               </button>

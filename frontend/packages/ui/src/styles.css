@@ -731,6 +731,70 @@ html[data-nav="loading"] .selfx-nav-progress {
   100% { width: 100%; opacity: 0; }
 }
 
+/* Continuous Attention Keyframes (Notification Bell & Live Orders Header Controls) */
+@keyframes selfx-attention-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.62;
+  }
+  65% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.52);
+    opacity: 0;
+  }
+}
+
+@keyframes selfx-bell-swing {
+  0% { transform: rotate(0deg); }
+  10% { transform: rotate(-12deg); }
+  20% { transform: rotate(12deg); }
+  30% { transform: rotate(-8deg); }
+  40% { transform: rotate(8deg); }
+  50% { transform: rotate(0deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes selfx-badge-bounce {
+  0% { transform: scale(1) translateY(0); }
+  12% { transform: scale(1.16) translateY(-1.5px); }
+  24% { transform: scale(0.95) translateY(0); }
+  36% { transform: scale(1.08) translateY(-1px); }
+  48% { transform: scale(1) translateY(0); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.selfx-attention-ripple {
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: selfx-attention-ripple 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.selfx-bell-swing {
+  transform-origin: 50% 15%;
+  will-change: transform;
+  animation: selfx-bell-swing 2.2s ease-in-out infinite;
+}
+
+.selfx-badge-bounce {
+  will-change: transform;
+  animation: selfx-badge-bounce 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selfx-attention-ripple {
+    animation: none !important;
+    opacity: 0;
+  }
+
+  .selfx-bell-swing,
+  .selfx-badge-bounce {
+    animation: none !important;
+  }
+}
+
 @media print {
   aside,
   header,

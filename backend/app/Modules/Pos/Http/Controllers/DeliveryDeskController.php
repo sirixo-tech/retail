@@ -13,13 +13,14 @@ use App\Modules\Identity\Http\Controllers\PortalAuthController;
 use App\Modules\Identity\Models\User;
 use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\ReceivePurchase;
-use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\StoreOrderNotifier;
 use App\Modules\Orders\Actions\InvoiceOrder;
 use App\Modules\Orders\Actions\PlaceOrder;
 use App\Modules\Orders\Services\OrderDeliveryPolicy;
 use App\Modules\Plans\Support\Entitlement;
 use App\Modules\Pos\Services\MaskedCallingService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -1872,6 +1873,34 @@ class DeliveryDeskController
 
         $freshOrder = $outcome['order'];
         try {
+            $dispatchStoreId = (string) ($freshOrder->allocated_store_id ?: $freshOrder->store_id);
+            $acceptPayload = [
+                'order_id' => (string) $freshOrder->id,
+                'order_number' => (string) ($freshOrder->number ?? ''),
+                'status' => 'partner_assigned',
+                'delivery_status' => 'assigned',
+                'delivery_staff_id' => (string) $staffProfile->id,
+                'delivery_staff_name' => (string) $staffProfile->display_name,
+                'store_id' => (string) $freshOrder->store_id,
+            ];
+            InAppNotificationService::dispatch(
+                tenantId: $tenantId,
+                category: 'delivery',
+                eventKey: 'delivery.assigned',
+                title: "Driver Assigned: Order #{$freshOrder->number}",
+                body: "{$staffProfile->display_name} accepted delivery order #{$freshOrder->number}.",
+                actionUrl: '/delivery-desk',
+                meta: $acceptPayload,
+                storeId: $dispatchStoreId,
+                audience: 'staff',
+            );
+            RealtimeBroker::publish($tenantId, 'delivery.updated', $acceptPayload, storeId: $dispatchStoreId, audience: 'staff');
+            RealtimeBroker::publish($tenantId, 'order.updated', $acceptPayload, storeId: $dispatchStoreId, audience: 'staff');
+            $trackingToken = app(StorefrontCustomerAuthService::class)
+                ->makeOrderTrackingToken((string) $freshOrder->id, $tenantId);
+            RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $freshOrder->id, $tenantId);
+            RealtimeBroker::publishPublicOrder($trackingToken, 'delivery.updated', $acceptPayload);
+
             app(StoreOrderNotifier::class)->onStatusChanged(
                 $tenantId,
                 $freshOrder,
@@ -1985,6 +2014,27 @@ class DeliveryDeskController
 
             if (isset($declineOutcome['error'])) {
                 return ApiResponse::error($declineOutcome['error'], $declineOutcome['message'], $declineOutcome['http']);
+            }
+
+            try {
+                $declinedOrder = DB::table('orders')->where('id', $declineOutcome['order_id'])->first();
+                if ($declinedOrder) {
+                    $declinedStoreId = (string) ($declinedOrder->allocated_store_id ?: $declinedOrder->store_id);
+                    $declinedPayload = [
+                        'order_id' => (string) $declinedOrder->id,
+                        'order_number' => (string) ($declinedOrder->number ?? ''),
+                        'status' => (string) $declineOutcome['status'],
+                        'delivery_status' => 'unassigned',
+                        'store_id' => (string) $declinedOrder->store_id,
+                    ];
+                    RealtimeBroker::publish($tenantId, 'delivery.updated', $declinedPayload, storeId: $declinedStoreId, audience: 'staff');
+                    RealtimeBroker::publish($tenantId, 'order.updated', $declinedPayload, storeId: $declinedStoreId, audience: 'staff');
+                    $trackingToken = app(StorefrontCustomerAuthService::class)
+                        ->makeOrderTrackingToken((string) $declinedOrder->id, $tenantId);
+                    RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $declinedOrder->id, $tenantId);
+                    RealtimeBroker::publishPublicOrder($trackingToken, 'delivery.updated', $declinedPayload);
+                }
+            } catch (\Throwable) {
             }
 
             return ApiResponse::ok($declineOutcome);
@@ -2180,19 +2230,7 @@ class DeliveryDeskController
 
         $freshOrder = DB::table('orders')->where('id', $order->id)->first() ?? $order;
 
-        if ($data['status'] === 'failed') {
-            try {
-                app(TenantNotificationService::class)->notifyInPlatform(
-                    $tenantId,
-                    null,
-                    'delivery.failed',
-                    "Delivery Failed: Order #{$freshOrder->number}",
-                    "Driver {$staffProfile->display_name} marked order #{$freshOrder->number} as failed".($note !== null ? ": {$note}" : '.'),
-                    '/delivery-desk'
-                );
-            } catch (\Throwable) {
-            }
-        }
+        // Note: `delivery.failed` in-app notification & SSE events are dispatched inside PlaceOrder::transition().
 
         $persistedProofUrl = ! empty($data['proof_photo_url'])
             ? trim((string) $data['proof_photo_url'])
@@ -4180,16 +4218,38 @@ class DeliveryDeskController
 
     private function insertMessage(object $order, string $sender, string $name, string $body): void
     {
+        $messageId = (string) Str::uuid7();
+        $now = now();
         DB::table('delivery_messages')->insert([
-            'id' => (string) Str::uuid7(),
+            'id' => $messageId,
             'tenant_id' => $order->tenant_id,
             'store_id' => $order->store_id,
             'order_id' => $order->id,
             'sender' => $sender,
             'sender_name' => $name,
             'body' => $body,
-            'created_at' => now(),
+            'created_at' => $now,
         ]);
+
+        try {
+            $tenantId = (string) $order->tenant_id;
+            $storeId = (string) ($order->allocated_store_id ?? $order->store_id);
+            $chatPayload = [
+                'id' => $messageId,
+                'order_id' => (string) $order->id,
+                'order_number' => (string) ($order->number ?? ''),
+                'sender' => $sender,
+                'sender_name' => $name,
+                'body' => $body,
+                'created_at' => $now->utc()->toIso8601ZuluString(),
+            ];
+            RealtimeBroker::publish($tenantId, 'chat.message', $chatPayload, storeId: $storeId, audience: 'staff');
+            $trackingToken = app(StorefrontCustomerAuthService::class)
+                ->makeOrderTrackingToken((string) $order->id, $tenantId);
+            RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $order->id, $tenantId);
+            RealtimeBroker::publishPublicOrder($trackingToken, 'chat.message', $chatPayload);
+        } catch (\Throwable) {
+        }
     }
 
     /**

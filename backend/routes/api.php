@@ -100,6 +100,7 @@ use App\Modules\Printing\Http\Controllers\TemplateController;
 use App\Modules\Promotions\Http\Controllers\CouponController;
 use App\Modules\Promotions\Http\Controllers\GiftCardController;
 use App\Modules\Promotions\Http\Controllers\PromotionController;
+use App\Modules\Realtime\Http\Controllers\RealtimeStreamController;
 use App\Modules\Reporting\Http\Controllers\ActivityController;
 use App\Modules\Reporting\Http\Controllers\ExpenseController;
 use App\Modules\Reporting\Http\Controllers\PosReportController;
@@ -241,6 +242,7 @@ Route::get('public/stores/{slug}/orders/{order}/invoice-pdf', [InvoicePdfControl
 Route::post('public/stores/{slug}/tryon/generate', [TryOnPublicController::class, 'generate'])->middleware('throttle:10,1');
 Route::post('public/stores/{slug}/checkout', [SaleController::class, 'checkout'])->middleware(['throttle:public-checkout', 'idempotent:public.checkout']);
 Route::post('public/orders/track', [SaleController::class, 'track'])->middleware('throttle:30,1');
+Route::get('public/orders/{trackingToken}/stream', [RealtimeStreamController::class, 'publicOrderStream'])->middleware('throttle:60,1');
 Route::post('public/orders/{order}/substitution', [ProjectFlowController::class, 'substitute'])->middleware('throttle:20,1');
 Route::get('public/orders/messages', [DeliveryDeskController::class, 'publicMessages'])->middleware('throttle:30,1');
 Route::post('public/orders/messages', [DeliveryDeskController::class, 'publicSend'])->middleware('throttle:20,1');
@@ -1062,8 +1064,11 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     });
     Route::get('pick-list', [SaleController::class, 'pickList'])->middleware('perm:orders.view,orders.manage,pos.sell');
     Route::get('notifications', [NotificationController::class, 'index']);
+    Route::post('notifications/read-all', [NotificationController::class, 'markAllRead']);
+    Route::post('notifications/{id}/read', [NotificationController::class, 'markRead']);
     Route::delete('notifications/{id}', [NotificationController::class, 'destroy']);
     Route::post('notifications/clear', [NotificationController::class, 'clearAll']);
+    Route::get('realtime/stream', [RealtimeStreamController::class, 'stream']);
     Route::middleware('module:ai_assistant')->group(function () {
         Route::post('ai/reports', [ReportAnswerController::class, 'ask'])->middleware(['perm:ai.tools', 'throttle:ai-chat']);
         Route::post('ai/assistant', [AiAssistantController::class, 'tenantChat'])->middleware(['perm:ai.tools', 'throttle:ai-chat']);
@@ -1243,6 +1248,7 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::post('purchases/{purchase}/notify', [PurchaseController::class, 'notifyPurchase'])->middleware('perm:purchases.manage');
         Route::post('purchases/{purchase}/status', [PurchaseController::class, 'updateStatus'])->middleware('perm:purchases.manage');
         Route::post('purchases/{purchase}/goods-receipts', [PurchaseController::class, 'postGoodsReceipt'])->middleware('perm:purchases.manage,purchases.create_grn');
+        Route::get('purchases/{purchase}/delivered-lines', [PurchaseController::class, 'deliveredLines'])->middleware('perm:purchases.view,purchases.manage,inventory.view,warehouse.manage');
     });
     Route::get('legal-entities', [ProjectFlowController::class, 'legalEntities'])->middleware('perm:settings.manage,branches.manage');
     Route::post('legal-entities', [ProjectFlowController::class, 'storeLegalEntity'])->middleware('perm:settings.manage,branches.manage');
@@ -1283,6 +1289,9 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
     Route::middleware(['module:warehouse', 'entitlement:module.warehouse'])->group(function () {
         Route::get('stores/{store}/bins', [ProjectOpsController::class, 'bins'])->middleware('perm:warehouse.bins,warehouse.manage,inventory.view');
         Route::post('stores/{store}/bins', [ProjectOpsController::class, 'storeBin'])->middleware('perm:warehouse.bins,warehouse.manage');
+        Route::post('stores/{store}/bins/transfer', [ProjectOpsController::class, 'transferBin'])->middleware('perm:warehouse.bins,warehouse.putaway,warehouse.manage');
+        Route::put('stores/{store}/bins/{bin}', [ProjectOpsController::class, 'updateBin'])->middleware('perm:warehouse.bins,warehouse.manage');
+        Route::delete('stores/{store}/bins/{bin}', [ProjectOpsController::class, 'deleteBin'])->middleware('perm:warehouse.bins,warehouse.manage');
         Route::get('stores/{store}/putaways', [ProjectOpsController::class, 'putaways'])->middleware('perm:warehouse.putaway,warehouse.manage,inventory.view');
         Route::post('stores/{store}/putaways', [ProjectOpsController::class, 'storePutaway'])->middleware('perm:warehouse.putaway,warehouse.manage');
         Route::get('stores/{store}/condition-buckets', [ProjectOpsController::class, 'conditionBuckets'])->middleware('perm:warehouse.bins,warehouse.manage,inventory.view');
@@ -1338,6 +1347,8 @@ Route::middleware(['auth', 'password.changed', 'kind:staff', 'throttle:api', Enf
         Route::get('inventory/batches/expiring', [BatchController::class, 'expiring'])->middleware('perm:inventory.view,inventory.adjust,purchases.view');
         Route::post('inventory/batches/{batch}/mark-expired', [BatchController::class, 'markExpired'])->middleware('perm:inventory.adjust');
         Route::post('inventory/batches/{batch}/recall', [BatchController::class, 'recall'])->middleware('perm:inventory.adjust');
+        Route::post('inventory/batches/{batch}/unrecall', [BatchController::class, 'unrecallBatch'])->middleware('perm:inventory.adjust');
+        Route::patch('inventory/batches/{batch}', [BatchController::class, 'updateBatch'])->middleware('perm:inventory.adjust');
         Route::post('inventory/batches/{batch}/markdown', [BatchController::class, 'applyMarkdown'])->middleware('perm:inventory.adjust');
     });
     // W5.1 (D1/D2/D5 + Q0b): Server-side internal barcode 25-29 generator, legacy 890 audit, scale resolve, POS settings, price check

@@ -10,7 +10,9 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\ReceivePurchase;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Support\PurchaseLifecycleStateMachine;
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ActivityLogger;
 use App\Support\ApiResponse;
@@ -643,6 +645,54 @@ class PurchaseController
 
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
+
+        $linkedPo = ! empty($data['purchase_order_id'])
+            ? DB::table('purchase_orders')
+                ->where('id', $data['purchase_order_id'])
+                ->where('tenant_id', $tenantId)
+                ->first(['id', 'number', 'store_id', 'paid_paise', 'due_paise', 'payment_status'])
+            : null;
+        $poStoreId = $linkedPo && ! empty($linkedPo->store_id) ? (string) $linkedPo->store_id : null;
+        $poLabel = $linkedPo ? (string) ($linkedPo->number ?: $linkedPo->id) : 'Supplier Account';
+        $amountFormatted = number_format(((int) $data['amount_paise']) / 100, 2);
+        $modeLabel = strtoupper(str_replace('_', ' ', (string) $data['payment_mode']));
+        $payPayload = [
+            'supplier_id' => $supplier,
+            'purchase_order_id' => $linkedPo ? (string) $linkedPo->id : ($data['purchase_order_id'] ?? null),
+            'po_number' => $linkedPo ? (string) ($linkedPo->number ?? '') : null,
+            'amount_paise' => (int) $data['amount_paise'],
+            'payment_mode' => (string) $data['payment_mode'],
+            'utr_reference' => $data['utr_reference'] ?? null,
+            'event' => 'payment_recorded',
+        ];
+
+        InAppNotificationService::dispatch(
+            tenantId: $tenantId,
+            category: 'purchase',
+            eventKey: 'po.payment_recorded',
+            title: "Payment recorded for PO {$poLabel}",
+            body: "₹{$amountFormatted} paid via {$modeLabel}".(! empty($data['utr_reference']) ? " (Ref: {$data['utr_reference']})" : '').'.',
+            actionUrl: '/suppliers/orders',
+            meta: $payPayload,
+            storeId: $poStoreId,
+            audience: 'supplier',
+            recipientSupplierId: $supplier,
+        );
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'po.updated',
+            payload: $payPayload,
+            storeId: $poStoreId,
+            audience: 'supplier',
+            supplierId: $supplier,
+        );
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'po.updated',
+            payload: $payPayload,
+            storeId: $poStoreId,
+            audience: 'staff',
+        );
 
         return ApiResponse::ok($result, 201);
     }
@@ -1293,6 +1343,261 @@ class PurchaseController
         return ApiResponse::ok($details);
     }
 
+    /**
+     * GET /api/v1/purchases/{purchase}/delivered-lines
+     * Returns GRN-received PO lines joined with batch metadata and claimable quantities for damage/return claims.
+     */
+    public function deliveredLines(Request $request, string $purchase): JsonResponse
+    {
+        $tenantId = (string) ($request->session()->get('tenant_id') ?? $request->user()?->tenant_id ?? '');
+        if ($tenantId === '') {
+            return ApiResponse::error('auth.unauthorized', 'Tenant not found.', 401);
+        }
+
+        $po = DB::table('purchase_orders as po')
+            ->leftJoin('suppliers as sup', 'sup.id', '=', 'po.supplier_id')
+            ->leftJoin('stores as st', 'st.id', '=', 'po.store_id')
+            ->where('po.id', $purchase)
+            ->where('po.tenant_id', $tenantId)
+            ->first([
+                'po.id',
+                'po.number',
+                'po.supplier_id',
+                'po.store_id',
+                'po.status',
+                'sup.name as supplier_name',
+                'st.name as store_name',
+            ]);
+
+        if (! $po) {
+            return ApiResponse::error('resource.not_found', 'Purchase order not found.', 404);
+        }
+
+        if (! empty($po->store_id)) {
+            if ($denied = app(PermissionResolver::class)->assertStoreAllowed($request, (string) $po->store_id, $tenantId)) {
+                return $denied;
+            }
+        }
+
+        $grnQuery = DB::table('goods_receipts')
+            ->where('purchase_order_id', $po->id)
+            ->orderBy('created_at');
+        if (Schema::hasColumn('goods_receipts', 'tenant_id')) {
+            $grnQuery->where('tenant_id', $tenantId);
+        }
+        $grnsRaw = $grnQuery->get();
+        $grnById = $grnsRaw->keyBy('id');
+        $grnIds = $grnsRaw->pluck('id')->filter()->values()->all();
+
+        $rawGrnLines = empty($grnIds)
+            ? collect()
+            : DB::table('goods_receipt_lines as grl')
+                ->leftJoin('store_items as si', 'si.id', '=', 'grl.store_item_id')
+                ->whereIn('grl.goods_receipt_id', $grnIds)
+                ->where('grl.qty', '>', 0)
+                ->orderBy('grl.created_at')
+                ->get([
+                    'grl.*',
+                    'si.sku',
+                    'si.name_override',
+                    'si.master_product_id',
+                    'si.cost_paise as item_cost_paise',
+                ]);
+
+        $sourceRows = [];
+        if ($rawGrnLines->isNotEmpty()) {
+            foreach ($rawGrnLines as $gl) {
+                $grn = $grnById->get($gl->goods_receipt_id);
+                $sourceRows[] = [
+                    'store_item_id' => (string) $gl->store_item_id,
+                    'sku' => (string) ($gl->sku ?? ''),
+                    'name_override' => $gl->name_override ?? null,
+                    'master_product_id' => $gl->master_product_id ?? null,
+                    'goods_receipt_id' => (string) $gl->goods_receipt_id,
+                    'grn_number' => $grn && ! empty($grn->grn_number)
+                        ? (string) $grn->grn_number
+                        : ('GRN-'.strtoupper(substr((string) $gl->goods_receipt_id, 0, 8))),
+                    'received_qty' => (float) $gl->qty,
+                    'unit_cost_paise' => (int) ($gl->cost_paise ?? $gl->item_cost_paise ?? 0),
+                    'batch_number' => ! empty($gl->batch_number) ? (string) $gl->batch_number : null,
+                    'expires_on' => ! empty($gl->expires_on) ? (string) $gl->expires_on : null,
+                ];
+            }
+        } else {
+            // Fallback cleanly to purchase_order_lines where received_qty > 0 (or legacy received POs)
+            $hasPoLineReceivedQty = Schema::hasColumn('purchase_order_lines', 'received_qty');
+            $poLinesQuery = DB::table('purchase_order_lines as pol')
+                ->leftJoin('store_items as si', 'si.id', '=', 'pol.store_item_id')
+                ->where('pol.purchase_order_id', $po->id)
+                ->orderBy('pol.created_at');
+
+            if ($hasPoLineReceivedQty) {
+                $poLinesQuery->where('pol.received_qty', '>', 0);
+                $fallbackLines = $poLinesQuery->get([
+                    'pol.*',
+                    'si.sku',
+                    'si.name_override',
+                    'si.master_product_id',
+                    'si.cost_paise as item_cost_paise',
+                ]);
+            } elseif (in_array((string) ($po->status ?? ''), ['received', 'fully_received', 'partially_received'], true)) {
+                $fallbackLines = $poLinesQuery->where('pol.qty', '>', 0)->get([
+                    'pol.*',
+                    'si.sku',
+                    'si.name_override',
+                    'si.master_product_id',
+                    'si.cost_paise as item_cost_paise',
+                ]);
+            } else {
+                $fallbackLines = collect();
+            }
+
+            foreach ($fallbackLines as $pl) {
+                $recQty = $hasPoLineReceivedQty ? (float) ($pl->received_qty ?? 0) : (float) ($pl->qty ?? 0);
+                if ($recQty <= 0.0001) {
+                    continue;
+                }
+                $sourceRows[] = [
+                    'store_item_id' => (string) $pl->store_item_id,
+                    'sku' => (string) ($pl->sku ?? ''),
+                    'name_override' => $pl->name_override ?? null,
+                    'master_product_id' => $pl->master_product_id ?? null,
+                    'goods_receipt_id' => null,
+                    'grn_number' => null,
+                    'received_qty' => $recQty,
+                    'unit_cost_paise' => (int) ($pl->cost_paise ?? $pl->item_cost_paise ?? 0),
+                    'batch_number' => ! empty($pl->batch_number) ? (string) $pl->batch_number : null,
+                    'expires_on' => ! empty($pl->expires_on) ? (string) $pl->expires_on : null,
+                ];
+            }
+        }
+
+        $masterIds = array_values(array_unique(array_filter(array_column($sourceRows, 'master_product_id'))));
+        $masterNames = $masterIds !== []
+            ? Product::query()->whereIn('id', $masterIds)->pluck('name', 'id')
+            : collect();
+
+        $itemIds = array_values(array_unique(array_filter(array_column($sourceRows, 'store_item_id'))));
+        $batchesByItem = ($itemIds !== [] && Schema::hasTable('stock_batches'))
+            ? DB::table('stock_batches')
+                ->where('tenant_id', $tenantId)
+                ->whereIn('store_item_id', $itemIds)
+                ->orderByDesc('created_at')
+                ->get(['id', 'store_item_id', 'purchase_id', 'batch_number', 'expiry_date'])
+                ->groupBy('store_item_id')
+            : collect();
+
+        // Aggregate prior non-rejected supplier_return_replacements for this PO
+        $claimedByGrnItem = [];
+        $claimedUnboundByItem = [];
+        if ($itemIds !== [] && Schema::hasTable('supplier_return_replacements')) {
+            $priorClaims = DB::table('supplier_return_replacements')
+                ->where('tenant_id', $tenantId)
+                ->where('purchase_order_id', $po->id)
+                ->whereIn('store_item_id', $itemIds)
+                ->where('status', '!=', 'rejected')
+                ->get(['store_item_id', 'goods_receipt_id', 'qty']);
+
+            foreach ($priorClaims as $claim) {
+                $iid = (string) $claim->store_item_id;
+                $cQty = (float) $claim->qty;
+                if ($cQty <= 0) {
+                    continue;
+                }
+                if (! empty($claim->goods_receipt_id)) {
+                    $key = ((string) $claim->goods_receipt_id).'|'.$iid;
+                    $claimedByGrnItem[$key] = ($claimedByGrnItem[$key] ?? 0.0) + $cQty;
+                } else {
+                    $claimedUnboundByItem[$iid] = ($claimedUnboundByItem[$iid] ?? 0.0) + $cQty;
+                }
+            }
+        }
+
+        $deliveredLines = [];
+        foreach ($sourceRows as $row) {
+            $iid = $row['store_item_id'];
+            $grnId = $row['goods_receipt_id'];
+            $receivedQty = round((float) $row['received_qty'], 4);
+
+            $claimedForLine = 0.0;
+            if ($grnId !== null) {
+                $grnItemKey = $grnId.'|'.$iid;
+                if (($claimedByGrnItem[$grnItemKey] ?? 0.0) > 0.0001) {
+                    $take = min($receivedQty, $claimedByGrnItem[$grnItemKey]);
+                    $claimedForLine += $take;
+                    $claimedByGrnItem[$grnItemKey] = max(0.0, $claimedByGrnItem[$grnItemKey] - $take);
+                }
+            }
+            $remainingLineRoom = max(0.0, $receivedQty - $claimedForLine);
+            if ($remainingLineRoom > 0.0001 && ($claimedUnboundByItem[$iid] ?? 0.0) > 0.0001) {
+                $take = min($remainingLineRoom, $claimedUnboundByItem[$iid]);
+                $claimedForLine += $take;
+                $claimedUnboundByItem[$iid] = max(0.0, $claimedUnboundByItem[$iid] - $take);
+            }
+
+            $claimedForLine = round($claimedForLine, 4);
+            $claimableQty = max(0.0, round($receivedQty - $claimedForLine, 4));
+
+            $itemBatches = $batchesByItem->get($iid, collect());
+            $matchedBatch = null;
+            if ($row['batch_number'] !== null) {
+                $matchedBatch = $itemBatches->first(
+                    static fn (object $b): bool => (string) $b->batch_number === $row['batch_number']
+                );
+            }
+            if (! $matchedBatch) {
+                $matchedBatch = $itemBatches->first(
+                    static fn (object $b): bool => (string) ($b->purchase_id ?? '') === (string) $po->id
+                );
+            }
+
+            $masterName = $row['master_product_id'] ? ($masterNames[$row['master_product_id']] ?? null) : null;
+            $productName = (string) ($row['name_override'] ?: ($masterName ?: ($row['sku'] ?: 'Item')));
+
+            $deliveredLines[] = [
+                'store_item_id' => $iid,
+                'product_name' => $productName,
+                'sku' => $row['sku'],
+                'batch_id' => $matchedBatch ? (string) $matchedBatch->id : null,
+                'batch_number' => $row['batch_number'] ?: ($matchedBatch ? (string) $matchedBatch->batch_number : null),
+                'expiry_date' => $matchedBatch && ! empty($matchedBatch->expiry_date)
+                    ? (string) $matchedBatch->expiry_date
+                    : $row['expires_on'],
+                'goods_receipt_id' => $grnId,
+                'grn_number' => $row['grn_number'],
+                'received_qty' => $receivedQty,
+                'already_claimed_qty' => $claimedForLine,
+                'claimable_qty' => $claimableQty,
+                'unit_cost_paise' => $row['unit_cost_paise'],
+            ];
+        }
+
+        $goodsReceipts = $grnsRaw->map(static fn (object $gr): array => [
+            'id' => (string) $gr->id,
+            'grn_number' => ! empty($gr->grn_number)
+                ? (string) $gr->grn_number
+                : ('GRN-'.strtoupper(substr((string) $gr->id, 0, 8))),
+            'status' => (string) ($gr->status ?? 'posted'),
+            'good_total_paise' => isset($gr->good_total_paise) ? (int) $gr->good_total_paise : null,
+            'damaged_total_paise' => isset($gr->damaged_total_paise) ? (int) $gr->damaged_total_paise : null,
+            'created_at' => $gr->created_at ? (string) $gr->created_at : null,
+        ])->values()->all();
+
+        return ApiResponse::ok([
+            'purchase_order' => [
+                'id' => (string) $po->id,
+                'number' => (string) ($po->number ?? ''),
+                'supplier_id' => $po->supplier_id ? (string) $po->supplier_id : null,
+                'supplier_name' => $po->supplier_name ? (string) $po->supplier_name : null,
+                'store_id' => $po->store_id ? (string) $po->store_id : null,
+                'store_name' => $po->store_name ? (string) $po->store_name : null,
+                'status' => (string) ($po->status ?? ''),
+            ],
+            'goods_receipts' => $goodsReceipts,
+            'lines' => $deliveredLines,
+        ]);
+    }
+
     public function recordPayment(Request $request, string $purchase): JsonResponse
     {
         $tenantId = $request->session()->get('tenant_id') ?? $request->user()?->tenant_id;
@@ -1319,16 +1624,69 @@ class PurchaseController
         ]);
 
         try {
+            $method = $data['payment_method'] ?? ($data['payment_mode'] ?? 'cash');
             $result = $this->purchases->recordPurchasePayment(
                 $tenantId,
                 $purchase,
                 (int) $data['amount_paise'],
-                $data['payment_method'] ?? ($data['payment_mode'] ?? 'cash'),
+                $method,
                 $data['note'] ?? ($data['reference'] ?? null)
             );
         } catch (RuntimeException $e) {
             return ApiResponse::error('validation.failed', $e->getMessage(), 422);
         }
+
+        $poRow = DB::table('purchase_orders')
+            ->where('id', $purchase)
+            ->where('tenant_id', $tenantId)
+            ->first(['id', 'number', 'supplier_id', 'store_id']);
+        $poStoreId = $poRow && ! empty($poRow->store_id) ? (string) $poRow->store_id : null;
+        $poSupplierId = $poRow && ! empty($poRow->supplier_id) ? (string) $poRow->supplier_id : null;
+        $poNumber = $poRow && ! empty($poRow->number) ? (string) $poRow->number : $purchase;
+        $amountFormatted = number_format(((int) $data['amount_paise']) / 100, 2);
+        $dueFormatted = number_format(((int) ($result['due_paise'] ?? 0)) / 100, 2);
+        $payPayload = [
+            'purchase_order_id' => $purchase,
+            'po_number' => $poNumber,
+            'supplier_id' => $poSupplierId,
+            'store_id' => $poStoreId,
+            'amount_paise' => (int) $data['amount_paise'],
+            'paid_paise' => (int) ($result['paid_paise'] ?? 0),
+            'due_paise' => (int) ($result['due_paise'] ?? 0),
+            'payment_status' => (string) ($result['payment_status'] ?? ''),
+            'event' => 'payment_recorded',
+        ];
+
+        if ($poSupplierId !== null) {
+            InAppNotificationService::dispatch(
+                tenantId: (string) $tenantId,
+                category: 'purchase',
+                eventKey: 'po.payment_recorded',
+                title: "Payment recorded for PO {$poNumber}",
+                body: "Payment of ₹{$amountFormatted} recorded via ".ucfirst(str_replace('_', ' ', (string) $method)).". Remaining due: ₹{$dueFormatted}.",
+                actionUrl: '/suppliers/orders',
+                meta: $payPayload,
+                storeId: $poStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $poSupplierId,
+            );
+            RealtimeBroker::publish(
+                tenantId: (string) $tenantId,
+                topic: 'po.updated',
+                payload: $payPayload,
+                storeId: $poStoreId,
+                audience: 'supplier',
+                supplierId: $poSupplierId,
+            );
+        }
+
+        RealtimeBroker::publish(
+            tenantId: (string) $tenantId,
+            topic: 'po.updated',
+            payload: $payPayload,
+            storeId: $poStoreId,
+            audience: 'staff',
+        );
 
         return ApiResponse::ok($result);
     }
@@ -1697,6 +2055,83 @@ class PurchaseController
             return ApiResponse::error('validation.failed', $e->getMessage(), $status);
         }
 
+        $trRow = DB::table('stock_transfers')->where('id', $transfer)->where('tenant_id', $model->tenant_id)->first();
+        if ($trRow) {
+            $trStatus = (string) ($trRow->status ?? 'received');
+            $trNumber = (string) ($trRow->transfer_number ?: ('TR-'.substr((string) $trRow->id, 0, 8)));
+            $statusLabel = match ($trStatus) {
+                'partially_received' => 'Partially Received',
+                'discrepancy_open' => 'Received with Discrepancy',
+                default => 'Received',
+            };
+            $transferPayload = [
+                'transfer_id' => (string) $trRow->id,
+                'transfer_number' => $trNumber,
+                'status' => $trStatus,
+                'from_store_id' => (string) $trRow->from_store_id,
+                'to_store_id' => (string) $trRow->to_store_id,
+                'fleet_trip_id' => $trRow->fleet_trip_id ?? null,
+            ];
+            InAppNotificationService::dispatch(
+                tenantId: (string) $model->tenant_id,
+                category: 'transfer',
+                eventKey: "transfer.{$trStatus}",
+                title: "Transfer {$trNumber} {$statusLabel}",
+                body: "{$model->name} recorded receipt for {$trNumber}.",
+                actionUrl: "/warehouse/transfers/{$trRow->id}",
+                meta: $transferPayload,
+                storeId: null,
+                audience: 'staff',
+            );
+            RealtimeBroker::publish(
+                tenantId: (string) $model->tenant_id,
+                topic: 'transfer.updated',
+                payload: $transferPayload,
+                storeId: null,
+                audience: 'staff',
+            );
+
+            // Sync linked Fleet Trip stop completion if transfer is linked to a fleet trip
+            if (! empty($trRow->fleet_trip_id) && in_array($trStatus, ['received', 'closed', 'discrepancy_open'], true) && Schema::hasTable('fleet_trips') && Schema::hasTable('fleet_trip_stops')) {
+                try {
+                    $tripId = (string) $trRow->fleet_trip_id;
+                    DB::table('fleet_trip_stops')
+                        ->where('trip_id', $tripId)
+                        ->where('stock_transfer_id', $trRow->id)
+                        ->where('stop_type', 'branch_transfer')
+                        ->whereNotIn('status', ['completed', 'skipped'])
+                        ->update([
+                            'status' => 'completed',
+                            'arrived_at' => now(),
+                            'completed_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    $hasRemaining = DB::table('fleet_trip_stops')
+                        ->where('trip_id', $tripId)
+                        ->whereNotIn('status', ['completed', 'skipped'])
+                        ->exists();
+                    if (! $hasRemaining) {
+                        $tripRow = DB::table('fleet_trips')->where('id', $tripId)->first(['id', 'vehicle_id', 'status']);
+                        if ($tripRow && ! in_array((string) $tripRow->status, ['completed', 'cancelled'], true)) {
+                            DB::table('fleet_trips')->where('id', $tripId)->update([
+                                'status' => 'completed',
+                                'completed_at' => now(),
+                                'remaining_distance_km' => 0,
+                                'updated_at' => now(),
+                            ]);
+                            if (! empty($tripRow->vehicle_id) && Schema::hasTable('fleet_vehicles')) {
+                                DB::table('fleet_vehicles')->where('id', $tripRow->vehicle_id)->update([
+                                    'status' => 'idle',
+                                    'updated_at' => now(),
+                                ]);
+                            }
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
+        }
+
         return ApiResponse::ok($result);
     }
 
@@ -1726,6 +2161,58 @@ class PurchaseController
                 return ApiResponse::error('transfer.cannot_cancel', 'This transfer has already been received or cancelled.', 409);
             }
             throw $e;
+        }
+
+        $trRow = DB::table('stock_transfers')->where('id', $transfer)->where('tenant_id', $model->tenant_id)->first();
+        if ($trRow) {
+            $trNumber = (string) ($trRow->transfer_number ?: ('TR-'.substr((string) $trRow->id, 0, 8)));
+            $transferPayload = [
+                'transfer_id' => (string) $trRow->id,
+                'transfer_number' => $trNumber,
+                'status' => 'cancelled',
+                'from_store_id' => (string) $trRow->from_store_id,
+                'to_store_id' => (string) $trRow->to_store_id,
+                'fleet_trip_id' => $trRow->fleet_trip_id ?? null,
+                'reason' => (string) $data['reason'],
+            ];
+            InAppNotificationService::dispatch(
+                tenantId: (string) $model->tenant_id,
+                category: 'transfer',
+                eventKey: 'transfer.cancelled',
+                title: "Transfer {$trNumber} Cancelled",
+                body: 'Cancelled: '.trim((string) $data['reason']),
+                actionUrl: "/warehouse/transfers/{$trRow->id}",
+                meta: $transferPayload,
+                storeId: null,
+                audience: 'staff',
+            );
+            RealtimeBroker::publish(
+                tenantId: (string) $model->tenant_id,
+                topic: 'transfer.updated',
+                payload: $transferPayload,
+                storeId: null,
+                audience: 'staff',
+            );
+
+            if (! empty($trRow->fleet_trip_id) && Schema::hasTable('fleet_trips')) {
+                try {
+                    $tripId = (string) $trRow->fleet_trip_id;
+                    $tripRow = DB::table('fleet_trips')->where('id', $tripId)->first(['id', 'vehicle_id', 'status']);
+                    if ($tripRow && ! in_array((string) $tripRow->status, ['completed', 'cancelled'], true)) {
+                        DB::table('fleet_trips')->where('id', $tripId)->update([
+                            'status' => 'cancelled',
+                            'updated_at' => now(),
+                        ]);
+                        if (! empty($tripRow->vehicle_id) && Schema::hasTable('fleet_vehicles')) {
+                            DB::table('fleet_vehicles')->where('id', $tripRow->vehicle_id)->update([
+                                'status' => 'idle',
+                                'updated_at' => now(),
+                            ]);
+                        }
+                    }
+                } catch (\Throwable) {
+                }
+            }
         }
 
         return ApiResponse::ok($result);

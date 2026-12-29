@@ -23,6 +23,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 import { IconActionButton, type IconActionTone } from "@/components/procurement/icon-action-button";
 import { PoActionsMenu, type PoActionGroup } from "@/components/procurement/po-actions-menu";
 import { PoNextStepButton } from "@/components/procurement/po-next-step-button";
@@ -177,9 +178,11 @@ export default function SupplierPurchaseOrdersPage() {
     setPage(1);
   }, [stageFilter, locationFilter, quoteFilter, paymentFilter, search, dateFrom, dateTo]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const res = await fetch("/api/v1/supplier-workspace/orders", {
         credentials: "include",
@@ -196,15 +199,25 @@ export default function SupplierPurchaseOrdersPage() {
       );
       setOrders(json?.data?.orders ?? []);
     } catch (err: any) {
-      setErrorMsg(err?.message || "Could not load supplier purchase orders.");
+      if (!silent) {
+        setErrorMsg(err?.message || "Could not load supplier purchase orders.");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useRealtimeTopic(
+    ["po.updated", "quotation.updated", "damage.updated"],
+    () => {
+      void load(true);
+    },
+    { debounceMs: 250 },
+  );
 
   async function advanceStage(
     poId: string,
@@ -503,14 +516,14 @@ export default function SupplierPurchaseOrdersPage() {
     return (
       <article
         key={po.id}
-        className="flex flex-col justify-between rounded-[18px] border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(20,18,43,0.03)] transition hover:border-[#6D28D9]/35 hover:shadow-[0_8px_24px_rgba(20,18,43,0.06)] dark:hover:border-violet-500/40"
+        className="flex flex-col justify-between rounded-[18px] border border-line bg-surface p-5 shadow-[0_1px_2px_rgba(20,18,43,0.03)] transition hover:border-accent/35 hover:shadow-[0_8px_24px_rgba(20,18,43,0.06)]"
       >
         <div className="space-y-3">
           {/* Row 1: PO Ref + Right badge or date */}
           <div className="flex items-center justify-between gap-2">
             <Link
               href={`/suppliers/orders/${po.id}`}
-              className="truncate text-left text-[15px] font-bold tracking-tight text-[#6D28D9] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#6D28D9]/40 dark:text-violet-400"
+              className="truncate text-left text-[15px] font-bold tracking-tight text-accent hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
             >
               {po.number}
             </Link>
@@ -554,7 +567,7 @@ export default function SupplierPurchaseOrdersPage() {
 
           {/* Row 4: Optional soft-purple status note */}
           {meta.note ? (
-            <div className="rounded-[10px] bg-[#F1EAFE] px-3 py-2 text-[12.5px] font-medium text-[#5B21B6] dark:bg-violet-950/50 dark:text-violet-200">
+            <div className="rounded-[10px] bg-accent-soft px-3 py-2 text-[12.5px] font-medium text-accent">
               {meta.note}
             </div>
           ) : null}
@@ -601,7 +614,7 @@ export default function SupplierPurchaseOrdersPage() {
       {/* Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3.5">
-          <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#F1EAFE] text-[#6D28D9] dark:bg-violet-950/60 dark:text-violet-300">
+          <span className="mt-0.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-accent-soft text-accent">
             <ShoppingBag className="h-5 w-5" />
           </span>
           <div>
@@ -649,7 +662,7 @@ export default function SupplierPurchaseOrdersPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search PO number, store, or quote..."
-              className="h-10 w-full rounded-[12px] border border-line bg-surface pl-10 pr-3 text-[13.5px] text-ink outline-none transition focus:border-[#6D28D9] focus:ring-2 focus:ring-[#6D28D9]/15"
+              className="h-10 w-full rounded-[12px] border border-line bg-surface pl-10 pr-3 text-[13.5px] text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/15"
             />
           </div>
 
@@ -669,7 +682,7 @@ export default function SupplierPurchaseOrdersPage() {
             aria-label="Filter by delivery location"
             value={locationFilter}
             onChange={(e) => setLocationFilter(e.target.value)}
-            className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-[#6D28D9]"
+            className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
           >
             <option value="">All Locations</option>
             {locationOptions.map((name) => (
@@ -683,7 +696,7 @@ export default function SupplierPurchaseOrdersPage() {
             aria-label="Filter by stage"
             value={stageFilter}
             onChange={(e) => setStageFilter(e.target.value)}
-            className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-[#6D28D9]"
+            className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
           >
             <option value="">All Stages</option>
             <option value="new">New</option>
@@ -697,7 +710,7 @@ export default function SupplierPurchaseOrdersPage() {
               aria-label="Filter by quotation status"
               value={quoteFilter}
               onChange={(e) => setQuoteFilter(e.target.value)}
-              className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-[#6D28D9]"
+              className="h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
             >
               <option value="">All Quotes</option>
               <option value="requested">Requested</option>
@@ -714,7 +727,7 @@ export default function SupplierPurchaseOrdersPage() {
               aria-label="Filter by payment status"
               value={paymentFilter}
               onChange={(e) => setPaymentFilter(e.target.value)}
-              className="h-10 rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-[#6D28D9]"
+              className="h-10 rounded-[12px] border border-line bg-surface px-3 text-[13px] text-ink outline-none transition focus:border-accent"
             >
               <option value="">All Payments</option>
               <option value="paid">Paid</option>
@@ -989,7 +1002,7 @@ export default function SupplierPurchaseOrdersPage() {
                 value={trackingNo}
                 onChange={(e) => setTrackingNo(e.target.value)}
                 placeholder="TRK-00981"
-                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13.5px] text-ink outline-none focus:border-[#6D28D9]"
+                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 text-[13.5px] text-ink outline-none focus:border-accent"
               />
             </label>
             <label className="block text-[12.5px] font-semibold text-ink">
@@ -998,7 +1011,7 @@ export default function SupplierPurchaseOrdersPage() {
                 value={vehicleNo}
                 onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
                 placeholder="KA-01-AB-1234"
-                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 font-mono text-[13.5px] text-ink outline-none focus:border-[#6D28D9]"
+                className="mt-1.5 h-10 w-full rounded-[12px] border border-line bg-surface px-3 font-mono text-[13.5px] text-ink outline-none focus:border-accent"
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
@@ -1012,7 +1025,7 @@ export default function SupplierPurchaseOrdersPage() {
               <button
                 type="submit"
                 disabled={busyId === dispatchPo.id}
-                className="inline-flex h-10 cursor-pointer items-center rounded-[12px] bg-[#6D28D9] px-5 text-[13px] font-semibold text-white hover:bg-[#5B21B6] disabled:opacity-50"
+                className="inline-flex h-10 cursor-pointer items-center rounded-[12px] bg-accent px-5 text-[13px] font-semibold text-accent-ink hover:bg-accent-hover disabled:opacity-50"
               >
                 {busyId === dispatchPo.id ? "Updating..." : "Save Delivery Date"}
               </button>

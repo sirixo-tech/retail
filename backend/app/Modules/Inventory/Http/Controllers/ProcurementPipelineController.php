@@ -6,6 +6,9 @@ use App\Modules\Identity\Support\PermissionResolver;
 use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Actions\ReceivePurchase;
 use App\Modules\Inventory\Models\StoreItem;
+use App\Modules\Inventory\Support\PurchaseLifecycleStateMachine;
+use App\Modules\Notifications\Services\InAppNotificationService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Support\ApiResponse;
 use App\Support\AuditLog;
@@ -218,20 +221,69 @@ class ProcurementPipelineController
         ]);
 
         $profile = TenantSettings::forTenant($tenantId);
+        $rfqTitle = (string) ($data['title'] ?? ($pr ? "RFQ for {$pr->number}" : "Request for Quotation {$rfqNumber}"));
         foreach ($validSuppliers as $supId) {
-            $channels = $sendNow ? WorkflowNotifier::notifySupplierRfq($tenantId, $rfqId, $rfqNumber, (string) $supId, $profile) : [];
+            $sid = (string) $supId;
+            $channels = $sendNow ? WorkflowNotifier::notifySupplierRfq($tenantId, $rfqId, $rfqNumber, $sid, $profile) : [];
             DB::table('purchase_rfq_suppliers')->insert([
                 'id' => (string) Str::uuid7(),
                 'tenant_id' => $tenantId,
                 'rfq_id' => $rfqId,
-                'supplier_id' => $supId,
+                'supplier_id' => $sid,
                 'status' => $sendNow ? 'sent' : 'invited',
                 'notified_channels_json' => json_encode($channels),
                 'sent_at' => $sendNow ? now() : null,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
+
+            if ($sendNow) {
+                InAppNotificationService::dispatch(
+                    tenantId: $tenantId,
+                    category: 'purchase',
+                    eventKey: 'rfq.sent',
+                    title: "New RFQ {$rfqNumber}",
+                    body: $rfqTitle.' — '.count($lines).' item(s) requested.',
+                    actionUrl: '/suppliers/quotations',
+                    meta: [
+                        'rfq_id' => $rfqId,
+                        'rfq_number' => $rfqNumber,
+                        'store_id' => (string) $store->id,
+                        'supplier_id' => $sid,
+                    ],
+                    storeId: (string) $store->id,
+                    audience: 'supplier',
+                    recipientSupplierId: $sid,
+                );
+                RealtimeBroker::publish(
+                    tenantId: $tenantId,
+                    topic: 'quotation.updated',
+                    payload: [
+                        'rfq_id' => $rfqId,
+                        'rfq_number' => $rfqNumber,
+                        'status' => 'sent',
+                        'supplier_id' => $sid,
+                        'store_id' => (string) $store->id,
+                    ],
+                    storeId: (string) $store->id,
+                    audience: 'supplier',
+                    supplierId: $sid,
+                );
+            }
         }
+
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'quotation.updated',
+            payload: [
+                'rfq_id' => $rfqId,
+                'rfq_number' => $rfqNumber,
+                'status' => $sendNow ? 'sent' : 'draft',
+                'store_id' => (string) $store->id,
+            ],
+            storeId: (string) $store->id,
+            audience: 'staff',
+        );
 
         AuditLog::write($tenantId, $request->user()?->id, 'procurement.rfq_created', $rfqId, ['rfq_number' => $rfqNumber]);
 
@@ -255,14 +307,48 @@ class ProcurementPipelineController
 
         $profile = TenantSettings::forTenant($tenantId);
         $invited = DB::table('purchase_rfq_suppliers')->where('rfq_id', $rfq)->get();
+        $rfqStoreId = ! empty($row->store_id) ? (string) $row->store_id : null;
         foreach ($invited as $inv) {
-            $channels = WorkflowNotifier::notifySupplierRfq($tenantId, $rfq, (string) $row->rfq_number, (string) $inv->supplier_id, $profile);
+            $sid = (string) $inv->supplier_id;
+            $channels = WorkflowNotifier::notifySupplierRfq($tenantId, $rfq, (string) $row->rfq_number, $sid, $profile);
             DB::table('purchase_rfq_suppliers')->where('id', $inv->id)->update([
                 'status' => $inv->status === 'quoted' ? 'quoted' : 'sent',
                 'notified_channels_json' => json_encode($channels),
                 'sent_at' => now(),
                 'updated_at' => now(),
             ]);
+
+            InAppNotificationService::dispatch(
+                tenantId: $tenantId,
+                category: 'purchase',
+                eventKey: 'rfq.sent',
+                title: "RFQ {$row->rfq_number} awaiting your quotation",
+                body: (string) ($row->title ?: "Submit your quotation for {$row->rfq_number}."),
+                actionUrl: '/suppliers/quotations',
+                meta: [
+                    'rfq_id' => $rfq,
+                    'rfq_number' => (string) $row->rfq_number,
+                    'store_id' => $rfqStoreId,
+                    'supplier_id' => $sid,
+                ],
+                storeId: $rfqStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $sid,
+            );
+            RealtimeBroker::publish(
+                tenantId: $tenantId,
+                topic: 'quotation.updated',
+                payload: [
+                    'rfq_id' => $rfq,
+                    'rfq_number' => (string) $row->rfq_number,
+                    'status' => 'sent',
+                    'supplier_id' => $sid,
+                    'store_id' => $rfqStoreId,
+                ],
+                storeId: $rfqStoreId,
+                audience: 'supplier',
+                supplierId: $sid,
+            );
         }
 
         DB::table('purchase_rfqs')->where('id', $rfq)->update([
@@ -270,6 +356,19 @@ class ProcurementPipelineController
             'sent_at' => $row->sent_at ?: now(),
             'updated_at' => now(),
         ]);
+
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'quotation.updated',
+            payload: [
+                'rfq_id' => $rfq,
+                'rfq_number' => (string) $row->rfq_number,
+                'status' => $row->status === 'draft' ? 'sent' : (string) $row->status,
+                'store_id' => $rfqStoreId,
+            ],
+            storeId: $rfqStoreId,
+            audience: 'staff',
+        );
 
         return ApiResponse::ok(DB::table('purchase_rfqs')->where('id', $rfq)->first());
     }
@@ -425,7 +524,25 @@ class ProcurementPipelineController
 
         $poRow = DB::table('purchase_orders')->where('id', $po['id'])->first();
         if ($poRow) {
+            PurchaseLifecycleStateMachine::recordCreated(
+                $poRow,
+                $request->user()?->id ? (string) $request->user()->id : null
+            );
             WorkflowNotifier::notifySupplierPo($tenantId, $poRow);
+
+            $poStoreId = ! empty($poRow->store_id) ? (string) $poRow->store_id : null;
+            $poSupplierId = ! empty($poRow->supplier_id) ? (string) $poRow->supplier_id : null;
+            $qPayload = [
+                'quotation_id' => $quotation,
+                'purchase_order_id' => (string) $poRow->id,
+                'po_number' => (string) ($poRow->number ?? $poRow->id),
+                'status' => 'selected',
+                'supplier_id' => $poSupplierId,
+            ];
+            RealtimeBroker::publish($tenantId, 'quotation.updated', $qPayload, storeId: $poStoreId, audience: 'staff');
+            if ($poSupplierId !== null) {
+                RealtimeBroker::publish($tenantId, 'quotation.updated', $qPayload, storeId: $poStoreId, audience: 'supplier', supplierId: $poSupplierId);
+            }
         }
 
         return ApiResponse::ok($po, 201);
@@ -758,6 +875,53 @@ class ProcurementPipelineController
         $created = DB::table('supplier_return_replacements')->where('id', $id)->first();
         $created->timeline = $timeline;
 
+        $claimSupplierId = ! empty($created->supplier_id) ? (string) $created->supplier_id : null;
+        $claimStoreId = ! empty($created->store_id) ? (string) $created->store_id : null;
+        $claimPayload = [
+            'return_replacement_id' => (string) $created->id,
+            'return_number' => (string) ($created->return_number ?? ''),
+            'purchase_order_id' => $created->purchase_order_id ? (string) $created->purchase_order_id : null,
+            'goods_receipt_id' => $created->goods_receipt_id ? (string) $created->goods_receipt_id : null,
+            'store_item_id' => (string) $created->store_item_id,
+            'supplier_id' => $claimSupplierId,
+            'store_id' => $claimStoreId,
+            'request_type' => (string) $created->request_type,
+            'status' => (string) $created->status,
+            'qty' => (float) $created->qty,
+        ];
+
+        if ($claimSupplierId !== null) {
+            $typeLabel = ucfirst(str_replace('_', ' ', (string) $created->request_type));
+            InAppNotificationService::dispatch(
+                tenantId: $tenantId,
+                category: 'damage',
+                eventKey: 'damage.claim_created',
+                title: "{$typeLabel} claim {$created->return_number} raised",
+                body: "{$created->qty} unit(s) reported: {$created->reason}",
+                actionUrl: '/suppliers/orders',
+                meta: $claimPayload,
+                storeId: $claimStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $claimSupplierId,
+            );
+            RealtimeBroker::publish(
+                tenantId: $tenantId,
+                topic: 'damage.updated',
+                payload: $claimPayload,
+                storeId: $claimStoreId,
+                audience: 'supplier',
+                supplierId: $claimSupplierId,
+            );
+        }
+
+        RealtimeBroker::publish(
+            tenantId: $tenantId,
+            topic: 'damage.updated',
+            payload: $claimPayload,
+            storeId: $claimStoreId,
+            audience: 'staff',
+        );
+
         return ApiResponse::ok($created, 201);
     }
 
@@ -962,6 +1126,69 @@ class ProcurementPipelineController
 
         $updated = DB::table('supplier_return_replacements')->where('id', $row->id)->first();
         $updated->timeline = $timeline;
+
+        $claimTenantId = (string) $updated->tenant_id;
+        $claimStoreId = ! empty($updated->store_id) ? (string) $updated->store_id : null;
+        $claimSupplierId = ! empty($updated->supplier_id) ? (string) $updated->supplier_id : null;
+        $statusLabel = ucwords(str_replace('_', ' ', $nextStatus));
+        $damagePayload = [
+            'return_replacement_id' => (string) $updated->id,
+            'return_number' => (string) ($updated->return_number ?? ''),
+            'purchase_order_id' => $updated->purchase_order_id ? (string) $updated->purchase_order_id : null,
+            'supplier_id' => $claimSupplierId,
+            'store_id' => $claimStoreId,
+            'status' => $nextStatus,
+            'actor' => $actor,
+        ];
+
+        InAppNotificationService::dispatch(
+            tenantId: $claimTenantId,
+            category: 'damage',
+            eventKey: "damage.{$nextStatus}",
+            title: "Claim {$updated->return_number} updated to {$statusLabel}",
+            body: ! empty($data['note'])
+                ? trim((string) $data['note'])
+                : "Updated by {$actor} to {$statusLabel}.",
+            actionUrl: '/inventory/damages',
+            meta: $damagePayload,
+            storeId: $claimStoreId,
+            audience: 'staff',
+        );
+
+        if ($actor === 'retailer' && $claimSupplierId !== null) {
+            InAppNotificationService::dispatch(
+                tenantId: $claimTenantId,
+                category: 'damage',
+                eventKey: "damage.{$nextStatus}",
+                title: "Claim {$updated->return_number} updated to {$statusLabel}",
+                body: ! empty($data['note'])
+                    ? trim((string) $data['note'])
+                    : "Retailer updated claim status to {$statusLabel}.",
+                actionUrl: '/suppliers/orders',
+                meta: $damagePayload,
+                storeId: $claimStoreId,
+                audience: 'supplier',
+                recipientSupplierId: $claimSupplierId,
+            );
+        }
+
+        RealtimeBroker::publish(
+            tenantId: $claimTenantId,
+            topic: 'damage.updated',
+            payload: $damagePayload,
+            storeId: $claimStoreId,
+            audience: 'staff',
+        );
+        if ($claimSupplierId !== null) {
+            RealtimeBroker::publish(
+                tenantId: $claimTenantId,
+                topic: 'damage.updated',
+                payload: $damagePayload,
+                storeId: $claimStoreId,
+                audience: 'supplier',
+                supplierId: $claimSupplierId,
+            );
+        }
 
         return ApiResponse::ok($updated);
     }

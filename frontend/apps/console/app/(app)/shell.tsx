@@ -107,7 +107,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   SIDEBAR_LAYOUT_UPDATED_EVENT,
@@ -116,6 +116,7 @@ import {
   normalizeClientSidebarLayout,
   type SidebarLayoutConfig,
 } from "@/lib/sidebar-layout";
+import { useRealtimeSse, type RealtimeEventMessage } from "../lib/use-realtime-sse";
 import { useSmartPoll } from "../lib/use-smart-poll";
 import { TenantAiAssistantWidget } from "./ai-assistant-widget";
 
@@ -387,11 +388,17 @@ interface ConsoleNotice {
   status: string;
   reference_id?: string | null;
   detail: string;
+  title?: string | null;
+  body?: string | null;
+  category?: string | null;
+  action_url?: string | null;
+  read_at?: string | null;
   created_at: string;
 }
 
 interface ConsoleNoticeSummary {
   total: number;
+  unread_count?: number;
   sent: number;
   not_configured: number;
   failed: number;
@@ -400,6 +407,190 @@ interface ConsoleNoticeSummary {
     whatsapp: number;
     email: number;
     system: number;
+  };
+}
+
+const ACTIVE_ONLINE_ORDER_STATUSES = new Set([
+  "placed",
+  "accepted",
+  "packing",
+  "partner_assigned",
+  "ready",
+  "ready_for_pickup",
+  "out_for_delivery",
+  "arrived",
+]);
+
+function getXsrfToken(): string {
+  if (typeof document === "undefined") return "";
+  return decodeURIComponent(
+    document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("XSRF-TOKEN="))
+      ?.slice("XSRF-TOKEN=".length) ?? "",
+  );
+}
+
+function formatTemplateLabel(template: string): string {
+  const map: Record<string, string> = {
+    "order.placed": "Online Order Placed",
+    "order.created": "Online Order Placed",
+    "order.confirmed": "Order Confirmed",
+    "order.accepted": "Order Accepted",
+    "order.dispatched": "Order Out for Delivery",
+    "order.delivered": "Order Delivered",
+    "order.cancelled": "Order Cancelled",
+    "customer.otp": "Customer Phone OTP",
+    "report.scheduled": "Daily Scheduled Report",
+    "po.created": "Purchase Order Created",
+    "po.updated": "Purchase Order Updated",
+    "po.confirmed": "Purchase Order Confirmed",
+    "po.dispatched": "Purchase Order Dispatched",
+    "po.delivered": "Purchase Order Delivered",
+    "po.grn_accepted": "GRN Accepted",
+    "quotation.requested": "Quotation Requested",
+    "quotation.submitted": "Quotation Submitted",
+    "quotation.accepted": "Quotation Accepted",
+    "quotation.rejected": "Quotation Rejected",
+    "transfer.created": "Inter-Branch Transfer",
+    "transfer.dispatched": "Transfer Dispatched",
+    "transfer.received": "Transfer Received",
+    "transfer.updated": "Inter-Branch Transfer",
+    "damage.reported": "Damage / Return Reported",
+    "damage.updated": "Damage Claim Updated",
+    "return.requested": "Customer Return Requested",
+    "fleet.alert": "Delivery Fleet Alert",
+    "delivery.alert": "Delivery Alert",
+    "delivery.assigned": "Delivery Assigned",
+  };
+  if (map[template]) return map[template];
+  if (!template) return "System Alert";
+  return template
+    .replace(/[._-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function resolveNotificationMeta(row: ConsoleNotice, isSupplier: boolean) {
+  const ch = (row.channel || "system").toLowerCase();
+  const tpl = (row.template || "").toLowerCase();
+  const cat = (row.category || "").toLowerCase();
+  const orderMatch = row.detail?.match(/ON-\d{4,8}/)?.[0] ?? null;
+  const poMatch = row.detail?.match(/PO-\d{3,10}/)?.[0] ?? null;
+  const rawActionUrl =
+    typeof row.action_url === "string" && row.action_url.startsWith("/") ? row.action_url : null;
+
+  const isOrder =
+    cat === "orders" || cat === "order" || tpl.startsWith("order.") || Boolean(orderMatch);
+  const isQuotation = cat === "quotations" || cat === "quotation" || tpl.includes("quotation") || tpl.includes("rfq");
+  const isPo =
+    isQuotation ||
+    cat === "purchase" ||
+    cat === "purchase_orders" ||
+    cat === "po" ||
+    cat === "procurement" ||
+    cat === "supplier" ||
+    tpl.startsWith("po.") ||
+    tpl.includes("purchase") ||
+    tpl.includes("grn") ||
+    Boolean(poMatch);
+  const isTransfer = cat === "transfers" || cat === "transfer" || tpl.includes("transfer");
+  const isDamageOrReturn =
+    cat === "damages" ||
+    cat === "damage" ||
+    cat === "returns" ||
+    cat === "return" ||
+    tpl.includes("damage") ||
+    tpl.includes("return") ||
+    tpl.includes("rma");
+  const isDelivery =
+    cat === "delivery" ||
+    cat === "fleet" ||
+    tpl.includes("delivery") ||
+    tpl.includes("fleet") ||
+    tpl.includes("driver") ||
+    tpl.includes("dispatch");
+
+  let categoryLabel = "System";
+  let categoryBadgeClass = "border-line bg-surface-muted text-muted";
+  let iconStyle = "border-line bg-accent-soft text-accent";
+  let Icon = Bell;
+  let fallbackUrl: string | null = null;
+  let linkLabel = "Open";
+
+  if (isPo) {
+    categoryLabel = isQuotation ? "Quotations" : "Supplier POs";
+    categoryBadgeClass = "border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-300";
+    iconStyle = "border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-300";
+    Icon = isQuotation ? Send : FileSpreadsheet;
+    fallbackUrl = isSupplier
+      ? isQuotation
+        ? "/suppliers/quotations"
+        : "/suppliers/orders"
+      : "/inventory/purchase-orders";
+    linkLabel = poMatch || (isQuotation ? "View Quotations" : "View POs");
+  } else if (isTransfer) {
+    categoryLabel = "Transfers";
+    categoryBadgeClass = "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-300";
+    iconStyle = "border-sky-200 bg-sky-50 text-sky-600 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-300";
+    Icon = ArrowLeftRight;
+    fallbackUrl = isSupplier ? null : "/inventory/transfers";
+    linkLabel = "View Transfers";
+  } else if (isDamageOrReturn) {
+    categoryLabel = "Damages / Returns";
+    categoryBadgeClass = "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-300";
+    iconStyle = "border-rose-200 bg-rose-50 text-rose-600 dark:border-rose-800/60 dark:bg-rose-950/50 dark:text-rose-300";
+    Icon = AlertTriangle;
+    fallbackUrl = isSupplier
+      ? "/suppliers/orders"
+      : tpl.includes("return") || tpl.includes("rma")
+        ? "/returns"
+        : "/inventory/damages";
+    linkLabel = tpl.includes("return") || tpl.includes("rma") ? "View Returns" : "View Damages";
+  } else if (isDelivery) {
+    categoryLabel = "Delivery";
+    categoryBadgeClass = "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300";
+    iconStyle = "border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300";
+    Icon = Truck;
+    fallbackUrl = isSupplier ? null : "/fleet";
+    linkLabel = "Open Fleet";
+  } else if (isOrder) {
+    categoryLabel = "Orders";
+    categoryBadgeClass = "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300";
+    iconStyle = "border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300";
+    Icon = ShoppingBag;
+    fallbackUrl = isSupplier ? null : "/orders";
+    linkLabel = orderMatch || "View Orders";
+  } else if (ch === "sms") {
+    categoryLabel = "SMS";
+    categoryBadgeClass = "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300";
+    iconStyle = "border-blue-200 bg-blue-50 text-blue-600 dark:border-blue-800/60 dark:bg-blue-950/50 dark:text-blue-300";
+    Icon = Smartphone;
+  } else if (ch === "whatsapp") {
+    categoryLabel = "WhatsApp";
+    categoryBadgeClass = "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300";
+    iconStyle = "border-emerald-200 bg-emerald-50 text-emerald-600 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300";
+    Icon = Send;
+  } else if (ch === "email") {
+    categoryLabel = "Email";
+    categoryBadgeClass = "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300";
+    iconStyle = "border-amber-200 bg-amber-50 text-amber-600 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-300";
+    Icon = Mail;
+  }
+
+  // Keep supplier clicks inside Supplier Portal if an admin path is accidentally attached
+  const safeActionUrl =
+    isSupplier && rawActionUrl && !rawActionUrl.startsWith("/suppliers") && !rawActionUrl.startsWith("/settings/account")
+      ? fallbackUrl
+      : rawActionUrl || fallbackUrl;
+
+  return {
+    title: row.title?.trim() || formatTemplateLabel(row.template),
+    categoryLabel,
+    categoryBadgeClass,
+    iconStyle,
+    Icon,
+    actionUrl: safeActionUrl,
+    linkLabel,
   };
 }
 
@@ -658,6 +849,7 @@ function canAccessRoute(href: string, perms: string[], isOwner: boolean): boolea
 
 export function ConsoleShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const brandConfig = useBrandConfig();
   const [brand, setBrand] = useState("Store");
   const [logoUrl, setLogoUrl] = useState<string>("");
@@ -701,6 +893,15 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
   const [notifSearch, setNotifSearch] = useState("");
   const [notifClearing, setNotifClearing] = useState(false);
   const [deletingNotifId, setDeletingNotifId] = useState<string | null>(null);
+  const [localReadAllAt, setLocalReadAllAt] = useState<number>(0);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
+  const [hasUnseenOrders, setHasUnseenOrders] = useState(false);
+  const [supplierBadges, setSupplierBadges] = useState<{ orders: number; quotations: number }>({
+    orders: 0,
+    quotations: 0,
+  });
+  const notificationsOpenRef = useRef(false);
+  notificationsOpenRef.current = notificationsOpen;
 
   // Active Branch / Warehouse Switcher State
   const [allStores, setAllStores] = useState<
@@ -1291,7 +1492,11 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     try {
       const params = new URLSearchParams();
       params.set("with_summary", "1");
-      if (notifChannelFilter !== "all") params.set("channel", notifChannelFilter);
+      if (notifChannelFilter === "system") {
+        params.set("category", "system");
+      } else if (notifChannelFilter !== "all") {
+        params.set("channel", notifChannelFilter);
+      }
       if (notifSearch.trim()) params.set("search", notifSearch.trim());
       const res = await fetch(`/api/v1/notifications?${params.toString()}`, {
         credentials: "include",
@@ -1314,25 +1519,99 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     }
   }, [notifChannelFilter, notifSearch]);
 
+  const unreadCount = useMemo(() => {
+    if (
+      typeof notificationsSummary?.unread_count === "number" &&
+      Number.isFinite(notificationsSummary.unread_count)
+    ) {
+      return Math.max(0, notificationsSummary.unread_count);
+    }
+    const hasReadAtField = notificationsList.some((n) => "read_at" in n);
+    if (hasReadAtField) {
+      return notificationsList.filter((n) => !n.read_at).length;
+    }
+    if (localReadAllAt > 0) {
+      return notificationsList.filter((n) => {
+        const t = new Date(n.created_at).getTime();
+        return Number.isFinite(t) && t > localReadAllAt;
+      }).length;
+    }
+    return 0;
+  }, [notificationsSummary?.unread_count, notificationsList, localReadAllAt]);
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const nowIso = new Date().toISOString();
+    setLocalReadAllAt(Date.now());
+    setNotificationsList((prev) => prev.map((n) => (n.read_at ? n : { ...n, read_at: nowIso })));
+    setNotificationsSummary((prev) => (prev ? { ...prev, unread_count: 0 } : prev));
+    try {
+      await fetch("/api/v1/notifications/read-all", {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": getXsrfToken() },
+      });
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   function openNotificationsDrawer() {
     setNotificationsOpen(true);
-    void loadNotifications();
+    if (unreadCount > 0) {
+      void markAllNotificationsRead().then(() => {
+        void loadNotifications();
+      });
+    } else {
+      void loadNotifications();
+    }
+  }
+
+  async function handleNotificationItemClick(row: ConsoleNotice, actionUrl: string | null) {
+    if (!row.read_at) {
+      const nowIso = new Date().toISOString();
+      setNotificationsList((prev) =>
+        prev.map((n) => (n.id === row.id ? { ...n, read_at: nowIso } : n)),
+      );
+      setNotificationsSummary((prev) =>
+        prev && typeof prev.unread_count === "number"
+          ? { ...prev, unread_count: Math.max(0, prev.unread_count - 1) }
+          : prev,
+      );
+      void fetch(`/api/v1/notifications/${encodeURIComponent(row.id)}/read`, {
+        method: "POST",
+        credentials: "include",
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": getXsrfToken() },
+      }).catch(() => {});
+    }
+    if (actionUrl && actionUrl.startsWith("/")) {
+      setNotificationsOpen(false);
+      router.push(actionUrl);
+    }
   }
 
   async function handleDeleteNotification(id: string) {
     setDeletingNotifId(id);
-    const xsrf = decodeURIComponent(
-      document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
-    );
     try {
       const res = await fetch(`/api/v1/notifications/${id}`, {
         method: "DELETE",
         credentials: "include",
-        headers: { Accept: "application/json", "X-XSRF-TOKEN": xsrf },
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": getXsrfToken() },
       });
       if (res.ok) {
+        const target = notificationsList.find((r) => r.id === id);
         setNotificationsList((prev) => prev.filter((r) => r.id !== id));
-        setNotificationsSummary((prev) => (prev ? { ...prev, total: Math.max(0, prev.total - 1) } : prev));
+        setNotificationsSummary((prev) =>
+          prev
+            ? {
+                ...prev,
+                total: Math.max(0, prev.total - 1),
+                unread_count:
+                  typeof prev.unread_count === "number"
+                    ? Math.max(0, prev.unread_count - (target && !target.read_at ? 1 : 0))
+                    : prev.unread_count,
+              }
+            : prev,
+        );
       }
     } finally {
       setDeletingNotifId(null);
@@ -1341,19 +1620,18 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 
   async function handleClearAllNotifications() {
     setNotifClearing(true);
-    const xsrf = decodeURIComponent(
-      document.cookie.split("; ").find((row) => row.startsWith("XSRF-TOKEN="))?.slice("XSRF-TOKEN=".length) ?? "",
-    );
     try {
       const res = await fetch("/api/v1/notifications/clear", {
         method: "POST",
         credentials: "include",
-        headers: { Accept: "application/json", "X-XSRF-TOKEN": xsrf },
+        headers: { Accept: "application/json", "X-XSRF-TOKEN": getXsrfToken() },
       });
       if (res.ok) {
         setNotificationsList([]);
+        setLocalReadAllAt(Date.now());
         setNotificationsSummary({
           total: 0,
+          unread_count: 0,
           sent: 0,
           not_configured: 0,
           failed: 0,
@@ -1365,27 +1643,68 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     }
   }
 
+  const loadSupplierBadges = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await fetch("/api/v1/supplier-workspace/dashboard", {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        signal,
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as {
+        data?: {
+          kpis?: {
+            pending_action_count?: number;
+            quote_requested?: number;
+            accepted_preparing?: number;
+            in_transit?: number;
+            dispatched?: number;
+            quotations_pending?: number;
+          };
+        };
+      };
+      const kpis = body.data?.kpis;
+      if (!kpis) return;
+      const poCount =
+        typeof kpis.pending_action_count === "number"
+          ? kpis.pending_action_count
+          : Number(kpis.quote_requested ?? 0) +
+            Number(kpis.accepted_preparing ?? 0) +
+            Number(kpis.in_transit ?? kpis.dispatched ?? 0);
+      const quotesCount = Number(kpis.quotations_pending ?? 0);
+      setSupplierBadges({
+        orders: Math.max(0, Math.floor(poCount)),
+        quotations: Math.max(0, Math.floor(quotesCount)),
+      });
+    } catch {
+      // ignore transient supplier badge errors
+    }
+  }, []);
+
   useEffect(() => {
-    if (authState !== "authenticated") return;
+    if (authState !== "authenticated" || isOrganization) return;
     const timer = window.setTimeout(() => {
       void loadNotifications();
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [authState, loadNotifications]);
+  }, [authState, isOrganization, loadNotifications]);
 
   useEffect(() => {
     const onNewOrder = () => {
-      void loadNotifications();
+      if (!isOrganization) {
+        void loadNotifications();
+      }
     };
     window.addEventListener("selfx-new-order", onNewOrder);
     return () => window.removeEventListener("selfx-new-order", onNewOrder);
-  }, [loadNotifications]);
+  }, [isOrganization, loadNotifications]);
 
   const seenOrderIdsRef = useRef<Set<string>>(new Set());
   const orderPollReadyRef = useRef(false);
   const canPollOrders =
     authState === "authenticated" &&
     !isOrganization &&
+    !isSupplier &&
     businessModules.orders !== false &&
     (user.isOwner ||
       user.permissions.includes("orders.view") ||
@@ -1394,8 +1713,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       user.permissions.includes("delivery.dispatch") ||
       user.permissions.includes("pos.sell"));
 
-  useSmartPoll(
-    async (signal) => {
+  const pollOrdersSummary = useCallback(
+    async (signal?: AbortSignal) => {
       const response = await fetch("/api/v1/orders/poll-summary", {
         credentials: "include",
         headers: { Accept: "application/json" },
@@ -1404,6 +1723,9 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       if (!response.ok) return;
       const payload = (await response.json()) as {
         data?: {
+          active_online_count?: number;
+          pending_count?: number;
+          pending_action_count?: number;
           items?: {
             id: string;
             status: string;
@@ -1414,9 +1736,29 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
         };
       };
       const rows = payload.data?.items ?? [];
+      const activeOnlineCount = rows.filter(
+        (row) =>
+          row.channel !== "counter" &&
+          ACTIVE_ONLINE_ORDER_STATUSES.has((row.status || "").toLowerCase()),
+      ).length;
+      const resolvedPendingCount =
+        typeof payload.data?.pending_action_count === "number"
+          ? payload.data.pending_action_count
+          : typeof payload.data?.active_online_count === "number"
+            ? payload.data.active_online_count
+            : typeof payload.data?.pending_count === "number"
+              ? payload.data.pending_count
+              : activeOnlineCount;
+      setPendingOrdersCount(Math.max(0, Math.floor(resolvedPendingCount)));
+
       const fresh = rows.filter((row) => {
         if (row.channel === "counter") return row.status !== "voided";
-        return row.payment_status === "captured" || ["placed", "accepted", "packing", "ready", "ready_for_pickup", "out_for_delivery"].includes(row.status);
+        return (
+          row.payment_status === "captured" ||
+          ["placed", "accepted", "packing", "ready", "ready_for_pickup", "out_for_delivery"].includes(
+            row.status,
+          )
+        );
       });
       const seen = seenOrderIdsRef.current;
       const arrived = fresh.filter((row) => !seen.has(row.id));
@@ -1424,22 +1766,139 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
         fresh.forEach((row) => claimOrderAnnouncement(`paid:${row.id}`));
       } else if (arrived.length > 0) {
         let played = false;
+        let announcedAny = false;
         for (const row of arrived) {
           if (!claimOrderAnnouncement(`paid:${row.id}`)) continue;
+          announcedAny = true;
           if (!played) {
             beep();
             played = true;
           }
           showToast(`Order ${row.number ?? "new"} placed.`, "ok", 3000);
         }
-        window.dispatchEvent(new CustomEvent("selfx-new-order"));
+        if (announcedAny) {
+          setHasUnseenOrders(true);
+          window.dispatchEvent(new CustomEvent("selfx-new-order"));
+        }
       }
       seen.clear();
       fresh.forEach((row) => seen.add(row.id));
       orderPollReadyRef.current = true;
     },
-    12_000,
+    [showToast],
+  );
+
+  const handleRealtimeEvent = useCallback(
+    (event: RealtimeEventMessage) => {
+      if (event.topic === "snapshot") {
+        const snapUnread = event.data?.unread_count;
+        if (typeof snapUnread === "number" && Number.isFinite(snapUnread) && !notificationsOpenRef.current) {
+          setNotificationsSummary((prev) =>
+            prev
+              ? { ...prev, unread_count: Math.max(0, Math.floor(snapUnread)) }
+              : {
+                  total: Math.max(0, Math.floor(snapUnread)),
+                  unread_count: Math.max(0, Math.floor(snapUnread)),
+                  sent: 0,
+                  not_configured: 0,
+                  failed: 0,
+                  channels: { sms: 0, whatsapp: 0, email: 0, system: 0 },
+                },
+          );
+        }
+        return;
+      }
+
+      if (event.topic === "notification.created") {
+        if (!notificationsOpenRef.current) {
+          setNotificationsSummary((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  total: prev.total + 1,
+                  unread_count: (prev.unread_count ?? 0) + 1,
+                }
+              : prev,
+          );
+        }
+        if (!isOrganization) {
+          void loadNotifications();
+        }
+        return;
+      }
+
+      if (event.topic === "order.created") {
+        if (canPollOrders) {
+          const orderId = String(event.data?.order_id ?? event.data?.id ?? "");
+          const orderNumber = String(event.data?.number ?? event.data?.order_number ?? "");
+          if (!orderId || claimOrderAnnouncement(`paid:${orderId}`)) {
+            beep();
+            showToast(`Order ${orderNumber || "new"} placed.`, "ok", 3000);
+            setHasUnseenOrders(true);
+            if (orderId) {
+              seenOrderIdsRef.current.add(orderId);
+            }
+          }
+          void pollOrdersSummary();
+        }
+        if (!isOrganization) {
+          void loadNotifications();
+        }
+        return;
+      }
+
+      if (event.topic === "order.updated") {
+        if (canPollOrders) {
+          void pollOrdersSummary();
+        }
+        return;
+      }
+
+      if (
+        event.topic === "po.updated" ||
+        event.topic === "quotation.updated" ||
+        event.topic === "damage.updated"
+      ) {
+        if (isSupplier) {
+          void loadSupplierBadges();
+          void loadNotifications();
+        } else if (!isOrganization) {
+          void loadNotifications();
+        }
+      }
+    },
+    [
+      canPollOrders,
+      isOrganization,
+      isSupplier,
+      loadNotifications,
+      loadSupplierBadges,
+      pollOrdersSummary,
+      showToast,
+    ],
+  );
+
+  const realtimeSse = useRealtimeSse({
+    enabled: authState === "authenticated",
+    onEvent: handleRealtimeEvent,
+  });
+
+  const orderPollIntervalMs = realtimeSse.connected && !realtimeSse.isFallback ? 45_000 : 12_000;
+
+  useSmartPoll(
+    async (signal) => {
+      await pollOrdersSummary(signal);
+    },
+    orderPollIntervalMs,
     { enabled: canPollOrders },
+  );
+
+  useSmartPoll(
+    async (signal) => {
+      await loadSupplierBadges(signal);
+    },
+    realtimeSse.connected && !realtimeSse.isFallback ? 45_000 : 15_000,
+    { enabled: authState === "authenticated" && isSupplier },
   );
 
   async function stopViewing() {
@@ -1514,8 +1973,20 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
           label: "Supplier Portal",
           items: [
             { href: "/suppliers/dashboard", label: "Dashboard", icon: LayoutDashboard },
-            { href: "/suppliers/orders", label: "Purchase Orders", icon: ShoppingBag },
-            { href: "/suppliers/quotations", label: "Quotations", icon: Send },
+            {
+              href: "/suppliers/orders",
+              label: "Purchase Orders",
+              icon: ShoppingBag,
+              badge: supplierBadges.orders > 0 ? supplierBadges.orders : undefined,
+              badgeTone: "amber",
+            },
+            {
+              href: "/suppliers/quotations",
+              label: "Quotations",
+              icon: Send,
+              badge: supplierBadges.quotations > 0 ? supplierBadges.quotations : undefined,
+              badgeTone: "brand",
+            },
           ],
         },
       ];
@@ -1664,6 +2135,8 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     return applySidebarLayout(baseGroups, sidebarLayout, businessFeatures);
   }, [
     isSupplier,
+    supplierBadges.orders,
+    supplierBadges.quotations,
     isOrganization,
     orgDirectoryHref,
     features,
@@ -1821,6 +2294,15 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
     null;
   const isPinnedWarehouse = activeStoreRole === "warehouse" || activeStoreRole === "dark_store";
   const canManageLanguages = canAccessRoute("/settings/localization", user.permissions, user.isOwner);
+  const canViewLiveOrders =
+    !isSupplier &&
+    !isOrganization &&
+    businessModules.orders !== false &&
+    (user.isOwner ||
+      user.permissions.includes("orders.view") ||
+      user.permissions.includes("orders.manage"));
+  const bellShouldAnimate = unreadCount > 0 && !notificationsOpen;
+  const ordersShouldAnimate = hasUnseenOrders;
 
   return (
     <AppShell
@@ -1843,23 +2325,95 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
       pathname={pathname}
       user={user}
       notificationsSlot={
-        !isSupplier && !isOrganization ? (
-          <button
-            type="button"
-            onClick={openNotificationsDrawer}
-            title="Notifications"
-            aria-label="Notifications"
-            className="relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-muted transition-colors hover:bg-surface-muted hover:text-ink"
-          >
-            <Bell size={19} strokeWidth={1.75} />
-            {(notificationsSummary?.total ?? notificationsList.length) > 0 ? (
-              <span className="absolute -end-1 -top-0.5 inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 text-[10.5px] font-semibold leading-none text-white ring-2 ring-surface">
-                {(notificationsSummary?.total ?? notificationsList.length) > 99
-                  ? "99+"
-                  : (notificationsSummary?.total ?? notificationsList.length)}
-              </span>
+        !isOrganization ? (
+          <div className="flex items-center gap-1">
+            {canViewLiveOrders ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setHasUnseenOrders(false);
+                  router.push("/orders");
+                }}
+                title="Live Orders"
+                aria-label={
+                  pendingOrdersCount > 0
+                    ? `Live Orders (${pendingOrdersCount} active)`
+                    : "Live Orders"
+                }
+                className={`group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-surface-muted hover:text-ink ${
+                  ordersShouldAnimate
+                    ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                    : "text-muted"
+                }`}
+              >
+                {ordersShouldAnimate ? (
+                  <span
+                    aria-hidden="true"
+                    className="selfx-attention-ripple absolute inset-0 rounded-full border-2 border-amber-500/70 bg-amber-500/15"
+                  />
+                ) : null}
+                <ShoppingBag
+                  size={19}
+                  strokeWidth={1.75}
+                  className={ordersShouldAnimate ? "selfx-bell-swing" : ""}
+                />
+                {pendingOrdersCount > 0 || ordersShouldAnimate ? (
+                  <span
+                    className={`absolute -end-1 -top-0.5 inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold leading-none ring-2 ring-surface tabular-nums ${
+                      ordersShouldAnimate
+                        ? "selfx-badge-bounce bg-amber-500 text-white"
+                        : "bg-accent text-accent-ink"
+                    }`}
+                  >
+                    {pendingOrdersCount > 99
+                      ? "99+"
+                      : Math.max(1, pendingOrdersCount)}
+                  </span>
+                ) : null}
+                <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                  Live Orders
+                </span>
+              </button>
             ) : null}
-          </button>
+
+            <button
+              type="button"
+              onClick={openNotificationsDrawer}
+              title="Notifications"
+              aria-label={
+                unreadCount > 0 ? `Notifications (${unreadCount} unread)` : "Notifications"
+              }
+              className={`group relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-surface-muted hover:text-ink ${
+                bellShouldAnimate
+                  ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                  : "text-muted"
+              }`}
+            >
+              {bellShouldAnimate ? (
+                <span
+                  aria-hidden="true"
+                  className="selfx-attention-ripple absolute inset-0 rounded-full border-2 border-rose-500/70 bg-rose-500/15"
+                />
+              ) : null}
+              <Bell
+                size={19}
+                strokeWidth={1.75}
+                className={bellShouldAnimate ? "selfx-bell-swing" : ""}
+              />
+              {unreadCount > 0 ? (
+                <span
+                  className={`absolute -end-1 -top-0.5 inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 text-[10.5px] font-semibold leading-none text-white ring-2 ring-surface tabular-nums ${
+                    bellShouldAnimate ? "selfx-badge-bounce" : ""
+                  }`}
+                >
+                  {unreadCount > 99 ? "99+" : unreadCount}
+                </span>
+              ) : null}
+              <span className="pointer-events-none absolute -bottom-8 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                Notifications
+              </span>
+            </button>
+          </div>
         ) : undefined
       }
       locationSlot={
@@ -2726,30 +3280,32 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "system", label: "System" },
-                    { id: "sms", label: "SMS" },
-                    { id: "whatsapp", label: "WhatsApp" },
-                    { id: "email", label: "Email" },
-                  ] as const
-                ).map((ch) => (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => setNotifChannelFilter(ch.id)}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                      notifChannelFilter === ch.id
-                        ? "bg-accent text-accent-ink shadow-2xs"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
-                  >
-                    {ch.label}
-                  </button>
-                ))}
-              </div>
+              {!isSupplier ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "system", label: "System" },
+                      { id: "sms", label: "SMS" },
+                      { id: "whatsapp", label: "WhatsApp" },
+                      { id: "email", label: "Email" },
+                    ] as const
+                  ).map((ch) => (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => setNotifChannelFilter(ch.id)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        notifChannelFilter === ch.id
+                          ? "bg-accent text-accent-ink shadow-2xs"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      {ch.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
 
             {/* Scrollable Notifications Feed */}
@@ -2774,46 +3330,45 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                 </div>
               ) : (
                 notificationsList.map((row) => {
-                  const ch = row.channel?.toLowerCase() ?? "system";
-                  const ChannelIcon =
-                    ch === "sms" ? Smartphone : ch === "whatsapp" ? Send : ch === "email" ? Mail : Bell;
-                  const channelStyle =
-                    ch === "sms"
-                      ? "bg-blue-50 text-blue-600 border-blue-200"
-                      : ch === "whatsapp"
-                        ? "bg-emerald-50 text-emerald-600 border-emerald-200"
-                        : ch === "email"
-                          ? "bg-amber-50 text-amber-600 border-amber-200"
-                          : "bg-accent-soft text-accent border-line";
-                  const tplTitle =
-                    row.template === "order.placed"
-                      ? "Online Order Placed"
-                      : row.template === "customer.otp"
-                        ? "Customer Phone OTP"
-                        : row.template === "order.dispatched"
-                          ? "Order Out for Delivery"
-                          : row.template === "order.delivered"
-                            ? "Order Delivered"
-                            : row.template === "report.scheduled"
-                              ? "Daily Scheduled Report"
-                              : row.template || "System Alert";
-                  const orderMatch = row.detail?.match(/ON-\d{5,6}/)?.[0] ?? null;
+                  const meta = resolveNotificationMeta(row, isSupplier);
+                  const CategoryIcon = meta.Icon;
+                  const isUnread = "read_at" in row && !row.read_at;
 
                   return (
                     <div
                       key={row.id}
-                      className="group rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs transition hover:border-slate-300"
+                      onClick={() => {
+                        if (meta.actionUrl || isUnread) {
+                          void handleNotificationItemClick(row, meta.actionUrl);
+                        }
+                      }}
+                      className={`group rounded-xl border p-3.5 shadow-2xs transition ${
+                        isUnread
+                          ? "border-accent/35 bg-accent-soft/25 hover:border-accent/60"
+                          : "border-slate-200 bg-white hover:border-slate-300"
+                      } ${meta.actionUrl ? "cursor-pointer" : ""}`}
                     >
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-start gap-3 min-w-0">
                           <span
-                            className={`grid size-8 shrink-0 place-items-center rounded-lg border ${channelStyle}`}
+                            className={`grid size-8 shrink-0 place-items-center rounded-lg border ${meta.iconStyle}`}
                           >
-                            <ChannelIcon className="h-4 w-4" />
+                            <CategoryIcon className="h-4 w-4" />
                           </span>
                           <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-xs font-semibold text-slate-900">{tplTitle}</span>
+                              {isUnread ? (
+                                <span
+                                  aria-label="Unread"
+                                  className="inline-block size-1.5 shrink-0 rounded-full bg-rose-500"
+                                />
+                              ) : null}
+                              <span className="text-xs font-semibold text-slate-900">{meta.title}</span>
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.categoryBadgeClass}`}
+                              >
+                                {meta.categoryLabel}
+                              </span>
                               {row.status === "sent" ? (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 border border-emerald-200">
                                   <CheckCircle2 className="h-2.5 w-2.5" />
@@ -2824,14 +3379,16 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                                   <AlertTriangle className="h-2.5 w-2.5" />
                                   Not Configured
                                 </span>
-                              ) : (
+                              ) : row.status === "failed" ? (
                                 <span className="inline-flex items-center gap-0.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 border border-rose-200">
                                   <ShieldAlert className="h-2.5 w-2.5" />
                                   Failed
                                 </span>
-                              )}
+                              ) : null}
                             </div>
-                            <p className="text-[11.5px] leading-relaxed text-slate-600">{row.detail}</p>
+                            <p className="text-[11.5px] leading-relaxed text-slate-600">
+                              {row.body?.trim() || row.detail}
+                            </p>
                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
                               <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-400">
                                 <Clock className="h-2.5 w-2.5" />
@@ -2842,15 +3399,18 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
                                   minute: "2-digit",
                                 })}
                               </span>
-                              {orderMatch ? (
-                                <Link
-                                  href="/orders"
-                                  onClick={() => setNotificationsOpen(false)}
-                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+                              {meta.actionUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleNotificationItemClick(row, meta.actionUrl);
+                                  }}
+                                  className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
                                 >
-                                  <span>{orderMatch}</span>
+                                  <span>{meta.linkLabel}</span>
                                   <ArrowRight className="h-2.5 w-2.5" />
-                                </Link>
+                                </button>
                               ) : null}
                             </div>
                           </div>
@@ -2858,7 +3418,10 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 
                         <button
                           type="button"
-                          onClick={() => void handleDeleteNotification(row.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteNotification(row.id);
+                          }}
                           disabled={deletingNotifId === row.id}
                           title="Dismiss notification"
                           className="shrink-0 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
@@ -2873,28 +3436,44 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
             </div>
 
             {/* Drawer Footer */}
-            <div className="flex items-center justify-between border-t border-slate-200 bg-white px-5 py-3">
-              {canAccessRoute("/marketing", user.permissions, user.isOwner) ? (
+            {isSupplier ? (
+              <div className="flex items-center justify-between border-t border-slate-200 bg-white px-5 py-3">
+                <span className="text-[11.5px] font-medium text-slate-500">
+                  Supplier Portal alerts
+                </span>
                 <Link
-                  href="/marketing/settings"
+                  href="/suppliers/orders"
                   onClick={() => setNotificationsOpen(false)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95"
                 >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Gateway Settings</span>
+                  <span>Purchase Orders</span>
+                  <ArrowRight className="h-3 w-3" />
                 </Link>
-              ) : (
-                <span />
-              )}
-              <Link
-                href="/notifications"
-                onClick={() => setNotificationsOpen(false)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95"
-              >
-                <span>View Full Log</span>
-                <ArrowRight className="h-3 w-3" />
-              </Link>
-            </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between border-t border-slate-200 bg-white px-5 py-3">
+                {canAccessRoute("/marketing", user.permissions, user.isOwner) ? (
+                  <Link
+                    href="/marketing/settings"
+                    onClick={() => setNotificationsOpen(false)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Gateway Settings</span>
+                  </Link>
+                ) : (
+                  <span />
+                )}
+                <Link
+                  href="/notifications"
+                  onClick={() => setNotificationsOpen(false)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95"
+                >
+                  <span>View Full Log</span>
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
+              </div>
+            )}
           </aside>
         </div>
       ) : null}
@@ -2909,14 +3488,18 @@ export function ConsoleShell({ children }: { children: ReactNode }) {
 }
 
 function beep() {
-  const context = new AudioContext();
-  const tone = context.createOscillator();
-  const level = context.createGain();
-  tone.frequency.value = 880;
-  level.gain.value = 0.04;
-  tone.connect(level);
-  level.connect(context.destination);
-  tone.start();
-  tone.stop(context.currentTime + 0.12);
-  tone.onended = () => void context.close();
+  try {
+    const context = new AudioContext();
+    const tone = context.createOscillator();
+    const level = context.createGain();
+    tone.frequency.value = 880;
+    level.gain.value = 0.04;
+    tone.connect(level);
+    level.connect(context.destination);
+    tone.start();
+    tone.stop(context.currentTime + 0.12);
+    tone.onended = () => void context.close();
+  } catch {
+    // Ignore browser autoplay restrictions or missing Web Audio API
+  }
 }

@@ -2,7 +2,9 @@
 
 namespace App\Modules\Inventory\Support;
 
+use App\Modules\Notifications\Services\InAppNotificationService;
 use App\Modules\Notifications\Services\TenantNotificationService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Http\Controllers\TenantProfileController;
 use App\Support\TenantSettings;
 use App\Support\UrlResolver;
@@ -278,20 +280,23 @@ class PurchaseLifecycleStateMachine
             );
             $toggles = $matrix[$eventKey] ?? ['email' => true, 'sms' => true, 'whatsapp' => true];
 
-            $notifySupplier = in_array($stage, ['po_created', 'quotation_accepted', 'payment_clearance', 'cancelled'], true);
+            $notifySupplier = in_array($stage, ['po_created', 'quotation_accepted', 'partially_received', 'payment_clearance', 'cancelled'], true);
             $appUrl = UrlResolver::consoleUrl('', $tenantId);
+            $poId = (string) $po->id;
             $poNum = (string) ($po->number ?? $po->id);
+            $storeId = ! empty($po->store_id) ? (string) $po->store_id : null;
+            $supplierId = ! empty($po->supplier_id) ? (string) $po->supplier_id : null;
 
-            $supplier = ! empty($po->supplier_id)
-                ? DB::table('suppliers')->where('id', $po->supplier_id)->first()
+            $supplier = $supplierId !== null
+                ? DB::table('suppliers')->where('id', $supplierId)->first()
                 : null;
-            $store = ! empty($po->store_id)
-                ? DB::table('stores')->where('id', $po->store_id)->first()
+            $store = $storeId !== null
+                ? DB::table('stores')->where('id', $storeId)->first()
                 : null;
 
             $actionUrl = $notifySupplier
-                ? "{$appUrl}/suppliers/orders?po={$po->id}"
-                : "{$appUrl}/purchases/{$po->id}";
+                ? "{$appUrl}/suppliers/orders/{$poId}"
+                : "{$appUrl}/purchases/{$poId}";
 
             $deliveryInfo = ! empty($metadata['delivery_date'])
                 ? " Expected delivery: {$metadata['delivery_date']}."
@@ -299,9 +304,61 @@ class PurchaseLifecycleStateMachine
 
             $label = $notifySupplier ? self::supplierLabel($stage) : self::retailerLabel($stage);
             $subject = "[{$poNum}] {$label}";
-            $text = "Purchase Order {$poNum} status updated to: {$label}.{$deliveryInfo}"
-                .($note ? " Note: {$note}." : '')
-                ." Respond / view details: {$actionUrl}";
+            $inAppBody = "Purchase Order {$poNum} status updated to: {$label}.{$deliveryInfo}"
+                .($note ? " Note: {$note}." : '');
+            $text = $inAppBody." Respond / view details: {$actionUrl}";
+
+            $inAppActionPath = $notifySupplier ? "/suppliers/orders/{$poId}" : "/purchases/{$poId}";
+            $inAppMeta = array_merge($metadata, [
+                'purchase_order_id' => $poId,
+                'po_number' => $poNum,
+                'stage' => $stage,
+                'status' => (string) ($po->status ?? ''),
+                'supplier_id' => $supplierId,
+                'store_id' => $storeId,
+            ]);
+
+            if (! $notifySupplier || $supplierId !== null) {
+                InAppNotificationService::dispatch(
+                    tenantId: $tenantId,
+                    category: 'purchase',
+                    eventKey: "po.{$stage}",
+                    title: $subject,
+                    body: $inAppBody,
+                    actionUrl: $inAppActionPath,
+                    meta: $inAppMeta,
+                    storeId: $storeId,
+                    audience: $notifySupplier ? 'supplier' : 'staff',
+                    recipientUserId: null,
+                    recipientSupplierId: $notifySupplier ? $supplierId : null,
+                );
+            }
+
+            $rtPayload = [
+                'purchase_order_id' => $poId,
+                'po_number' => $poNum,
+                'stage' => $stage,
+                'status' => (string) ($po->status ?? ''),
+                'supplier_id' => $supplierId,
+                'store_id' => $storeId,
+            ];
+            RealtimeBroker::publish(
+                tenantId: $tenantId,
+                topic: 'po.updated',
+                payload: $rtPayload,
+                storeId: $storeId,
+                audience: 'staff',
+            );
+            if ($supplierId !== null) {
+                RealtimeBroker::publish(
+                    tenantId: $tenantId,
+                    topic: 'po.updated',
+                    payload: $rtPayload,
+                    storeId: $storeId,
+                    audience: 'supplier',
+                    supplierId: $supplierId,
+                );
+            }
 
             $html = "<div style='font-family:sans-serif;max-width:560px;padding:20px;'>"
                 ."<h3 style='margin:0 0 8px;'>Purchase Order {$poNum}</h3>"
@@ -317,7 +374,6 @@ class PurchaseLifecycleStateMachine
                 $targetEmail = trim((string) ($supplier->email ?? ''));
                 $targetSmsPhone = trim((string) ($supplier->phone ?: ($supplier->whatsapp_number ?? '')));
                 $targetWhatsappPhone = trim((string) ($supplier->whatsapp_number ?: ($supplier->phone ?? '')));
-                $targetUserId = ! empty($supplier->user_id) ? (string) $supplier->user_id : null;
             } else {
                 $owner = DB::table('users as u')
                     ->join('staff_profiles as sp', 'sp.user_id', '=', 'u.id')
@@ -327,17 +383,7 @@ class PurchaseLifecycleStateMachine
                 $targetEmail = trim((string) ($store->email ?? ($owner->email ?? '')));
                 $targetSmsPhone = trim((string) ($store->phone ?? ($owner->phone_e164 ?? '')));
                 $targetWhatsappPhone = $targetSmsPhone;
-                $targetUserId = $owner ? (string) $owner->id : null;
             }
-
-            $notifier->notifyInPlatform(
-                $tenantId,
-                $targetUserId,
-                "po.{$stage}",
-                $subject,
-                $text,
-                $notifySupplier ? '/suppliers/orders' : "/purchases/{$po->id}"
-            );
 
             $opts = [
                 'store_id' => (string) ($po->store_id ?? ''),

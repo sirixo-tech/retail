@@ -1,18 +1,23 @@
 "use client";
 
 import { formatInr } from "@selfx/types";
-import { DatePicker, HeaderKpiChips, Modal, PageHeader, StatusBadge, notify } from "@selfx/ui";
+import { DatePicker, HeaderKpiChips, Modal, PageHeader, StatusBadge, confirmAction, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  ClockAlert,
+  Download,
   PackageX,
+  Pencil,
   Percent,
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Warehouse,
 } from "lucide-react";
@@ -156,6 +161,22 @@ export default function BatchExpiryControlPage() {
   const [addQty, setAddQty] = useState("");
   const [addCostRs, setAddCostRs] = useState("");
   const [addingBatch, setAddingBatch] = useState(false);
+
+  // Edit Batch modal (PATCH /api/v1/inventory/batches/{batch})
+  const [editTarget, setEditTarget] = useState<BatchRow | null>(null);
+  const [editBatchNo, setEditBatchNo] = useState("");
+  const [editMfgDate, setEditMfgDate] = useState("");
+  const [editExpDate, setEditExpDate] = useState("");
+  const [editCostRs, setEditCostRs] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Release Quarantine modal (POST /api/v1/inventory/batches/{batch}/unrecall)
+  const [releaseTarget, setReleaseTarget] = useState<BatchRow | null>(null);
+  const [releaseReason, setReleaseReason] = useState("");
+  const [releasing, setReleasing] = useState(false);
+
+  // Mark Expired busy state
+  const [expiringBatchId, setExpiringBatchId] = useState<string | null>(null);
 
   useEffect(() => {
     void Promise.all([
@@ -542,6 +563,180 @@ export default function BatchExpiryControlPage() {
     [storeItems, addItemId],
   );
 
+  function openEditModal(b: BatchRow) {
+    setEditTarget(b);
+    setEditBatchNo(b.batch_number || "");
+    setEditMfgDate(b.mfg_date ? String(b.mfg_date).slice(0, 10) : "");
+    setEditExpDate(b.expiry_date ? String(b.expiry_date).slice(0, 10) : "");
+    setEditCostRs(b.unit_cost_paise ? (b.unit_cost_paise / 100).toFixed(2) : "");
+  }
+
+  async function handleMarkExpired(b: BatchRow) {
+    if (expiringBatchId) return;
+    const confirmed = await confirmAction({
+      title: `Mark batch ${b.batch_number} as expired?`,
+      message: `This marks ${b.product_name} (${b.batch_number}, ${b.qty_remaining} remaining) as expired and blocks it from POS & Online FEFO allocation.`,
+      confirmLabel: "Mark Expired",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+
+    setExpiringBatchId(b.id);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(`/api/v1/inventory/batches/${encodeURIComponent(b.id)}/mark-expired`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": xsrfToken(),
+        },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify.error(body?.error?.message ?? body?.message ?? "Could not mark batch expired.");
+        return;
+      }
+      notify.success(`Batch ${b.batch_number} marked as expired.`);
+      if (selectedWh) await loadBatches(selectedWh);
+    } catch {
+      notify.error("Network error while marking batch expired.");
+    } finally {
+      setExpiringBatchId(null);
+    }
+  }
+
+  async function handleSaveEditBatch(e: FormEvent) {
+    e.preventDefault();
+    if (!editTarget || savingEdit || !editBatchNo.trim()) return;
+    setSavingEdit(true);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(`/api/v1/inventory/batches/${encodeURIComponent(editTarget.id)}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-XSRF-TOKEN": xsrfToken(),
+        },
+        body: JSON.stringify({
+          batch_number: editBatchNo.trim(),
+          manufacturing_date: editMfgDate || null,
+          expiry_date: editExpDate || null,
+          cost_paise: editCostRs.trim() ? Math.max(0, Math.round(Number(editCostRs) * 100)) : null,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify.error(body?.error?.message ?? body?.message ?? "Could not update batch details.");
+        return;
+      }
+      notify.success(`Updated batch ${editBatchNo.trim()}.`);
+      setEditTarget(null);
+      if (selectedWh) await loadBatches(selectedWh);
+    } catch {
+      notify.error("Network error while updating batch.");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleReleaseQuarantine(e: FormEvent) {
+    e.preventDefault();
+    if (!releaseTarget || releasing || !releaseReason.trim()) return;
+    setReleasing(true);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(
+        `/api/v1/inventory/batches/${encodeURIComponent(releaseTarget.id)}/unrecall`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-XSRF-TOKEN": xsrfToken(),
+          },
+          body: JSON.stringify({ reason: releaseReason.trim() }),
+        },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify.error(body?.error?.message ?? body?.message ?? "Could not release batch from quarantine.");
+        return;
+      }
+      notify.success(`Batch ${releaseTarget.batch_number} released from quarantine and restored to active stock.`);
+      setReleaseTarget(null);
+      setReleaseReason("");
+      if (selectedWh) await loadBatches(selectedWh);
+    } catch {
+      notify.error("Network error while releasing quarantine.");
+    } finally {
+      setReleasing(false);
+    }
+  }
+
+  function handleExportCsv() {
+    if (filtered.length === 0) return;
+    const activeWh = warehouses.find((w) => w.id === selectedWh);
+    const headers =
+      bucket === "recalled"
+        ? ["Product", "SKU", "Batch #", "Mfg Date", "Expiry Date", "Recall Reason", "Recalled At"]
+        : [
+            "FEFO Rank",
+            "Product",
+            "SKU",
+            "Batch #",
+            "Mfg Date",
+            "Expiry Date",
+            "Days to Expiry",
+            "Qty Remaining",
+            "Unit Cost (INR)",
+            "Clearance Price (INR)",
+            "Status",
+          ];
+
+    const rows = filtered.map((b, idx) =>
+      bucket === "recalled"
+        ? [
+            b.product_name,
+            b.sku,
+            b.batch_number,
+            b.mfg_date ? String(b.mfg_date).slice(0, 10) : "",
+            b.expiry_date ? String(b.expiry_date).slice(0, 10) : "",
+            b.recall_reason ?? "",
+            b.recalled_at ?? "",
+          ]
+        : [
+            idx + 1,
+            b.product_name,
+            b.sku,
+            b.batch_number,
+            b.mfg_date ? String(b.mfg_date).slice(0, 10) : "",
+            b.expiry_date ? String(b.expiry_date).slice(0, 10) : "",
+            b.days_to_expiry ?? "",
+            b.qty_remaining,
+            b.unit_cost_paise ? (b.unit_cost_paise / 100).toFixed(2) : "0.00",
+            b.markdown_price_paise != null ? (b.markdown_price_paise / 100).toFixed(2) : "",
+            b.bucket,
+          ],
+    );
+
+    const csv = [headers, ...rows]
+      .map((r) => r.map((v) => `"${String(v).replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `expiry-batches-${(activeWh?.code || "location").toLowerCase()}-${bucket}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="space-y-5 pb-12">
       <PageHeader
@@ -564,6 +759,15 @@ export default function BatchExpiryControlPage() {
                 ))}
               </select>
             </div>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filtered.length === 0}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-muted disabled:opacity-45 cursor-pointer"
+            >
+              <Download size={14} />
+              Export CSV
+            </button>
             <button
               type="button"
               onClick={() => setAddModalOpen(true)}
@@ -666,6 +870,7 @@ export default function BatchExpiryControlPage() {
                   <>
                     <th className="px-4 py-3 font-semibold">Recall Reason</th>
                     <th className="px-4 py-3 font-semibold">Recalled At</th>
+                    <th className="px-4 py-3 text-right font-semibold">Actions</th>
                   </>
                 ) : (
                   <>
@@ -721,6 +926,18 @@ export default function BatchExpiryControlPage() {
                       <td className="px-4 py-3 text-ink-2">
                         {b.recalled_at ? new Date(b.recalled_at).toLocaleString("en-IN") : "—"}
                       </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReleaseTarget(b);
+                            setReleaseReason("");
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 cursor-pointer dark:border-emerald-700/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        >
+                          <ShieldCheck size={12} /> Release Quarantine
+                        </button>
+                      </td>
                     </>
                   ) : (
                     <>
@@ -764,6 +981,24 @@ export default function BatchExpiryControlPage() {
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
+                            onClick={() => openEditModal(b)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-line bg-bg px-2.5 py-1 text-[11px] font-medium text-ink hover:border-accent/40 hover:text-accent cursor-pointer"
+                          >
+                            <Pencil size={11} /> Edit
+                          </button>
+                          {(b.bucket === "expired" || (b.days_to_expiry !== null && b.days_to_expiry <= 0)) &&
+                          b.status !== "expired" ? (
+                            <button
+                              type="button"
+                              disabled={expiringBatchId === b.id}
+                              onClick={() => void handleMarkExpired(b)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer dark:border-rose-700/60 dark:bg-rose-950/50 dark:text-rose-300"
+                            >
+                              <ClockAlert size={11} /> Mark Expired
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
                             onClick={() => {
                               setMarkdownTarget(b);
                               setMarkdownMode(b.markdown_price_paise ? "price" : "pct");
@@ -778,6 +1013,12 @@ export default function BatchExpiryControlPage() {
                           >
                             <Percent size={11} /> Markdown
                           </button>
+                          <Link
+                            href={`/inventory/damages?store_id=${encodeURIComponent(selectedWh)}&item_id=${encodeURIComponent(b.store_item_id)}&batch_id=${encodeURIComponent(b.id)}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 cursor-pointer dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                          >
+                            <RotateCcw size={11} /> Return to Supplier
+                          </Link>
                           <button
                             type="button"
                             onClick={() => {
@@ -1197,6 +1438,145 @@ export default function BatchExpiryControlPage() {
               </button>
             </div>
           </div>
+        ) : null}
+      </Modal>
+
+      {/* Edit Batch Modal (PATCH /api/v1/inventory/batches/{batch}) */}
+      <Modal
+        open={Boolean(editTarget)}
+        onClose={() => {
+          if (!savingEdit) setEditTarget(null);
+        }}
+        closeOnBackdrop={!savingEdit}
+        closeOnEscape={!savingEdit}
+        title={editTarget ? `Edit Batch ${editTarget.batch_number}` : "Edit Batch"}
+        eyebrow="BATCH CORRECTION"
+        description={
+          editTarget
+            ? `Update Batch #, manufacturing/expiry dates, or unit cost for ${editTarget.product_name} (${editTarget.sku}).`
+            : undefined
+        }
+        icon={<Pencil size={16} />}
+        headerBadge={editTarget?.batch_number}
+        tone="brand"
+        size="md"
+      >
+        {editTarget ? (
+          <form onSubmit={(e) => void handleSaveEditBatch(e)} className="space-y-4">
+            <label className="block text-xs font-semibold text-ink">
+              Batch # *
+              <input
+                required
+                value={editBatchNo}
+                onChange={(e) => setEditBatchNo(e.target.value)}
+                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs font-normal text-ink outline-none focus:border-accent"
+              />
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="text-xs font-semibold text-ink">
+                <span className="mb-1 block">Mfg Date</span>
+                <DatePicker
+                  value={editMfgDate}
+                  onChange={setEditMfgDate}
+                  placeholder="Select Mfg Date"
+                />
+              </div>
+              <div className="text-xs font-semibold text-ink">
+                <span className="mb-1 block">Expiry Date</span>
+                <DatePicker
+                  value={editExpDate}
+                  onChange={setEditExpDate}
+                  placeholder="Select Expiry Date"
+                />
+              </div>
+            </div>
+
+            <label className="block text-xs font-semibold text-ink">
+              Unit Cost (₹)
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={editCostRs}
+                onChange={(e) => setEditCostRs(e.target.value)}
+                placeholder="e.g. 120.00"
+                className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs font-normal text-ink outline-none focus:border-accent"
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditTarget(null)}
+                className="rounded-xl border border-line bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-surface-muted cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit || !editBatchNo.trim()}
+                className="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-accent-ink hover:opacity-95 cursor-pointer disabled:opacity-50"
+              >
+                {savingEdit ? "Saving..." : "Save Batch Changes"}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      {/* Release Quarantine Modal (POST /api/v1/inventory/batches/{batch}/unrecall) */}
+      <Modal
+        open={Boolean(releaseTarget)}
+        onClose={() => {
+          if (!releasing) setReleaseTarget(null);
+        }}
+        closeOnBackdrop={!releasing}
+        closeOnEscape={!releasing}
+        title={releaseTarget ? `Release Quarantine — ${releaseTarget.batch_number}` : "Release Quarantine"}
+        eyebrow="QA RELEASE & UNRECALL"
+        description={
+          releaseTarget
+            ? `Restores batch ${releaseTarget.batch_number} (${releaseTarget.product_name}) back to active sellable inventory and logs an audit reason.`
+            : undefined
+        }
+        icon={<ShieldCheck size={16} />}
+        headerBadge={releaseTarget?.batch_number}
+        tone="success"
+        size="sm"
+      >
+        {releaseTarget ? (
+          <form onSubmit={(e) => void handleReleaseQuarantine(e)} className="space-y-4">
+            <label className="block text-xs font-medium text-ink">
+              Release Reason *
+              <textarea
+                required
+                rows={3}
+                value={releaseReason}
+                onChange={(e) => setReleaseReason(e.target.value)}
+                placeholder="e.g. QA lab re-inspection passed; recall lifted by supplier notice #QA-2026-44"
+                className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+            <div className="flex justify-end gap-2 border-t border-line pt-3">
+              <button
+                type="button"
+                disabled={releasing}
+                onClick={() => setReleaseTarget(null)}
+                className="rounded-xl border border-line bg-surface px-4 py-2 text-xs font-medium text-ink hover:bg-surface-muted cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={releasing || !releaseReason.trim()}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                {releasing ? "Releasing..." : "Confirm Release"}
+              </button>
+            </div>
+          </form>
         ) : null}
       </Modal>
     </div>

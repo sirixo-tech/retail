@@ -151,6 +151,13 @@ export interface CartQuote {
   free_delivery_above_paise: number;
   free_delivery_gap_paise: number;
   packaging_fee_paise: number;
+  cod_fee_paise?: number;
+  cod_fee_config_paise?: number;
+  cod_min_order_paise?: number;
+  cod_max_order_paise?: number;
+  cod_eligible?: boolean;
+  cod_reason?: string | null;
+  cod_instructions?: string | null;
   cgst_pct?: number;
   sgst_pct?: number;
   cgst_paise: number;

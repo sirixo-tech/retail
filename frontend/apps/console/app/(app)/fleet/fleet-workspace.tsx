@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeTopic } from "../../lib/use-realtime-sse";
 import { useSmartPoll } from "../../lib/use-smart-poll";
 import type {
   FleetAlertsPayload,
@@ -565,6 +566,14 @@ export function FleetWorkspace() {
     if (driversLoaded || activeTab === "drivers") void fetchDrivers();
     if (activeTab === "performance") void fetchPerformance(perfPeriod);
   }, [fetchDispatch, fetchTrips, fetchDrivers, fetchPerformance, tripsLoaded, driversLoaded, activeTab, perfPeriod]);
+
+  useRealtimeTopic(
+    ["fleet.alert", "delivery.updated", "transfer.updated"],
+    () => {
+      refreshAllVisible();
+    },
+    { debounceMs: 300 },
+  );
 
   // Derived Vehicles for Dispatch Sidebar
   const vehicles = useMemo(() => dispatchData?.vehicles ?? [], [dispatchData?.vehicles]);

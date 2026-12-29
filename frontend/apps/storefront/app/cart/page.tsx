@@ -12,6 +12,7 @@ import { StorefrontAuthGateModal } from "../components/checkout/storefront-auth-
 import { StorefrontPaymentOptions } from "../components/checkout/storefront-payment-options";
 import { StorefrontPaymentProcessing } from "../components/checkout/storefront-payment-processing";
 import { StorefrontPaymentFailed } from "../components/checkout/storefront-payment-failed";
+import { CodCountdownModal } from "../components/checkout/cod-countdown-modal";
 import { DeliveryLocationModal } from "../components/delivery-location-modal";
 import { OrderCelebrationHero } from "../components/order-celebration-hero";
 import {
@@ -190,6 +191,21 @@ export default function UnifiedStorefrontCartPage() {
   const [openingPaymentScreen, setOpeningPaymentScreen] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [codCountdownPending, setCodCountdownPending] = useState<{
+    formattedTotal: string;
+    addressLabel: string;
+    addressPreview: string;
+    itemCount: number;
+  } | null>(null);
+  const [codCancelNotice, setCodCancelNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!codCancelNotice) return;
+    const timer = window.setTimeout(() => {
+      setCodCancelNotice(null);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [codCancelNotice]);
   const [processingState, setProcessingState] = useState<{
     orderId: string;
     orderNumber: string;
@@ -920,7 +936,11 @@ export default function UnifiedStorefrontCartPage() {
     });
   };
 
-  const handlePay = async (method: PaymentMethodKey) => {
+  const handlePay = async (
+    method: PaymentMethodKey,
+    options?: { skipCodCountdown?: boolean },
+  ) => {
+    setCodCancelNotice(null);
     if (!openNow && !(allowScheduledWhenClosed && Boolean(selectedSlotId))) {
       const closedNotice = [
         closedMessage || "Store is currently closed for online orders.",
@@ -937,6 +957,57 @@ export default function UnifiedStorefrontCartPage() {
           "Unable to verify live cart prices and stock right now. Please retry before placing your order.",
       );
       return;
+    }
+    if (quote.meets_min_order === false && quote.min_order_paise > 0) {
+      setPaymentError(
+        `Minimum order amount is ${formatPaise(quote.min_order_paise, currencySymbol)}.`,
+      );
+      return;
+    }
+    if (quote.exceeds_max_order === true && quote.max_order_paise > 0) {
+      setPaymentError(
+        `Order total exceeds the maximum allowed online order of ${formatPaise(quote.max_order_paise, currencySymbol)}.`,
+      );
+      return;
+    }
+    const quoteGiftCardDiscountPaise = giftCardsEnabled
+      ? (quote.gift_card_discount_paise ?? 0)
+      : 0;
+    const payablePaise = !giftCardsEnabled
+      ? (quote.grand_total_paise ?? 0)
+      : typeof quote.payable_total_paise === "number"
+        ? quote.payable_total_paise
+        : Math.max(0, (quote.grand_total_paise ?? 0) - quoteGiftCardDiscountPaise);
+    const isGiftCardZeroPayable =
+      giftCardsEnabled &&
+      payablePaise === 0 &&
+      (quoteGiftCardDiscountPaise > 0 || Boolean(appliedGiftCardCode));
+    if (!isGiftCardZeroPayable && !enabledGateways.includes(method)) {
+      setPaymentError("This payment method is currently unavailable.");
+      return;
+    }
+    if (method === "cod" && !isGiftCardZeroPayable) {
+      if (quote.cod_eligible === false) {
+        setPaymentError(
+          quote.cod_reason ||
+            "Cash on Delivery is not available for this order total. Please pay online.",
+        );
+        return;
+      }
+      const codMinPaise = quote.cod_min_order_paise ?? 0;
+      const codMaxPaise = quote.cod_max_order_paise ?? 0;
+      if (codMinPaise > 0 && quote.subtotal_paise < codMinPaise) {
+        setPaymentError(
+          `Cash on Delivery requires a minimum order of ${formatPaise(codMinPaise, currencySymbol)}.`,
+        );
+        return;
+      }
+      if (codMaxPaise > 0 && quote.grand_total_paise > codMaxPaise) {
+        setPaymentError(
+          `Cash on Delivery is available only for orders up to ${formatPaise(codMaxPaise, currencySymbol)}. Please pay online.`,
+        );
+        return;
+      }
     }
     const lines = Object.entries(cart)
       .filter(([, c]) => c > 0)
@@ -958,6 +1029,26 @@ export default function UnifiedStorefrontCartPage() {
 
     if (chosenPhone.length < 10 || !chosenAddress.trim()) {
       setPaymentError("Please ensure a valid phone number and delivery address are set.");
+      return;
+    }
+
+    if (method === "cod" && !isGiftCardZeroPayable && !options?.skipCodCountdown) {
+      if (submitting || codCountdownPending) return;
+      setPaymentError(null);
+      const addressLabel = isSignedIn
+        ? activeAddress?.label || "Delivery Address"
+        : guestDetails?.name || "Guest Delivery";
+      const addressPreview = isSignedIn
+        ? activeAddress?.full_address || chosenAddress
+        : [guestDetails?.address, guestDetails?.landmark, guestDetails?.city, guestDetails?.pincode]
+            .filter(Boolean)
+            .join(", ") || chosenAddress;
+      setCodCountdownPending({
+        formattedTotal: formatPaise(payablePaise, currencySymbol),
+        addressLabel,
+        addressPreview,
+        itemCount: effectiveQuote?.item_count ?? Object.values(cart).reduce((a, b) => a + b, 0),
+      });
       return;
     }
 
@@ -1372,10 +1463,12 @@ export default function UnifiedStorefrontCartPage() {
           submitting={submitting}
           errorMessage={paymentError}
           onBack={() => {
+            setCodCountdownPending(null);
             setPaymentScreenOpen(false);
             setPaymentError(null);
           }}
           onCancelPayment={() => {
+            setCodCountdownPending(null);
             setPaymentScreenOpen(false);
             setPaymentError(null);
             setFailedState({
@@ -1619,6 +1712,63 @@ export default function UnifiedStorefrontCartPage() {
             </div>
           </aside>
         )}
+
+      {codCancelNotice ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 top-4 z-[120] flex justify-center px-4"
+        >
+          <div
+            className="pointer-events-auto flex w-full max-w-md items-center gap-3 rounded-2xl border border-l-4 px-4 py-3 shadow-xl sf-sheet-in"
+            style={{
+              backgroundColor: palette.surface,
+              borderTopColor: palette.border,
+              borderRightColor: palette.border,
+              borderBottomColor: palette.border,
+              borderLeftColor: palette.primary,
+              color: palette.text,
+            }}
+          >
+            <span
+              className="flex size-8 shrink-0 items-center justify-center rounded-xl"
+              style={{ backgroundColor: palette.primarySoft, color: palette.primary }}
+            >
+              <Clock className="size-4" />
+            </span>
+            <p className="min-w-0 flex-1 text-[13px] font-semibold leading-snug">
+              {codCancelNotice}
+            </p>
+            <button
+              type="button"
+              onClick={() => setCodCancelNotice(null)}
+              aria-label="Dismiss notice"
+              className="flex size-7 shrink-0 items-center justify-center rounded-lg transition hover:opacity-75 cursor-pointer"
+              style={{ color: palette.muted }}
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <CodCountdownModal
+        open={Boolean(codCountdownPending)}
+        palette={palette}
+        storeName={storeName}
+        formattedTotal={codCountdownPending?.formattedTotal ?? formatPaise(0, currencySymbol)}
+        addressLabel={codCountdownPending?.addressLabel}
+        addressPreview={codCountdownPending?.addressPreview ?? ""}
+        itemCount={codCountdownPending?.itemCount}
+        onCancel={() => {
+          setCodCountdownPending(null);
+          setCodCancelNotice("COD order cancelled before placing");
+        }}
+        onComplete={() => {
+          setCodCountdownPending(null);
+          void handlePay("cod", { skipCodCountdown: true });
+        }}
+      />
 
       {openingPaymentScreen && (
         <div

@@ -5,16 +5,23 @@ import { confirmAction, DatePicker, DateRangePicker, notify } from "@selfx/ui";
 import {
   AlertTriangle,
   Ban,
+  Building2,
   Check,
+  ChevronDown,
+  ChevronUp,
+  FileText,
   Package,
   Plus,
   Receipt,
   RefreshCw,
   Search,
+  Store,
   Trash2,
   Truck,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 import { IconActionButton } from "./procurement/icon-action-button";
 
 type StoreOption = { id: string; name: string; type?: string };
@@ -37,6 +44,46 @@ type ProductOption = {
   batches?: BatchOpt[];
 };
 
+type PoOption = {
+  id: string;
+  number: string;
+  status: string;
+  lifecycle_stage?: string | null;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  store_id?: string | null;
+  store_name?: string | null;
+  created_at: string;
+  total_paise?: number;
+};
+
+type DeliveredPoSummary = {
+  id: string;
+  number: string;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  store_id?: string | null;
+  store_name?: string | null;
+  status?: string;
+};
+
+type DeliveredPoLine = {
+  rowKey: string;
+  store_item_id: string;
+  product_name: string;
+  sku?: string | null;
+  batch_id?: string | null;
+  batch_number?: string | null;
+  expiry_date?: string | null;
+  goods_receipt_id?: string | null;
+  grn_number?: string | null;
+  received_qty: number;
+  already_claimed_qty: number;
+  claimable_qty: number;
+  unit_cost_paise: number;
+  damaged_qty: number;
+};
+
 type DamageRow = {
   id: string;
   return_number?: string;
@@ -52,11 +99,27 @@ type DamageRow = {
   unit_cost_paise?: number;
   total_paise?: number;
   debit_note_number?: string | null;
+  purchase_order_id?: string | null;
   po_number?: string | null;
+  goods_receipt_id?: string | null;
+  grn_number?: string | null;
   reason?: string;
   notes?: string;
   created_at: string;
 };
+
+const ELIGIBLE_PO_STATUSES = new Set([
+  "received",
+  "fully_received",
+  "partially_received",
+  "payment_clearance",
+  "delivered",
+  "ordered",
+  "sent",
+  "dispatched",
+  "completed",
+  "closed",
+]);
 
 type DamageDraftLine = {
   store_item_id: string;
@@ -137,18 +200,25 @@ export function DamagesWorkspace({
   defaultStoreId?: string;
 }) {
   const [tab, setTab] = useState<"create" | "list">("list");
+  const [studioMode, setStudioMode] = useState<"po_return" | "in_store_spoilage">("po_return");
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PoOption[]>([]);
   const [damages, setDamages] = useState<DamageRow[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Create form state
+  // Mode 1: PO-Driven Return / Replacement state
+  const [selectedPoId, setSelectedPoId] = useState("");
+  const [poSearchQuery, setPoSearchQuery] = useState("");
+  const [loadingDeliveredLines, setLoadingDeliveredLines] = useState(false);
+  const [selectedPoInfo, setSelectedPoInfo] = useState<DeliveredPoSummary | null>(null);
+  const [deliveredLines, setDeliveredLines] = useState<DeliveredPoLine[]>([]);
+  const [poResolution, setPoResolution] = useState<"return" | "replacement">("return");
+  const [showNonPoFallback, setShowNonPoFallback] = useState(false);
+
+  // Shared & Mode 2 (In-Store Spoilage / Non-PO) form state
   const [date, setDate] = useState(() => todayDateIST());
   const [storeId, setStoreId] = useState(defaultStoreId || "");
-  const [supplierId, setSupplierId] = useState("");
-  const [supplierError, setSupplierError] = useState<string | null>(null);
-  const [linkedPoId, setLinkedPoId] = useState<string | null>(null);
-  const [resolutionType, setResolutionType] = useState<DamageResolutionKind>("return");
   const [segregateFromSellable, setSegregateFromSellable] = useState(true);
   const [note, setNote] = useState("");
   const [productQuery, setProductQuery] = useState("");
@@ -196,6 +266,8 @@ export function DamagesWorkspace({
           (d.return_number || "").toLowerCase().includes(q) ||
           (d.reference_no || "").toLowerCase().includes(q) ||
           (d.debit_note_number || "").toLowerCase().includes(q) ||
+          (d.po_number || "").toLowerCase().includes(q) ||
+          (d.grn_number || "").toLowerCase().includes(q) ||
           (d.item_name || "").toLowerCase().includes(q) ||
           (d.sku || "").toLowerCase().includes(q) ||
           (d.supplier_name || "").toLowerCase().includes(q) ||
@@ -215,96 +287,211 @@ export function DamagesWorkspace({
     filterSearch,
   ]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [whRes, stRes, supRes, dmgRes] = await Promise.all([
-        fetch("/api/v1/warehouses", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/suppliers", { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch("/api/v1/procurement/return-replacements", {
-          credentials: "include",
-          headers: { Accept: "application/json" },
-        }),
-      ]);
-      const whJson = whRes.ok ? await whRes.json() : null;
-      const stJson = stRes.ok ? await stRes.json() : null;
-      const whList: StoreOption[] = Array.isArray(whJson?.data?.warehouses)
-        ? whJson.data.warehouses
-        : Array.isArray(whJson?.data)
-          ? whJson.data
-          : [];
-      const stList: StoreOption[] = Array.isArray(stJson?.data?.stores)
-        ? stJson.data.stores
-        : Array.isArray(stJson?.data)
-          ? stJson.data
-          : [];
-      const locMap = new Map<string, StoreOption>();
-      for (const w of whList) locMap.set(w.id, { ...w, type: "warehouse" });
-      for (const s of stList) if (!locMap.has(s.id)) locMap.set(s.id, { ...s, type: "store" });
-      const mergedLocs = Array.from(locMap.values());
-      setStores(mergedLocs);
-      if (mergedLocs.length > 0) {
-        setStoreId((prev) => prev || defaultStoreId || mergedLocs[0].id);
-      }
-      if (supRes.ok) {
-        const j = await supRes.json();
-        const list: SupplierOption[] = Array.isArray(j?.data) ? j.data : j?.data?.suppliers ?? [];
-        setSuppliers(list);
-        if (list.length > 0) {
-          setSupplierId((prev) => prev || list[0].id);
+  const filteredPurchaseOrders = useMemo(() => {
+    const q = poSearchQuery.trim().toLowerCase();
+    return purchaseOrders.filter((po) => {
+      if (selectedPoId && po.id === selectedPoId) return true;
+      if (!q) return true;
+      return `${po.number} ${po.supplier_name ?? ""} ${po.store_name ?? ""} ${po.status ?? ""}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [purchaseOrders, poSearchQuery, selectedPoId]);
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [whRes, stRes, supRes, dmgRes, poRes] = await Promise.all([
+          fetch("/api/v1/warehouses", { credentials: "include", headers: { Accept: "application/json" } }),
+          fetch("/api/v1/stores", { credentials: "include", headers: { Accept: "application/json" } }),
+          fetch("/api/v1/suppliers", { credentials: "include", headers: { Accept: "application/json" } }),
+          fetch("/api/v1/procurement/return-replacements", {
+            credentials: "include",
+            headers: { Accept: "application/json" },
+          }),
+          fetch("/api/v1/purchases?per_page=100", {
+            credentials: "include",
+            headers: { Accept: "application/json" },
+          }).catch(() => null),
+        ]);
+        const whJson = whRes.ok ? await whRes.json() : null;
+        const stJson = stRes.ok ? await stRes.json() : null;
+        const whList: StoreOption[] = Array.isArray(whJson?.data?.warehouses)
+          ? whJson.data.warehouses
+          : Array.isArray(whJson?.data)
+            ? whJson.data
+            : [];
+        const stList: StoreOption[] = Array.isArray(stJson?.data?.stores)
+          ? stJson.data.stores
+          : Array.isArray(stJson?.data)
+            ? stJson.data
+            : [];
+        const locMap = new Map<string, StoreOption>();
+        for (const w of whList) locMap.set(w.id, { ...w, type: "warehouse" });
+        for (const s of stList) if (!locMap.has(s.id)) locMap.set(s.id, { ...s, type: "store" });
+        const mergedLocs = Array.from(locMap.values());
+        setStores(mergedLocs);
+        if (mergedLocs.length > 0) {
+          setStoreId((prev) => prev || defaultStoreId || mergedLocs[0].id);
         }
+        if (supRes.ok) {
+          const j = await supRes.json();
+          const list: SupplierOption[] = Array.isArray(j?.data) ? j.data : j?.data?.suppliers ?? [];
+          setSuppliers(list);
+        }
+        if (dmgRes.ok) {
+          const j = await dmgRes.json();
+          const list: DamageRow[] = Array.isArray(j?.data) ? j.data : j?.data?.items ?? [];
+          setDamages(list);
+        } else if (!silent) {
+          const j = await dmgRes.json().catch(() => null);
+          notify.error(j?.error?.message || j?.message || "Could not load damage & return claims.");
+        }
+        if (poRes && poRes.ok) {
+          const pj = await poRes.json().catch(() => null);
+          const rawPos: PoOption[] = Array.isArray(pj?.data?.purchases)
+            ? pj.data.purchases
+            : Array.isArray(pj?.data)
+              ? pj.data
+              : [];
+          const eligible = rawPos.filter((p) => {
+            const st = String(p.status || "").toLowerCase();
+            const ls = String(p.lifecycle_stage || "").toLowerCase();
+            if (st === "cancelled" || ls === "cancelled") return false;
+            return (
+              ELIGIBLE_PO_STATUSES.has(st) ||
+              ls === "payment_clearance" ||
+              ls === "order_delivered" ||
+              ls === "order_confirmed" ||
+              ls === "delivery_date_set"
+            );
+          });
+          setPurchaseOrders(eligible);
+        }
+      } catch {
+        if (!silent) notify.error("Network error while loading damage & return records.");
+      } finally {
+        if (!silent) setLoading(false);
       }
-      if (dmgRes.ok) {
-        const j = await dmgRes.json();
-        const list: DamageRow[] = Array.isArray(j?.data) ? j.data : j?.data?.items ?? [];
-        setDamages(list);
-      } else {
-        const j = await dmgRes.json().catch(() => null);
-        notify.error(j?.error?.message || j?.message || "Could not load damage & return claims.");
-      }
-    } catch {
-      notify.error("Network error while loading damage & return records.");
-    } finally {
-      setLoading(false);
-    }
-  }, [defaultStoreId]);
+    },
+    [defaultStoreId],
+  );
 
   useEffect(() => {
-    void loadData();
+    void loadData(false);
   }, [loadData]);
+
+  useRealtimeTopic(
+    ["damage.updated"],
+    () => {
+      void loadData(true);
+    },
+    { debounceMs: 250 },
+  );
+
+  const loadDeliveredLinesForPo = useCallback(async (poId: string) => {
+    if (!poId) {
+      setSelectedPoInfo(null);
+      setDeliveredLines([]);
+      return;
+    }
+    setLoadingDeliveredLines(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/v1/purchases/${encodeURIComponent(poId)}/delivered-lines`, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const d = json?.data;
+        const poMeta: DeliveredPoSummary | null = d?.purchase_order ?? null;
+        setSelectedPoInfo(poMeta);
+        if (poMeta?.store_id) setStoreId(String(poMeta.store_id));
+        if (poMeta?.number) {
+          setNote((prev) => (prev.trim() ? prev : `Damaged items reported against ${poMeta.number}`));
+        }
+        const rawLines: any[] = Array.isArray(d?.lines) ? d.lines : [];
+        setDeliveredLines(
+          rawLines.map((l, idx) => ({
+            rowKey: `${l.store_item_id}:${l.batch_id ?? "nb"}:${l.goods_receipt_id ?? "ng"}:${idx}`,
+            store_item_id: String(l.store_item_id),
+            product_name: String(l.product_name || l.sku || "Item"),
+            sku: l.sku ? String(l.sku) : null,
+            batch_id: l.batch_id ? String(l.batch_id) : null,
+            batch_number: l.batch_number ? String(l.batch_number) : null,
+            expiry_date: l.expiry_date ? String(l.expiry_date) : null,
+            goods_receipt_id: l.goods_receipt_id ? String(l.goods_receipt_id) : null,
+            grn_number: l.grn_number ? String(l.grn_number) : null,
+            received_qty: Number(l.received_qty ?? 0),
+            already_claimed_qty: Number(l.already_claimed_qty ?? 0),
+            claimable_qty: Math.max(0, Number(l.claimable_qty ?? 0)),
+            unit_cost_paise: Math.max(0, Number(l.unit_cost_paise ?? 0)),
+            damaged_qty: 0,
+          })),
+        );
+      } else {
+        // Fallback to PO detail so warehouse & supplier badges still populate cleanly
+        const fallback = await fetch(`/api/v1/purchases/${encodeURIComponent(poId)}`, {
+          credentials: "include",
+          headers: { Accept: "application/json" },
+        }).catch(() => null);
+        const fj = fallback?.ok ? await fallback.json().catch(() => null) : null;
+        const po = fj?.data?.purchase ?? fj?.data ?? null;
+        if (po) {
+          setSelectedPoInfo({
+            id: String(po.id),
+            number: String(po.number || ""),
+            supplier_id: po.supplier_id ? String(po.supplier_id) : null,
+            supplier_name: po.supplier_name ? String(po.supplier_name) : null,
+            store_id: po.store_id ? String(po.store_id) : null,
+            store_name: po.store_name ? String(po.store_name) : null,
+            status: po.status ? String(po.status) : "",
+          });
+          if (po.store_id) setStoreId(String(po.store_id));
+        }
+        setDeliveredLines([]);
+      }
+    } catch {
+      notify.error("Could not load delivered items for the selected purchase order.");
+      setDeliveredLines([]);
+    } finally {
+      setLoadingDeliveredLines(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedPoId) {
+      setSelectedPoInfo(null);
+      setDeliveredLines([]);
+      return;
+    }
+    void loadDeliveredLinesForPo(selectedPoId);
+  }, [selectedPoId, loadDeliveredLinesForPo]);
 
   // Support deep link ?po_id=... from Purchase Orders list
   useEffect(() => {
     if (typeof window === "undefined") return;
     const poParam = new URLSearchParams(window.location.search).get("po_id");
     if (!poParam) return;
-    setLinkedPoId(poParam);
     setTab("create");
-    void fetch(`/api/v1/purchases/${poParam}`, { credentials: "include", headers: { Accept: "application/json" } })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => {
-        const po = j?.data?.purchase ?? j?.data;
-        if (!po) return;
-        if (po.store_id) setStoreId(String(po.store_id));
-        if (po.supplier_id) {
-          setSupplierId(String(po.supplier_id));
-          setSupplierError(null);
-        }
-        if (po.number) setNote(`Damaged items reported against ${po.number}`);
-      })
-      .catch(() => {});
+    setStudioMode("po_return");
+    setSelectedPoId(poParam);
   }, []);
 
+  const effectiveSearchStoreId =
+    studioMode === "po_return" ? selectedPoInfo?.store_id || storeId : storeId;
+
   useEffect(() => {
-    if (!storeId || productQuery.trim().length < 1) {
+    if (!effectiveSearchStoreId || productQuery.trim().length < 1) {
       setProductResults([]);
       return;
     }
     const ctrl = new AbortController();
     const term = encodeURIComponent(productQuery.trim());
     const timer = window.setTimeout(() => {
-      fetch(`/api/v1/stores/${storeId}/items?q=${term}&search=${term}&per_page=20`, {
+      fetch(`/api/v1/stores/${effectiveSearchStoreId}/items?q=${term}&search=${term}&per_page=20`, {
         credentials: "include",
         headers: { Accept: "application/json" },
         signal: ctrl.signal,
@@ -320,7 +507,7 @@ export function DamagesWorkspace({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [storeId, productQuery]);
+  }, [effectiveSearchStoreId, productQuery]);
 
   function addProduct(p: ProductOption) {
     if (lines.some((l) => l.store_item_id === p.id)) {
@@ -375,40 +562,147 @@ export function DamagesWorkspace({
     setProductResults([]);
   }
 
+  function updateDeliveredLineQty(rowKey: string, rawVal: string) {
+    setDeliveredLines((prev) =>
+      prev.map((row) => {
+        if (row.rowKey !== rowKey) return row;
+        const parsed = Number(rawVal);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return { ...row, damaged_qty: 0 };
+        }
+        const clamped = Math.min(row.claimable_qty, Math.max(0, parsed));
+        return { ...row, damaged_qty: clamped };
+      }),
+    );
+  }
+
+  const poSelectedClaimSummary = useMemo(() => {
+    const activeRows = deliveredLines.filter((l) => l.damaged_qty > 0);
+    const totalQty = activeRows.reduce((acc, l) => acc + l.damaged_qty, 0);
+    const totalPaise = activeRows.reduce((acc, l) => acc + Math.round(l.damaged_qty * l.unit_cost_paise), 0);
+    return { count: activeRows.length, totalQty, totalPaise };
+  }, [deliveredLines]);
+
   async function onCreateDamage(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setSuccess(null);
 
-    const isInternalSpoilage = resolutionType === "internal_spoilage";
+    type SubmissionItem = {
+      label: string;
+      payload: Record<string, unknown>;
+    };
 
-    if (!storeId) {
-      const msg = "Select a warehouse or store location.";
-      setError(msg);
-      notify.error(msg);
-      return;
-    }
-    if (!isInternalSpoilage && !supplierId) {
-      const msg = "Select a supplier — supplier return/replacement claims require a valid supplier (or choose Internal Store Spoilage).";
-      setSupplierError(msg);
-      setError(msg);
-      notify.error(msg);
-      return;
-    }
-    setSupplierError(null);
+    const queue: SubmissionItem[] = [];
 
-    if (!lines.length) {
-      const msg = "Add at least one damaged product.";
-      setError(msg);
-      notify.error(msg);
-      return;
+    if (studioMode === "po_return") {
+      if (!selectedPoId) {
+        const msg = "Select a delivered Purchase Order before submitting a supplier return/replacement claim.";
+        setError(msg);
+        notify.error(msg);
+        return;
+      }
+      const poFallbackOpt = purchaseOrders.find((p) => p.id === selectedPoId);
+      const poStoreId = selectedPoInfo?.store_id || poFallbackOpt?.store_id || storeId;
+      const poSupplierId = selectedPoInfo?.supplier_id || poFallbackOpt?.supplier_id || "";
+      const poNum = selectedPoInfo?.number || poFallbackOpt?.number || "PO";
+
+      if (!poStoreId || !poSupplierId) {
+        const msg = "Selected Purchase Order is missing a delivery location or supplier.";
+        setError(msg);
+        notify.error(msg);
+        return;
+      }
+
+      const defaultReason = note.trim() || `Damaged items reported against ${poNum} on ${date}`;
+
+      for (const dl of deliveredLines) {
+        if (dl.damaged_qty <= 0) continue;
+        queue.push({
+          label: dl.product_name,
+          payload: {
+            store_id: poStoreId,
+            supplier_id: poSupplierId,
+            purchase_order_id: selectedPoId,
+            goods_receipt_id: dl.goods_receipt_id || null,
+            store_item_id: dl.store_item_id,
+            batch_id: dl.batch_id || null,
+            request_type: poResolution,
+            qty: dl.damaged_qty,
+            unit_cost_paise: dl.unit_cost_paise,
+            reason: defaultReason,
+            segregate_from_sellable: segregateFromSellable,
+          },
+        });
+      }
+
+      if (showNonPoFallback) {
+        for (const ml of lines) {
+          if (ml.qty <= 0) continue;
+          queue.push({
+            label: ml.name,
+            payload: {
+              store_id: poStoreId,
+              supplier_id: poSupplierId,
+              purchase_order_id: selectedPoId,
+              goods_receipt_id: null,
+              store_item_id: ml.store_item_id,
+              batch_id: ml.batch_id || null,
+              request_type: poResolution,
+              qty: ml.qty,
+              unit_cost_paise: ml.unit_cost_paise,
+              reason: defaultReason,
+              segregate_from_sellable: segregateFromSellable,
+            },
+          });
+        }
+      }
+
+      if (queue.length === 0) {
+        const msg = "Enter a Damaged Qty (> 0) for at least one delivered item from the PO.";
+        setError(msg);
+        notify.error(msg);
+        return;
+      }
+    } else {
+      if (!storeId) {
+        const msg = "Select a warehouse or store location.";
+        setError(msg);
+        notify.error(msg);
+        return;
+      }
+      if (!lines.length) {
+        const msg = "Add at least one spoiled or damaged product.";
+        setError(msg);
+        notify.error(msg);
+        return;
+      }
+      const defaultReason = note.trim() || `Internal store spoilage reported on ${date}`;
+      for (const line of lines) {
+        queue.push({
+          label: line.name,
+          payload: {
+            store_id: storeId,
+            supplier_id: null,
+            purchase_order_id: null,
+            goods_receipt_id: null,
+            store_item_id: line.store_item_id,
+            batch_id: line.batch_id || null,
+            request_type: "internal_spoilage",
+            qty: line.qty,
+            unit_cost_paise: line.unit_cost_paise,
+            reason: defaultReason,
+            segregate_from_sellable: segregateFromSellable,
+          },
+        });
+      }
     }
 
     setSaving(true);
     let submittedCount = 0;
     try {
       await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
-      for (const line of lines) {
+      for (const item of queue) {
         const res = await fetch("/api/v1/procurement/return-replacements", {
           method: "POST",
           credentials: "include",
@@ -417,32 +711,23 @@ export function DamagesWorkspace({
             "Content-Type": "application/json",
             "X-XSRF-TOKEN": getCsrf(),
           },
-          body: JSON.stringify({
-            store_id: storeId,
-            supplier_id: isInternalSpoilage ? null : supplierId,
-            purchase_order_id: isInternalSpoilage ? null : linkedPoId || null,
-            store_item_id: line.store_item_id,
-            batch_id: line.batch_id || null,
-            request_type: resolutionType,
-            qty: line.qty,
-            unit_cost_paise: line.unit_cost_paise,
-            reason: note.trim() || `${isInternalSpoilage ? "Internal store spoilage" : "Damaged stock"} reported on ${date}`,
-            segregate_from_sellable: segregateFromSellable,
-          }),
+          body: JSON.stringify(item.payload),
         });
         const j = await res.json().catch(() => null);
         if (!res.ok) {
           const detail =
             j?.error?.message ||
             j?.message ||
-            `Could not record damage for "${line.name}" (HTTP ${res.status}).`;
+            `Could not record damage for "${item.label}" (HTTP ${res.status}).`;
           const fullMsg =
             submittedCount > 0
-              ? `Recorded ${submittedCount} of ${lines.length} item(s), then failed on "${line.name}": ${detail}`
+              ? `Recorded ${submittedCount} of ${queue.length} item(s), then failed on "${item.label}": ${detail}`
               : detail;
           if (submittedCount > 0) {
-            setLines((prev) => prev.slice(submittedCount));
-            await loadData();
+            await loadData(true);
+            if (studioMode === "po_return" && selectedPoId) {
+              await loadDeliveredLinesForPo(selectedPoId);
+            }
           }
           setError(fullMsg);
           notify.error(fullMsg);
@@ -452,23 +737,29 @@ export function DamagesWorkspace({
       }
 
       const okMsg =
-        lines.length === 1
-          ? "Damage claim saved and routed for supplier return/replacement."
-          : `${lines.length} damage claims saved and routed for supplier return/replacement.`;
+        studioMode === "in_store_spoilage"
+          ? queue.length === 1
+            ? "In-store spoilage write-off recorded."
+            : `${queue.length} in-store spoilage write-offs recorded.`
+          : queue.length === 1
+            ? "PO damage claim saved and routed to supplier."
+            : `${queue.length} PO damage claims saved and routed to supplier.`;
+
       setLines([]);
+      setDeliveredLines((prev) => prev.map((r) => ({ ...r, damaged_qty: 0 })));
       setNote("");
+      setShowNonPoFallback(false);
       setSuccess(okMsg);
       notify.success(okMsg);
       setTab("list");
-      await loadData();
+      await loadData(false);
     } catch {
       const msg =
         submittedCount > 0
-          ? `Network error after recording ${submittedCount} of ${lines.length} item(s). Remaining lines are still in the form.`
+          ? `Network error after recording ${submittedCount} of ${queue.length} item(s).`
           : "Network error while recording damage. Please try again.";
       if (submittedCount > 0) {
-        setLines((prev) => prev.slice(submittedCount));
-        await loadData();
+        await loadData(true);
       }
       setError(msg);
       notify.error(msg);
@@ -581,228 +872,655 @@ export function DamagesWorkspace({
 
       {tab === "create" ? (
         <form onSubmit={onCreateDamage} className="space-y-5" noValidate>
-          <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs sm:grid-cols-2 lg:grid-cols-4">
-            <div className="block text-[12px] font-semibold text-ink">
-              <span className="text-danger">*</span> Date
-              <div className="mt-1">
-                <DatePicker value={date} onChange={(v) => setDate(v)} placeholder="Select date" />
-              </div>
-            </div>
-            <label className="block text-[12px] font-semibold text-ink">
-              <span className="text-danger">*</span> Warehouse / Store
-              <select
-                required
-                value={storeId}
-                onChange={(e) => setStoreId(e.target.value)}
-                className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
-              >
-                <option value="">Choose Warehouse / Store</option>
-                {stores.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-[12px] font-semibold text-ink">
-              {resolutionType === "internal_spoilage" ? (
-                <span className="text-ink-2">Supplier (Not Required)</span>
-              ) : (
-                <>
-                  <span className="text-danger">*</span> Supplier
-                </>
-              )}
-              <select
-                required={resolutionType !== "internal_spoilage"}
-                disabled={resolutionType === "internal_spoilage"}
-                aria-invalid={Boolean(supplierError)}
-                value={resolutionType === "internal_spoilage" ? "" : supplierId}
-                onChange={(e) => {
-                  setSupplierId(e.target.value);
-                  if (e.target.value) setSupplierError(null);
+          {/* 2-Mode Studio Switcher */}
+          <div className="rounded-2xl border border-line bg-surface p-2 shadow-2xs">
+            <div role="tablist" aria-label="Damage claim mode" className="grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === "po_return"}
+                onClick={() => {
+                  setStudioMode("po_return");
+                  setError(null);
                 }}
-                className={`mt-1 h-10 w-full rounded-xl border bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-55 ${
-                  supplierError ? "border-danger" : "border-line"
+                className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 text-left transition ${
+                  studioMode === "po_return"
+                    ? "bg-accent text-accent-ink shadow-xs"
+                    : "bg-bg/60 text-ink hover:bg-surface-muted"
                 }`}
               >
-                <option value="">
-                  {resolutionType === "internal_spoilage"
-                    ? "Internal Write-Off (No Supplier)"
-                    : "Choose Supplier"}
-                </option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              {supplierError ? (
-                <span className="mt-1 block text-[11px] font-medium text-danger">{supplierError}</span>
-              ) : null}
-            </label>
-            <label className="block text-[12px] font-semibold text-ink">
-              Resolution
-              <select
-                value={resolutionType}
-                onChange={(e) => {
-                  const next = e.target.value as DamageResolutionKind;
-                  setResolutionType(next);
-                  if (next === "internal_spoilage") setSupplierError(null);
+                <span
+                  className={`grid size-9 shrink-0 place-items-center rounded-xl ${
+                    studioMode === "po_return" ? "bg-white/15 text-accent-ink" : "bg-accent-soft text-accent"
+                  }`}
+                >
+                  <FileText className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold">Supplier PO Return / Replacement</p>
+                  <p
+                    className={`text-[11.5px] ${
+                      studioMode === "po_return" ? "text-accent-ink/85" : "text-ink-2"
+                    }`}
+                  >
+                    Select a delivered Purchase Order and enter damaged qty directly on GRN lines.
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={studioMode === "in_store_spoilage"}
+                onClick={() => {
+                  setStudioMode("in_store_spoilage");
+                  setError(null);
                 }}
-                className="mt-1 h-10 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+                className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 text-left transition ${
+                  studioMode === "in_store_spoilage"
+                    ? "bg-accent text-accent-ink shadow-xs"
+                    : "bg-bg/60 text-ink hover:bg-surface-muted"
+                }`}
               >
-                <option value="return">Return to Supplier (Debit Note)</option>
-                <option value="replacement">Request Replacement</option>
-                <option value="internal_spoilage">Internal Store Spoilage / Damage (No Supplier)</option>
-              </select>
-            </label>
+                <span
+                  className={`grid size-9 shrink-0 place-items-center rounded-xl ${
+                    studioMode === "in_store_spoilage" ? "bg-white/15 text-accent-ink" : "bg-warn-soft text-warn"
+                  }`}
+                >
+                  <Store className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold">In-Store Spoilage / Non-PO Damage</p>
+                  <p
+                    className={`text-[11.5px] ${
+                      studioMode === "in_store_spoilage" ? "text-accent-ink/85" : "text-ink-2"
+                    }`}
+                  >
+                    Log shop-floor breakage, expiry, or internal spoilage write-offs without a supplier PO.
+                  </p>
+                </div>
+              </button>
+            </div>
           </div>
 
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/70 px-4 py-3 text-xs text-ink">
-            <input
-              type="checkbox"
-              checked={segregateFromSellable}
-              onChange={(e) => setSegregateFromSellable(e.target.checked)}
-              className="mt-0.5 cursor-pointer accent-amber-600"
-            />
-            <span>
-              <strong className="font-semibold">Segregate damaged stock now</strong> — automatically move damaged units
-              out of sellable stock into the damaged condition bucket when creating this claim (recommended when stock
-              wasn&apos;t already flagged damaged at GRN).
-            </span>
-          </label>
-
-          {/* Product Search + Table */}
-          <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" />
-              <input
-                value={productQuery}
-                onChange={(e) => setProductQuery(e.target.value)}
-                placeholder="Scan/Search Product by Code Or Name"
-                className="h-10 w-full rounded-xl border border-line bg-bg pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent focus:bg-surface"
-              />
-              {productResults.length > 0 ? (
-                <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-line bg-surface shadow-lg">
-                  {productResults.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => addProduct(p)}
-                      className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] hover:bg-accent-soft cursor-pointer"
+          {studioMode === "po_return" ? (
+            <>
+              {/* PO Picker & Resolution Card */}
+              <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+                <div className="grid gap-4 lg:grid-cols-12">
+                  <div className="lg:col-span-6 space-y-1.5">
+                    <label htmlFor="damage-po-select" className="block text-[12px] font-semibold text-ink">
+                      <span className="text-danger">*</span> Select Delivered Purchase Order
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-2" />
+                      <input
+                        value={poSearchQuery}
+                        onChange={(e) => setPoSearchQuery(e.target.value)}
+                        placeholder="Filter POs by PO #, supplier, or warehouse..."
+                        className="h-9 w-full rounded-xl border border-line bg-bg pl-8.5 pr-3 text-[12.5px] text-ink outline-none focus:border-accent"
+                      />
+                    </div>
+                    <select
+                      id="damage-po-select"
+                      required
+                      value={selectedPoId}
+                      onChange={(e) => setSelectedPoId(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13px] font-medium text-ink outline-none focus:border-accent"
                     >
-                      <span>
-                        <span className="font-semibold text-ink">{p.name_override || p.name}</span>
-                        {p.sku ? <span className="ml-2 text-[11.5px] text-ink-2">{p.sku}</span> : null}
-                      </span>
-                      <span className="text-[12px] font-medium text-ink-2">
-                        Stock: {p.on_hand ?? p.stock ?? 0}
-                      </span>
-                    </button>
-                  ))}
+                      <option value="">Choose Delivered Purchase Order...</option>
+                      {filteredPurchaseOrders.map((po) => (
+                        <option key={po.id} value={po.id}>
+                          {po.number} · {po.supplier_name || "Supplier"} · {po.store_name || "Warehouse"} (
+                          {po.status.replace(/_/g, " ")})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-3 block text-[12px] font-semibold text-ink">
+                    <span className="text-danger">*</span> Date
+                    <div className="mt-1.5">
+                      <DatePicker value={date} onChange={(v) => setDate(v)} placeholder="Select date" />
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-3 block text-[12px] font-semibold text-ink">
+                    Resolution
+                    <div className="mt-1.5 grid grid-cols-1 gap-2">
+                      <label
+                        className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold transition ${
+                          poResolution === "return"
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-line bg-bg text-ink hover:bg-surface-muted"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="po_resolution"
+                          checked={poResolution === "return"}
+                          onChange={() => setPoResolution("return")}
+                          className="accent-accent"
+                        />
+                        <span>Return to Supplier — Debit Note</span>
+                      </label>
+                      <label
+                        className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-[12px] font-semibold transition ${
+                          poResolution === "replacement"
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-line bg-bg text-ink hover:bg-surface-muted"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="po_resolution"
+                          checked={poResolution === "replacement"}
+                          onChange={() => setPoResolution("replacement")}
+                          className="accent-accent"
+                        />
+                        <span>Request Replacement</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Auto-filled Read-Only Warehouse & Supplier Badges */}
+                {selectedPoId ? (
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-bg px-4 py-3 text-[12.5px]">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-accent/25 bg-accent-soft px-2.5 py-1 font-semibold text-accent">
+                      <FileText className="h-3.5 w-3.5" />
+                      {selectedPoInfo?.number ||
+                        purchaseOrders.find((p) => p.id === selectedPoId)?.number ||
+                        "Selected PO"}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink">
+                      <Building2 className="h-3.5 w-3.5 text-ink-2" />
+                      <span className="text-ink-2">Warehouse:</span>
+                      <strong>
+                        {selectedPoInfo?.store_name ||
+                          purchaseOrders.find((p) => p.id === selectedPoId)?.store_name ||
+                          "—"}
+                      </strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink">
+                      <Truck className="h-3.5 w-3.5 text-ink-2" />
+                      <span className="text-ink-2">Supplier:</span>
+                      <strong>
+                        {selectedPoInfo?.supplier_name ||
+                          purchaseOrders.find((p) => p.id === selectedPoId)?.supplier_name ||
+                          "—"}
+                      </strong>
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/70 px-4 py-3 text-xs text-ink">
+                <input
+                  type="checkbox"
+                  checked={segregateFromSellable}
+                  onChange={(e) => setSegregateFromSellable(e.target.checked)}
+                  className="mt-0.5 cursor-pointer accent-amber-600"
+                />
+                <span>
+                  <strong className="font-semibold">Segregate damaged stock now</strong> — automatically move damaged units
+                  out of sellable stock into the damaged condition bucket when creating this claim (recommended when stock
+                  wasn&apos;t already flagged damaged at GRN).
+                </span>
+              </label>
+
+              {/* Delivered Items from PO Table */}
+              <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+                  <div>
+                    <h2 className="text-[14px] font-bold text-ink">Delivered Items from PO</h2>
+                    <p className="text-[12px] text-ink-2">
+                      Enter the damaged quantity next to any affected GRN batch line. Quantities are clamped to claimable stock.
+                    </p>
+                  </div>
+                  {poSelectedClaimSummary.count > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-accent-soft px-3 py-1.5 text-[12px] font-bold text-accent tabular-nums">
+                      {poSelectedClaimSummary.count} line{poSelectedClaimSummary.count === 1 ? "" : "s"} ·{" "}
+                      {poSelectedClaimSummary.totalQty} unit{poSelectedClaimSummary.totalQty === 1 ? "" : "s"} ·{" "}
+                      {inr(poSelectedClaimSummary.totalPaise)}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[780px] text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-line bg-surface-muted/60 text-[11.5px] font-semibold uppercase text-ink-2">
+                        <th className="px-4 py-3">Product &amp; SKU</th>
+                        <th className="px-4 py-3">Batch # / GRN #</th>
+                        <th className="px-4 py-3 text-right">Delivered Qty</th>
+                        <th className="px-4 py-3 text-right">Already Claimed</th>
+                        <th className="px-4 py-3 text-right">Claimable</th>
+                        <th className="px-4 py-3 text-right">Unit Cost</th>
+                        <th className="w-36 px-4 py-3 text-right">Damaged Qty</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {!selectedPoId ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-12 text-center text-ink-2">
+                            <Package className="mx-auto mb-2 h-8 w-8 text-ink-3" />
+                            Select a delivered Purchase Order above to load its received GRN items.
+                          </td>
+                        </tr>
+                      ) : loadingDeliveredLines ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-12 text-center text-ink-2">
+                            Loading delivered items &amp; GRN batches...
+                          </td>
+                        </tr>
+                      ) : deliveredLines.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-12 text-center text-ink-2">
+                            <AlertTriangle className="mx-auto mb-2 h-7 w-7 text-warn" />
+                            <p className="font-semibold text-ink">No GRN delivered lines found for this PO</p>
+                            <p className="mt-1 text-xs text-ink-2">
+                              Receive stock via GRN first, or use &ldquo;Add item not in PO&rdquo; below if needed.
+                            </p>
+                          </td>
+                        </tr>
+                      ) : (
+                        deliveredLines.map((row) => {
+                          const depleted = row.claimable_qty <= 0;
+                          const isSelected = row.damaged_qty > 0;
+                          return (
+                            <tr
+                              key={row.rowKey}
+                              className={
+                                isSelected ? "bg-accent-soft/35" : "transition-colors hover:bg-surface-muted/35"
+                              }
+                            >
+                              <td className="px-4 py-3">
+                                <p className="font-semibold text-ink">{row.product_name}</p>
+                                {row.sku ? <p className="font-mono text-[11px] text-ink-2">{row.sku}</p> : null}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {row.grn_number ? (
+                                    <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                      {row.grn_number}
+                                    </span>
+                                  ) : null}
+                                  {row.batch_number ? (
+                                    <span className="rounded-md border border-line bg-bg px-2 py-0.5 font-mono text-[11px] font-medium text-ink">
+                                      Batch: {row.batch_number}
+                                    </span>
+                                  ) : null}
+                                  {!row.grn_number && !row.batch_number ? (
+                                    <span className="text-xs text-ink-3">—</span>
+                                  ) : null}
+                                </div>
+                                {row.expiry_date ? (
+                                  <p className="mt-0.5 text-[11px] text-ink-2">
+                                    Exp: {row.expiry_date.slice(0, 10)}
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="px-4 py-3 text-right font-medium tabular-nums text-ink">
+                                {row.received_qty}
+                              </td>
+                              <td className="px-4 py-3 text-right tabular-nums text-ink-2">
+                                {row.already_claimed_qty}
+                              </td>
+                              <td
+                                className={`px-4 py-3 text-right font-bold tabular-nums ${
+                                  depleted ? "text-ink-3" : "text-ok"
+                                }`}
+                              >
+                                {row.claimable_qty}
+                              </td>
+                              <td className="px-4 py-3 text-right tabular-nums text-ink-2">
+                                {inr(row.unit_cost_paise)}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                {depleted ? (
+                                  <span className="inline-flex rounded-lg bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-2">
+                                    Fully claimed
+                                  </span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={row.claimable_qty}
+                                    step="any"
+                                    aria-label={`Damaged quantity for ${row.product_name}`}
+                                    value={row.damaged_qty === 0 ? "" : row.damaged_qty}
+                                    placeholder="0"
+                                    onChange={(e) => updateDeliveredLineQty(row.rowKey, e.target.value)}
+                                    className={`h-9 w-24 rounded-lg border bg-bg px-2.5 text-right text-[13px] font-semibold tabular-nums text-ink outline-none focus:border-accent ${
+                                      isSelected ? "border-accent ring-1 ring-accent/25" : "border-line"
+                                    }`}
+                                  />
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Optional Toggle: Add item not in PO */}
+                <div className="border-t border-line bg-surface-muted/30 px-5 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowNonPoFallback((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-semibold text-accent hover:underline"
+                  >
+                    {showNonPoFallback ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                    Add item not in PO (optional fallback)
+                  </button>
+                </div>
+              </div>
+
+              {showNonPoFallback ? (
+                <div className="space-y-4 rounded-2xl border border-dashed border-line bg-surface p-5 shadow-2xs">
+                  <p className="text-[12px] font-semibold text-ink">
+                    Additional Items Not Listed in PO GRN
+                  </p>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" />
+                    <input
+                      value={productQuery}
+                      onChange={(e) => setProductQuery(e.target.value)}
+                      placeholder="Scan/Search Product by Code Or Name"
+                      className="h-10 w-full rounded-xl border border-line bg-bg pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent focus:bg-surface"
+                    />
+                    {productResults.length > 0 ? (
+                      <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-line bg-surface shadow-lg">
+                        {productResults.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => addProduct(p)}
+                            className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] hover:bg-accent-soft cursor-pointer"
+                          >
+                            <span>
+                              <span className="font-semibold text-ink">{p.name_override || p.name}</span>
+                              {p.sku ? <span className="ml-2 text-[11.5px] text-ink-2">{p.sku}</span> : null}
+                            </span>
+                            <span className="text-[12px] font-medium text-ink-2">
+                              Stock: {p.on_hand ?? p.stock ?? 0}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  {lines.length > 0 ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-[13px]">
+                        <thead>
+                          <tr className="border-b border-line bg-surface-muted/60 text-[12px] font-semibold text-ink">
+                            <th className="px-3 py-2.5">Product Name</th>
+                            <th className="w-48 px-3 py-2.5">Batch # (Optional)</th>
+                            <th className="w-28 px-3 py-2.5">Stock</th>
+                            <th className="w-32 px-3 py-2.5">Quantity</th>
+                            <th className="w-20 px-3 py-2.5 text-center">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-line">
+                          {lines.map((l) => (
+                            <tr key={l.store_item_id}>
+                              <td className="px-3 py-2.5 font-medium text-ink">
+                                {l.name}
+                                {l.sku ? <div className="text-[11px] text-ink-2">{l.sku}</div> : null}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {l.batches && l.batches.length > 0 ? (
+                                  <select
+                                    value={l.batch_id || ""}
+                                    onChange={(e) =>
+                                      setLines((prev) =>
+                                        prev.map((x) =>
+                                          x.store_item_id === l.store_item_id
+                                            ? { ...x, batch_id: e.target.value }
+                                            : x,
+                                        ),
+                                      )
+                                    }
+                                    className="h-9 w-full rounded-lg border border-line bg-bg px-2 text-xs text-ink outline-none focus:border-accent"
+                                  >
+                                    <option value="">Auto / None</option>
+                                    {l.batches.map((b) => (
+                                      <option key={b.id} value={b.id}>
+                                        {b.batch_number} ({b.qty_remaining}
+                                        {b.expiry_date ? ` · ${b.expiry_date.slice(0, 10)}` : ""})
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="text-xs text-ink-3">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-ink-2">{l.stock}</td>
+                              <td className="px-3 py-2.5">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  step="any"
+                                  value={l.qty}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((x) =>
+                                        x.store_item_id === l.store_item_id
+                                          ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="h-9 w-24 rounded-lg border border-line bg-bg px-2 text-[13px] text-ink outline-none focus:border-accent"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLines((prev) => prev.filter((x) => x.store_item_id !== l.store_item_id))
+                                  }
+                                  aria-label={`Remove ${l.name}`}
+                                  className="rounded-lg p-1.5 text-danger hover:bg-danger-soft cursor-pointer"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-            </div>
+            </>
+          ) : (
+            /* Mode 2: In-Store Spoilage / Non-PO Damage */
+            <>
+              <div className="grid gap-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs sm:grid-cols-2">
+                <div className="block text-[12px] font-semibold text-ink">
+                  <span className="text-danger">*</span> Date
+                  <div className="mt-1">
+                    <DatePicker value={date} onChange={(v) => setDate(v)} placeholder="Select date" />
+                  </div>
+                </div>
+                <label className="block text-[12px] font-semibold text-ink">
+                  <span className="text-danger">*</span> Warehouse / Store
+                  <select
+                    required
+                    value={storeId}
+                    onChange={(e) => setStoreId(e.target.value)}
+                    className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-[13px] text-ink outline-none focus:border-accent"
+                  >
+                    <option value="">Choose Warehouse / Store</option>
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-[13px]">
-                <thead>
-                  <tr className="border-b border-line bg-surface-muted/60 text-[12px] font-semibold text-ink">
-                    <th className="px-3 py-2.5">Product Name</th>
-                    <th className="w-48 px-3 py-2.5">Batch # (Optional)</th>
-                    <th className="w-28 px-3 py-2.5">Stock</th>
-                    <th className="w-32 px-3 py-2.5">Quantity</th>
-                    <th className="w-20 px-3 py-2.5 text-center">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line">
-                  {!lines.length ? (
-                    <tr>
-                      <td colSpan={5} className="py-12 text-center text-ink-2">
-                        <Package className="mx-auto mb-2 h-8 w-8 text-ink-3" />
-                        No data Available
-                      </td>
-                    </tr>
-                  ) : (
-                    lines.map((l) => (
-                      <tr key={l.store_item_id}>
-                        <td className="px-3 py-2.5 font-medium text-ink">
-                          {l.name}
-                          {l.sku ? <div className="text-[11px] text-ink-2">{l.sku}</div> : null}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          {l.batches && l.batches.length > 0 ? (
-                            <select
-                              value={l.batch_id || ""}
-                              onChange={(e) =>
-                                setLines((prev) =>
-                                  prev.map((x) =>
-                                    x.store_item_id === l.store_item_id
-                                      ? { ...x, batch_id: e.target.value }
-                                      : x,
-                                  ),
-                                )
-                              }
-                              className="h-9 w-full rounded-lg border border-line bg-bg px-2 text-xs text-ink outline-none focus:border-accent"
-                            >
-                              <option value="">Auto / None</option>
-                              {l.batches.map((b) => (
-                                <option key={b.id} value={b.id}>
-                                  {b.batch_number} ({b.qty_remaining}
-                                  {b.expiry_date ? ` · ${b.expiry_date.slice(0, 10)}` : ""})
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span className="text-xs text-ink-3">—</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2.5 text-ink-2">{l.stock}</td>
-                        <td className="px-3 py-2.5">
-                          <input
-                            type="number"
-                            min="1"
-                            step="any"
-                            value={l.qty}
-                            onChange={(e) =>
-                              setLines((prev) =>
-                                prev.map((x) =>
-                                  x.store_item_id === l.store_item_id
-                                    ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) }
-                                    : x,
-                                ),
-                              )
-                            }
-                            className="h-9 w-24 rounded-lg border border-line bg-bg px-2 text-[13px] text-ink outline-none focus:border-accent"
-                          />
-                        </td>
-                        <td className="px-3 py-2.5 text-center">
-                          <button
-                            type="button"
-                            onClick={() => setLines((prev) => prev.filter((x) => x.store_item_id !== l.store_item_id))}
-                            aria-label={`Remove ${l.name}`}
-                            className="rounded-lg p-1.5 text-danger hover:bg-danger-soft cursor-pointer"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </td>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-warn/30 bg-warn-soft/70 px-4 py-3 text-xs text-ink">
+                <input
+                  type="checkbox"
+                  checked={segregateFromSellable}
+                  onChange={(e) => setSegregateFromSellable(e.target.checked)}
+                  className="mt-0.5 cursor-pointer accent-amber-600"
+                />
+                <span>
+                  <strong className="font-semibold">Deduct from sellable stock immediately</strong> — posts an internal
+                  spoilage write-off against sellable on-hand stock (no supplier payable or debit note affected).
+                </span>
+              </label>
+
+              {/* Product Search + Table */}
+              <div className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xs">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-2" />
+                  <input
+                    value={productQuery}
+                    onChange={(e) => setProductQuery(e.target.value)}
+                    placeholder="Scan/Search Product by Code Or Name"
+                    className="h-10 w-full rounded-xl border border-line bg-bg pl-9 pr-3 text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent focus:bg-surface"
+                  />
+                  {productResults.length > 0 ? (
+                    <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-line bg-surface shadow-lg">
+                      {productResults.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => addProduct(p)}
+                          className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] hover:bg-accent-soft cursor-pointer"
+                        >
+                          <span>
+                            <span className="font-semibold text-ink">{p.name_override || p.name}</span>
+                            {p.sku ? <span className="ml-2 text-[11.5px] text-ink-2">{p.sku}</span> : null}
+                          </span>
+                          <span className="text-[12px] font-medium text-ink-2">
+                            Stock: {p.on_hand ?? p.stock ?? 0}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-[13px]">
+                    <thead>
+                      <tr className="border-b border-line bg-surface-muted/60 text-[12px] font-semibold text-ink">
+                        <th className="px-3 py-2.5">Product Name</th>
+                        <th className="w-48 px-3 py-2.5">Batch # (Optional)</th>
+                        <th className="w-28 px-3 py-2.5">Stock</th>
+                        <th className="w-32 px-3 py-2.5">Quantity</th>
+                        <th className="w-20 px-3 py-2.5 text-center">Action</th>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {!lines.length ? (
+                        <tr>
+                          <td colSpan={5} className="py-12 text-center text-ink-2">
+                            <Package className="mx-auto mb-2 h-8 w-8 text-ink-3" />
+                            Search and add spoiled or broken items above
+                          </td>
+                        </tr>
+                      ) : (
+                        lines.map((l) => (
+                          <tr key={l.store_item_id}>
+                            <td className="px-3 py-2.5 font-medium text-ink">
+                              {l.name}
+                              {l.sku ? <div className="text-[11px] text-ink-2">{l.sku}</div> : null}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {l.batches && l.batches.length > 0 ? (
+                                <select
+                                  value={l.batch_id || ""}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((x) =>
+                                        x.store_item_id === l.store_item_id
+                                          ? { ...x, batch_id: e.target.value }
+                                          : x,
+                                      ),
+                                    )
+                                  }
+                                  className="h-9 w-full rounded-lg border border-line bg-bg px-2 text-xs text-ink outline-none focus:border-accent"
+                                >
+                                  <option value="">Auto / None</option>
+                                  {l.batches.map((b) => (
+                                    <option key={b.id} value={b.id}>
+                                      {b.batch_number} ({b.qty_remaining}
+                                      {b.expiry_date ? ` · ${b.expiry_date.slice(0, 10)}` : ""})
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="text-xs text-ink-3">—</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-ink-2">{l.stock}</td>
+                            <td className="px-3 py-2.5">
+                              <input
+                                type="number"
+                                min="1"
+                                step="any"
+                                value={l.qty}
+                                onChange={(e) =>
+                                  setLines((prev) =>
+                                    prev.map((x) =>
+                                      x.store_item_id === l.store_item_id
+                                        ? { ...x, qty: Math.max(1, Number(e.target.value) || 1) }
+                                        : x,
+                                    ),
+                                  )
+                                }
+                                className="h-9 w-24 rounded-lg border border-line bg-bg px-2 text-[13px] text-ink outline-none focus:border-accent"
+                              />
+                            </td>
+                            <td className="px-3 py-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setLines((prev) => prev.filter((x) => x.store_item_id !== l.store_item_id))}
+                                aria-label={`Remove ${l.name}`}
+                                className="rounded-lg p-1.5 text-danger hover:bg-danger-soft cursor-pointer"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* Note + Submit/Cancel */}
           <div className="rounded-2xl border border-line bg-surface p-5 shadow-2xs">
             <label className="block text-[12px] font-semibold text-ink">
-              Note
+              Reason / Note
               <textarea
                 rows={3}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="A few words describing the damage or transit issue..."
+                placeholder={
+                  studioMode === "po_return"
+                    ? "Describe transit breakage, short shelf life, or packaging defects for supplier claim..."
+                    : "Describe shop-floor breakage, leakage, or spoilage reason..."
+                }
                 className="mt-1 w-full rounded-xl border border-line bg-bg p-3 text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent"
               />
             </label>
@@ -814,7 +1532,11 @@ export function DamagesWorkspace({
               disabled={saving}
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-6 text-[13px] font-semibold text-accent-ink hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
             >
-              {saving ? "Submitting..." : "Submit"}
+              {saving
+                ? "Submitting..."
+                : studioMode === "po_return"
+                  ? "Submit PO Damage Claim"
+                  : "Record In-Store Spoilage"}
             </button>
             <button
               type="button"
@@ -1020,6 +1742,29 @@ export function DamagesWorkspace({
                             <span className="font-semibold text-accent">{claimNumber}</span>
                             {d.debit_note_number ? (
                               <div className="text-[11px] font-mono text-ink-2">{d.debit_note_number}</div>
+                            ) : null}
+                            {d.po_number || d.grn_number ? (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {d.po_number ? (
+                                  d.purchase_order_id ? (
+                                    <Link
+                                      href={`/purchases/${d.purchase_order_id}`}
+                                      className="inline-flex items-center rounded-md border border-accent/25 bg-accent-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent hover:underline"
+                                    >
+                                      {d.po_number}
+                                    </Link>
+                                  ) : (
+                                    <span className="inline-flex items-center rounded-md border border-accent/25 bg-accent-soft px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent">
+                                      {d.po_number}
+                                    </span>
+                                  )
+                                ) : null}
+                                {d.grn_number ? (
+                                  <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                    {d.grn_number}
+                                  </span>
+                                ) : null}
+                              </div>
                             ) : null}
                           </td>
                           <td className="px-4 py-3 font-medium text-ink">

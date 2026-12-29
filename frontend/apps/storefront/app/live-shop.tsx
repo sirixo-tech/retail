@@ -125,6 +125,7 @@ import { StorefrontAuthGateModal } from "./components/checkout/storefront-auth-g
 import { StorefrontPaymentOptions } from "./components/checkout/storefront-payment-options";
 import { StorefrontPaymentProcessing } from "./components/checkout/storefront-payment-processing";
 import { StorefrontPaymentFailed } from "./components/checkout/storefront-payment-failed";
+import { CodCountdownModal } from "./components/checkout/cod-countdown-modal";
 import {
   authHeaders,
   cancelUnpaidOrderPayment,
@@ -697,6 +698,12 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     return () => window.removeEventListener("selfx:cart-landed", onCartLanded);
   }, []);
   const [paymentErrorMsg, setPaymentErrorMsg] = useState<string | null>(null);
+  const [codCountdownPending, setCodCountdownPending] = useState<{
+    formattedTotal: string;
+    addressLabel: string;
+    addressPreview: string;
+    itemCount: number;
+  } | null>(null);
   const [paymentProcessingState, setPaymentProcessingState] = useState<{
     orderId: string;
     orderNumber: string;
@@ -3458,7 +3465,10 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
   };
 
   // Unified Secure Checkout Action (Idempotency-Key + DB Address / Guest + Strictly Enabled Real Gateways)
-  const handleUnifiedPay = async (method: PaymentMethodKey) => {
+  const handleUnifiedPay = async (
+    method: PaymentMethodKey,
+    options?: { skipCodCountdown?: boolean },
+  ) => {
     if (!openNow) {
       const closedNotice = [
         storeClosedMessage || "This store is currently closed for online orders.",
@@ -3502,6 +3512,18 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
       setMessage(errMsg, "error");
       return;
     }
+    if (cartQuote?.meets_min_order === false && (cartQuote.min_order_paise ?? 0) > 0) {
+      setPaymentErrorMsg(
+        `Minimum order amount is ${formatPaise(cartQuote.min_order_paise, currencySymbol)}.`,
+      );
+      return;
+    }
+    if (cartQuote?.exceeds_max_order === true && (cartQuote.max_order_paise ?? 0) > 0) {
+      setPaymentErrorMsg(
+        `Order total exceeds the maximum allowed online order of ${formatPaise(cartQuote.max_order_paise, currencySymbol)}.`,
+      );
+      return;
+    }
     const quoteGiftCardDiscountPaise = giftCardsEnabled
       ? (effectiveCartQuote?.gift_card_discount_paise ?? 0)
       : 0;
@@ -3521,6 +3543,36 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     if (!isGiftCardZeroPayable && !enabledRealGateways.includes(method)) {
       setPaymentErrorMsg("This payment method is currently unavailable.");
       return;
+    }
+    if (method === "cod" && !isGiftCardZeroPayable) {
+      if (cartQuote?.cod_eligible === false) {
+        setPaymentErrorMsg(
+          cartQuote.cod_reason ||
+            "Cash on Delivery is not available for this order total. Please pay online.",
+        );
+        return;
+      }
+      const codCfg = gatewayConfigs?.cod || {};
+      const codMinPaise =
+        cartQuote?.cod_min_order_paise ??
+        Math.max(0, Math.round(Number(codCfg?.min_order_rupees ?? 0) * 100));
+      const codMaxPaise =
+        cartQuote?.cod_max_order_paise ??
+        Math.max(0, Math.round(Number(codCfg?.max_order_rupees ?? 0) * 100));
+      const quoteSubtotalPaise = cartQuote?.subtotal_paise ?? grossSubtotalPaise;
+      const quoteGrandPaise = cartQuote?.grand_total_paise ?? grandTotalPaise;
+      if (codMinPaise > 0 && quoteSubtotalPaise < codMinPaise) {
+        setPaymentErrorMsg(
+          `Cash on Delivery requires a minimum order of ${formatPaise(codMinPaise, currencySymbol)}.`,
+        );
+        return;
+      }
+      if (codMaxPaise > 0 && quoteGrandPaise > codMaxPaise) {
+        setPaymentErrorMsg(
+          `Cash on Delivery is available only for orders up to ${formatPaise(codMaxPaise, currencySymbol)}. Please pay online.`,
+        );
+        return;
+      }
     }
     const lines = Object.entries(qty)
       .filter(([, count]) => count > 0)
@@ -3566,6 +3618,27 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
     }
     if (!chosenAddress.trim()) {
       setPaymentErrorMsg("Please select or enter a delivery address.");
+      return;
+    }
+
+    if (method === "cod" && !isGiftCardZeroPayable && !options?.skipCodCountdown) {
+      if (submittingOrder || codCountdownPending) return;
+      setPaymentErrorMsg(null);
+      setMessage(null);
+      const addressLabel = isSignedInOrder
+        ? activeDbAddress?.label || "Delivery Address"
+        : guestDetails?.name || "Guest Delivery";
+      const addressPreview = isSignedInOrder
+        ? activeDbAddress?.full_address || chosenAddress
+        : [guestDetails?.address, guestDetails?.landmark, guestDetails?.city, guestDetails?.pincode]
+            .filter(Boolean)
+            .join(", ") || chosenAddress;
+      setCodCountdownPending({
+        formattedTotal: formatPaise(payableTotalPaise, currencySymbol),
+        addressLabel,
+        addressPreview,
+        itemCount: effectiveCartQuote?.item_count ?? totalItemsCount,
+      });
       return;
     }
 
@@ -5900,11 +5973,13 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           submitting={submittingOrder}
           errorMessage={paymentErrorMsg}
           onBack={() => {
+            setCodCountdownPending(null);
             setPaymentScreenOpen(false);
             setPaymentErrorMsg(null);
             setCartDrawerOpen(true);
           }}
           onCancelPayment={() => {
+            setCodCountdownPending(null);
             setPaymentScreenOpen(false);
             setPaymentErrorMsg(null);
             setPaymentFailedState({
@@ -5916,6 +5991,25 @@ export function LiveShop({ initialSlug = "" }: { initialSlug?: string } = {}) {
           onPay={(method) => void handleUnifiedPay(method)}
         />
       )}
+
+      {/* 5-Second Cancelable Cash on Delivery Confirmation Countdown */}
+      <CodCountdownModal
+        open={Boolean(codCountdownPending)}
+        palette={unifiedPalette}
+        storeName={displayStoreName}
+        formattedTotal={codCountdownPending?.formattedTotal ?? formatPaise(0, currencySymbol)}
+        addressLabel={codCountdownPending?.addressLabel}
+        addressPreview={codCountdownPending?.addressPreview ?? ""}
+        itemCount={codCountdownPending?.itemCount}
+        onCancel={() => {
+          setCodCountdownPending(null);
+          setMessage("COD order cancelled before placing", "info");
+        }}
+        onComplete={() => {
+          setCodCountdownPending(null);
+          void handleUnifiedPay("cod", { skipCodCountdown: true });
+        }}
+      />
 
       {/* Payment Processing Full-Screen Animated Overlay (Reference Image 5) */}
       {paymentProcessingState && !orderConfirmed && (

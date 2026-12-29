@@ -58,6 +58,9 @@ class ServiceEdgesTest extends TestCase
             'lines' => [['store_item_id' => $itemId, 'qty' => 1]],
         ])->assertCreated();
         $this->getJson('/api/v1/notifications')->assertOk()
+            ->assertJsonPath('data.0.status', 'unread')
+            ->assertJsonPath('data.0.channel', 'in_app');
+        $this->getJson('/api/v1/notifications?channel=sms')->assertOk()
             ->assertJsonPath('data.0.status', 'not_configured')
             ->assertJsonPath('data.0.channel', 'sms');
 

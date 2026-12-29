@@ -19,8 +19,12 @@ class RecordApiResponse
             return $response;
         }
 
-        // Skip public binary asset downloads so installer/media streaming never bloats api_request_logs.
-        if ($request->is('api/v1/public/asset/*')) {
+        // Skip public binary asset downloads and SSE realtime streams so streaming never touches api_request_logs.
+        if (
+            $request->is('api/v1/public/asset/*') ||
+            $request->is('api/v1/realtime/stream') ||
+            $request->is('api/v1/public/orders/*/stream')
+        ) {
             return $response;
         }
 

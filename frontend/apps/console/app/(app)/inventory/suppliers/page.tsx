@@ -3,12 +3,16 @@
 import { formatInr } from "@selfx/types";
 import { Button, PageHeader, StatusBadge, notify } from "@selfx/ui";
 import {
+  AlertTriangle,
+  ArrowUpRight,
   Building2,
   ChevronDown,
   ChevronUp,
+  CreditCard,
   Eye,
   EyeOff,
   FileText,
+  IndianRupee,
   KeyRound,
   LayoutDashboard,
   Mail,
@@ -20,10 +24,12 @@ import {
   Shield,
   ShoppingBag,
   Trash2,
+  Wallet,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 import { SupplierPermissionsModal } from "../../suppliers/supplier-permissions-modal";
 
 interface SupplierRow {
@@ -47,7 +53,27 @@ interface SupplierRow {
   onboarding_status?: string | null;
   purchases_count?: number;
   total_amount_paise?: number;
+  paid_paise?: number;
   due_paise?: number;
+  payable_due_paise?: number;
+}
+
+type PayoutMode = "upi" | "neft" | "rtgs" | "imps" | "bank_transfer" | "cash" | "cheque";
+
+const ELECTRONIC_PAYOUT_MODES: ReadonlySet<PayoutMode> = new Set([
+  "upi",
+  "neft",
+  "rtgs",
+  "imps",
+  "bank_transfer",
+]);
+
+function getSupplierDuePaise(s: SupplierRow): number {
+  return Math.max(0, Number(s.payable_due_paise ?? s.due_paise ?? 0));
+}
+
+function getSupplierPaidPaise(s: SupplierRow): number {
+  return Math.max(0, Number(s.paid_paise ?? 0));
 }
 
 function getCsrfToken(): string {
@@ -63,8 +89,20 @@ function getCsrfToken(): string {
 export default function InventorySuppliersPage() {
   const [suppliers, setSuppliers] = useState<SupplierRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<"directory" | "payables">("directory");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [payablesSearch, setPayablesSearch] = useState("");
+
+  // Record Bank Payout modal state
+  const [payoutSupplier, setPayoutSupplier] = useState<SupplierRow | null>(null);
+  const [payoutAmountRupees, setPayoutAmountRupees] = useState("");
+  const [payoutMode, setPayoutMode] = useState<PayoutMode>("upi");
+  const [payoutUtr, setPayoutUtr] = useState("");
+  const [payoutFromAccount, setPayoutFromAccount] = useState("");
+  const [payoutNotes, setPayoutNotes] = useState("");
+  const [payoutUtrError, setPayoutUtrError] = useState<string | null>(null);
+  const [payoutSaving, setPayoutSaving] = useState(false);
 
   // Add / Edit Supplier modal (Image 10 + Q1 Default-ON Mandatory Portal Login)
   const [modalOpen, setModalOpen] = useState(false);
@@ -97,43 +135,158 @@ export default function InventorySuppliersPage() {
   const [deleteTarget, setDeleteTarget] = useState<SupplierRow | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const loadSuppliers = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (new URLSearchParams(window.location.search).get("tab") === "payables") {
+      setActiveTab("payables");
+    }
+  }, []);
+
+  const loadSuppliers = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/v1/suppliers", {
         credentials: "include",
         headers: { Accept: "application/json" },
       });
       if (!res.ok) {
-        notify.error("Could not load suppliers.");
+        if (!silent) notify.error("Could not load suppliers.");
         return;
       }
       const json = (await res.json()) as { data?: SupplierRow[] };
       setSuppliers(Array.isArray(json.data) ? json.data : []);
     } catch {
-      notify.error("Network error while loading suppliers.");
+      if (!silent) notify.error("Network error while loading suppliers.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadSuppliers();
+    void loadSuppliers(false);
   }, [loadSuppliers]);
+
+  useRealtimeTopic(
+    ["po.updated", "quotation.updated"],
+    () => {
+      void loadSuppliers(true);
+    },
+    { debounceMs: 250 },
+  );
 
   const counts = useMemo(() => {
     let activeCount = 0;
     let inactiveCount = 0;
     let portalCount = 0;
     let totalDuePaise = 0;
+    let totalPaidPaise = 0;
+    let dueSuppliersCount = 0;
     for (const s of suppliers) {
       if ((s.status || "active") === "inactive") inactiveCount++;
       else activeCount++;
       if (s.has_login) portalCount++;
-      totalDuePaise += Number(s.due_paise || 0);
+      const due = getSupplierDuePaise(s);
+      totalDuePaise += due;
+      totalPaidPaise += getSupplierPaidPaise(s);
+      if (due > 0) dueSuppliersCount++;
     }
-    return { total: suppliers.length, activeCount, inactiveCount, portalCount, totalDuePaise };
+    return {
+      total: suppliers.length,
+      activeCount,
+      inactiveCount,
+      portalCount,
+      totalDuePaise,
+      totalPaidPaise,
+      dueSuppliersCount,
+    };
   }, [suppliers]);
+
+  const dueSuppliers = useMemo(() => {
+    const q = payablesSearch.trim().toLowerCase();
+    return suppliers
+      .filter((s) => {
+        if (getSupplierDuePaise(s) <= 0) return false;
+        if (!q) return true;
+        return `${s.name} ${s.supplier_code ?? ""} ${s.phone ?? ""} ${s.email ?? ""} ${s.gstin ?? ""}`
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => getSupplierDuePaise(b) - getSupplierDuePaise(a));
+  }, [suppliers, payablesSearch]);
+
+  function openPayoutModal(s: SupplierRow) {
+    const due = getSupplierDuePaise(s);
+    setPayoutSupplier(s);
+    setPayoutAmountRupees((due / 100).toFixed(2));
+    const defaultMode: PayoutMode = s.upi_id
+      ? "upi"
+      : s.bank_configured
+        ? "neft"
+        : "cash";
+    setPayoutMode(defaultMode);
+    setPayoutUtr("");
+    setPayoutFromAccount("");
+    setPayoutNotes("");
+    setPayoutUtrError(null);
+  }
+
+  async function submitBankPayout(e: FormEvent) {
+    e.preventDefault();
+    if (!payoutSupplier) return;
+
+    const due = getSupplierDuePaise(payoutSupplier);
+    const amountPaise = Math.round((Number(payoutAmountRupees) || 0) * 100);
+    if (amountPaise < 1) {
+      notify.error("Enter a valid payout amount greater than ₹0.");
+      return;
+    }
+    if (amountPaise > due) {
+      notify.error(`Payout cannot exceed payable balance of ${formatInr(due)}.`);
+      return;
+    }
+
+    const isElectronic = ELECTRONIC_PAYOUT_MODES.has(payoutMode);
+    if (isElectronic && !payoutUtr.trim()) {
+      const msg = "UTR / Transaction Reference is required for electronic payouts.";
+      setPayoutUtrError(msg);
+      notify.error(msg);
+      return;
+    }
+    setPayoutUtrError(null);
+
+    setPayoutSaving(true);
+    try {
+      await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const res = await fetch(`/api/v1/suppliers/${encodeURIComponent(payoutSupplier.id)}/payments`, {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-XSRF-TOKEN": getCsrfToken(),
+        },
+        body: JSON.stringify({
+          amount_paise: amountPaise,
+          payment_mode: payoutMode,
+          utr_reference: payoutUtr.trim() || null,
+          paid_from_account: payoutFromAccount.trim() || null,
+          notes: payoutNotes.trim() || null,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        notify.error(json?.error?.message || json?.message || "Could not record supplier payout.");
+        return;
+      }
+      notify.ok(`Recorded ${formatInr(amountPaise)} payout to ${payoutSupplier.name}.`);
+      setPayoutSupplier(null);
+      await loadSuppliers(true);
+    } catch {
+      notify.error("Network error while recording supplier payout.");
+    } finally {
+      setPayoutSaving(false);
+    }
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -343,13 +496,48 @@ export default function InventorySuppliersPage() {
         }
       />
 
-      {/* Retailer Supplier Workspace Tabs (Q5: Directory | Supplier Dashboard | Supplier Orders | Quotations) */}
+      {/* Retailer Supplier Workspace Tabs (Suppliers Directory | Payables & Payouts + Quick Links) */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface p-2 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-xs font-semibold text-accent-ink shadow-2xs">
+        <div role="tablist" aria-label="Supplier workspace tabs" className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "directory"}
+            onClick={() => setActiveTab("directory")}
+            className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition ${
+              activeTab === "directory"
+                ? "bg-accent text-accent-ink shadow-2xs"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
+          >
             <Building2 className="h-3.5 w-3.5" />
-            Directory
-          </span>
+            Suppliers Directory
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "payables"}
+            onClick={() => setActiveTab("payables")}
+            className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold transition ${
+              activeTab === "payables"
+                ? "bg-accent text-accent-ink shadow-2xs"
+                : "text-muted hover:bg-surface-muted hover:text-ink"
+            }`}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            <span>Payables &amp; Payouts</span>
+            {counts.dueSuppliersCount > 0 ? (
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[10.5px] tabular-nums ${
+                  activeTab === "payables"
+                    ? "bg-white/20 text-accent-ink"
+                    : "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                }`}
+              >
+                {counts.dueSuppliersCount}
+              </span>
+            ) : null}
+          </button>
           <Link
             href="/suppliers/dashboard"
             className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold text-muted transition hover:bg-surface-muted hover:text-ink"
@@ -377,8 +565,181 @@ export default function InventorySuppliersPage() {
         </span>
       </div>
 
-      {/* Suppliers Table Card */}
-      <div className="rounded-2xl border border-line bg-surface shadow-2xs">
+      {activeTab === "payables" ? (
+        <div className="space-y-4">
+          {/* KPI Summary Strip */}
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-300">
+                  <IndianRupee className="h-4.5 w-4.5" />
+                </span>
+                <span className="text-xs font-semibold text-muted">Total Outstanding Payables</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-ink">
+                {formatInr(counts.totalDuePaise)}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-muted">
+                {counts.totalDuePaise > 0 ? "Pending settlement across suppliers" : "All supplier payables settled"}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-300">
+                  <Building2 className="h-4.5 w-4.5" />
+                </span>
+                <span className="text-xs font-semibold text-muted">Suppliers With Due Balance</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-ink">
+                {counts.dueSuppliersCount}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-muted">
+                of {counts.total} registered vendor{counts.total === 1 ? "" : "s"}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-line bg-surface p-4 shadow-2xs">
+              <div className="flex items-center gap-2.5">
+                <span className="grid size-9 place-items-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-300">
+                  <CreditCard className="h-4.5 w-4.5" />
+                </span>
+                <span className="text-xs font-semibold text-muted">Total Paid All-Time</span>
+              </div>
+              <p className="mt-2.5 text-2xl font-bold tracking-tight tabular-nums text-ink">
+                {formatInr(counts.totalPaidPaise)}
+              </p>
+              <p className="mt-0.5 text-[11.5px] text-muted">Cumulative settled supplier payouts</p>
+            </div>
+          </div>
+
+          {/* Filtered Payables Table */}
+          <div className="rounded-2xl border border-line bg-surface shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
+              <div>
+                <h2 className="text-sm font-bold text-ink">Suppliers With Outstanding Payables</h2>
+                <p className="text-xs text-muted">
+                  Record UPI, NEFT, RTGS, IMPS, cash, or cheque payouts directly against supplier ledgers.
+                </p>
+              </div>
+              <div className="relative min-w-[240px] max-w-sm flex-1 sm:flex-none">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={payablesSearch}
+                  onChange={(e) => setPayablesSearch(e.target.value)}
+                  placeholder="Filter payable suppliers..."
+                  className="h-9.5 w-full rounded-xl border border-line bg-bg pl-9 pr-3 text-xs text-ink outline-none focus:border-accent"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-line bg-surface-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    <th className="px-4 py-3">Supplier</th>
+                    <th className="px-4 py-3">Bank / UPI Details</th>
+                    <th className="px-4 py-3 text-right">Total Billed</th>
+                    <th className="px-4 py-3 text-right">Paid All-Time</th>
+                    <th className="px-4 py-3 text-right">Outstanding Due</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-muted">
+                        Loading payables...
+                      </td>
+                    </tr>
+                  ) : dueSuppliers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-14 text-center">
+                        <Wallet className="mx-auto mb-2 h-8 w-8 text-emerald-500/70" />
+                        <p className="text-sm font-semibold text-ink">No outstanding supplier payables</p>
+                        <p className="mt-1 text-xs text-muted">
+                          {payablesSearch.trim()
+                            ? "No suppliers with due balance match your search."
+                            : "All supplier balances are settled."}
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    dueSuppliers.map((s) => {
+                      const due = getSupplierDuePaise(s);
+                      const paid = getSupplierPaidPaise(s);
+                      const hasElectronic = Boolean(s.bank_configured || s.upi_id);
+                      return (
+                        <tr key={s.id} className="transition hover:bg-surface-muted/35">
+                          <td className="px-4 py-3.5">
+                            <Link
+                              href={`/suppliers/${s.id}`}
+                              className="text-[13px] font-semibold text-ink hover:text-accent"
+                            >
+                              {s.name}
+                            </Link>
+                            <p className="font-mono text-[11px] text-muted">
+                              {s.supplier_code || "SUP"} · {s.purchases_count ?? 0} POs
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            {hasElectronic ? (
+                              <div className="space-y-0.5 text-[11.5px]">
+                                {s.bank_configured ? (
+                                  <p className="font-mono text-ink">
+                                    A/c ••{(s.bank_account_number || "").slice(-4)} · {s.bank_ifsc}
+                                  </p>
+                                ) : null}
+                                {s.upi_id ? <p className="text-muted">UPI: {s.upi_id}</p> : null}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">
+                                <AlertTriangle className="h-3 w-3" />
+                                Cash/Cheque only (Add bank/UPI)
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-medium tabular-nums text-ink">
+                            {formatInr(Number(s.total_amount_paise || 0))}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-medium tabular-nums text-ok">
+                            {formatInr(paid)}
+                          </td>
+                          <td className="px-4 py-3.5 text-right text-[13px] font-bold tabular-nums text-danger">
+                            {formatInr(due)}
+                          </td>
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="inline-flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => openPayoutModal(s)}
+                                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[12px] font-semibold text-white transition hover:bg-emerald-700"
+                              >
+                                <Wallet className="h-3.5 w-3.5" />
+                                Pay Now
+                              </button>
+                              <Link
+                                href={`/suppliers/${s.id}`}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink hover:bg-surface-muted"
+                              >
+                                Ledger
+                                <ArrowUpRight className="h-3.5 w-3.5 text-muted" />
+                              </Link>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Suppliers Table Card */
+        <div className="rounded-2xl border border-line bg-surface shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
           <div className="relative min-w-[240px] flex-1 max-w-sm">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
@@ -496,10 +857,10 @@ export default function InventorySuppliersPage() {
                         <p className="font-semibold tabular-nums text-ink">{s.purchases_count ?? 0} POs</p>
                         <p
                           className={`text-[11px] font-semibold tabular-nums ${
-                            (s.due_paise || 0) > 0 ? "text-rose-600 dark:text-rose-400" : "text-muted"
+                            getSupplierDuePaise(s) > 0 ? "text-rose-600 dark:text-rose-400" : "text-muted"
                           }`}
                         >
-                          Due {formatInr(Number(s.due_paise || 0))}
+                          Due {formatInr(getSupplierDuePaise(s))}
                         </p>
                       </td>
                       <td className="px-4 py-3">
@@ -507,6 +868,18 @@ export default function InventorySuppliersPage() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
+                          {getSupplierDuePaise(s) > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => openPayoutModal(s)}
+                              title={`Record payout to ${s.name} (Due ${formatInr(getSupplierDuePaise(s))})`}
+                              aria-label={`Pay ${s.name}`}
+                              className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11.5px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <IndianRupee className="h-3.5 w-3.5" />
+                              Pay
+                            </button>
+                          ) : null}
                           <Link
                             href={`/suppliers/${s.id}`}
                             title="View supplier ledger, POs & KYC"
@@ -552,6 +925,7 @@ export default function InventorySuppliersPage() {
           </table>
         </div>
       </div>
+      )}
 
       {/* SIMPLE ADD / EDIT SUPPLIER MODAL (Image 10 layout + Mandatory Portal Login) */}
       {modalOpen ? (
@@ -880,6 +1254,186 @@ export default function InventorySuppliersPage() {
               <Button type="submit" disabled={saving}>
                 {saving ? "Saving..." : "Save"}
               </Button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Record Bank Payout Modal */}
+      {payoutSupplier ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          onClick={() => setPayoutSupplier(null)}
+        >
+          <form
+            onSubmit={(e) => void submitBankPayout(e)}
+            onClick={(e) => e.stopPropagation()}
+            noValidate
+            className="w-full max-w-md space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-line pb-3.5">
+              <div className="flex items-center gap-3">
+                <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                  <Wallet className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-[15.5px] font-bold text-ink">Record Bank Payout</h2>
+                  <p className="text-xs text-muted">
+                    {payoutSupplier.name} · Payable Due:{" "}
+                    <strong className="text-danger">{formatInr(getSupplierDuePaise(payoutSupplier))}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close payout modal"
+                onClick={() => setPayoutSupplier(null)}
+                className="cursor-pointer rounded-lg p-1 text-muted hover:bg-surface-muted hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Bank/UPI verification callout for electronic payouts */}
+            {ELECTRONIC_PAYOUT_MODES.has(payoutMode) &&
+            !payoutSupplier.bank_configured &&
+            !(payoutMode === "upi" && payoutSupplier.upi_id) ? (
+              <div className="flex items-start gap-2 rounded-xl border border-warn/40 bg-warn-soft p-3 text-[11.5px] text-ink">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Bank / UPI details not saved on supplier profile</p>
+                  <p className="text-ink-2">
+                    Electronic transfers require supplier bank account &amp; IFSC (or UPI ID). You can add details first or record as Cash / Cheque.
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sup = payoutSupplier;
+                        setPayoutSupplier(null);
+                        openEditModal(sup);
+                        setShowAdvanced(true);
+                      }}
+                      className="cursor-pointer rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-ink"
+                    >
+                      Add Bank / UPI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayoutMode("cash");
+                        setPayoutUtrError(null);
+                      }}
+                      className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink"
+                    >
+                      Switch to Cash
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-ink">
+                Amount (₹) <span className="text-danger">*</span>
+                <input
+                  type="number"
+                  required
+                  min="0.01"
+                  max={(getSupplierDuePaise(payoutSupplier) / 100).toFixed(2)}
+                  step="0.01"
+                  value={payoutAmountRupees}
+                  onChange={(e) => setPayoutAmountRupees(e.target.value)}
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-sm font-semibold tabular-nums text-ink outline-none focus:border-accent"
+                />
+              </label>
+
+              <label className="block text-xs font-semibold text-ink">
+                Payment Mode <span className="text-danger">*</span>
+                <select
+                  value={payoutMode}
+                  onChange={(e) => {
+                    const next = e.target.value as PayoutMode;
+                    setPayoutMode(next);
+                    if (!ELECTRONIC_PAYOUT_MODES.has(next)) setPayoutUtrError(null);
+                  }}
+                  className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                >
+                  <option value="upi">UPI</option>
+                  <option value="neft">NEFT</option>
+                  <option value="rtgs">RTGS</option>
+                  <option value="imps">IMPS</option>
+                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="cash">Cash</option>
+                  <option value="cheque">Cheque</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="block text-xs font-semibold text-ink">
+              UTR / Reference{" "}
+              {ELECTRONIC_PAYOUT_MODES.has(payoutMode) ? (
+                <span className="text-danger">* (Mandatory)</span>
+              ) : (
+                <span className="font-normal text-muted">(Optional)</span>
+              )}
+              <input
+                type="text"
+                required={ELECTRONIC_PAYOUT_MODES.has(payoutMode)}
+                aria-invalid={Boolean(payoutUtrError)}
+                value={payoutUtr}
+                onChange={(e) => {
+                  setPayoutUtr(e.target.value);
+                  if (e.target.value.trim()) setPayoutUtrError(null);
+                }}
+                placeholder={
+                  ELECTRONIC_PAYOUT_MODES.has(payoutMode)
+                    ? "e.g. UTR412890123456"
+                    : "Cheque # or receipt number"
+                }
+                className={`mt-1 h-10 w-full rounded-xl border bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent ${
+                  payoutUtrError ? "border-danger" : "border-line"
+                }`}
+              />
+              {payoutUtrError ? (
+                <span className="mt-1 block text-[11px] font-medium text-danger">{payoutUtrError}</span>
+              ) : null}
+            </label>
+
+            <label className="block text-xs font-semibold text-ink">
+              Paid From Account (Optional)
+              <input
+                type="text"
+                value={payoutFromAccount}
+                onChange={(e) => setPayoutFromAccount(e.target.value)}
+                placeholder="e.g. HDFC Current A/c ••4421"
+                className="mt-1 h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+
+            <label className="block text-xs font-semibold text-ink">
+              Notes (Optional)
+              <textarea
+                rows={2}
+                value={payoutNotes}
+                onChange={(e) => setPayoutNotes(e.target.value)}
+                placeholder="Settlement notes or batch reference..."
+                className="mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 text-xs text-ink outline-none focus:border-accent"
+              />
+            </label>
+
+            <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
+              <Button type="button" variant="secondary" onClick={() => setPayoutSupplier(null)}>
+                Cancel
+              </Button>
+              <button
+                type="submit"
+                disabled={payoutSaving}
+                className="inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                {payoutSaving ? "Recording..." : "Record Payout"}
+              </button>
             </div>
           </form>
         </div>

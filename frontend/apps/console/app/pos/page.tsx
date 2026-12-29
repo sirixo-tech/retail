@@ -66,7 +66,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { escHtml, printThermalReceipt, ReceiptData, ReceiptModal } from "../../components/receipt-modal";
 import { PinVerificationModal } from "./components/pin-verification-modal";
 import { PosPickerDrawer } from "./components/picker-drawer";
@@ -87,6 +87,7 @@ import {
   paperWidthToPrintCss,
   type PaperWidthMm,
 } from "../lib/shared-receipt-renderer";
+import { useRealtimeTopic } from "../lib/use-realtime-sse";
 import { useSmartPoll } from "../lib/use-smart-poll";
 import {
   type ScaleSerialConfig,
@@ -655,6 +656,192 @@ function PosScreen() {
     }
   }
 
+  const applyPosItemsPayload = useCallback(
+    (
+      rows: {
+        id: string;
+        name: string;
+        sku: string;
+        selling_price_paise: number;
+        mrp_paise?: number | null;
+        cost_paise?: number | null;
+        category?: string | null;
+        category_id?: string | null;
+        brand?: string | null;
+        on_hand?: string | number;
+        reserved?: string | number;
+        available?: string | number | null;
+        image?: string | null;
+        track_stock?: boolean;
+        is_available?: boolean;
+        in_stock?: boolean;
+        is_popular?: boolean;
+        variant_group_id?: string | null;
+        variant_label?: string | null;
+        variant_parent_name?: string | null;
+        gst_bps?: number | null;
+        effective_gst_bps?: number | null;
+        cess_bps?: number | null;
+        effective_cess_bps?: number | null;
+        hsn_code?: string | null;
+        batches?: ItemBatch[] | null;
+        details?: {
+          sold_by?: string;
+          plu?: string;
+          predefined_barcode?: string;
+          min_weight_kg?: number;
+          max_weight_kg?: number;
+          is_popular?: boolean;
+          featured?: boolean;
+          wholesale_paise?: number | null;
+          min_price_paise?: number | null;
+        } | null;
+      }[],
+    ) => {
+      if (rows.length === 0) {
+        setCatalog([]);
+        setCategories([]);
+        setBrands([]);
+        setCategory("all");
+        setBrand("all");
+        void cacheCatalogLocally([]);
+        return;
+      }
+
+      const nextTaxMeta: Record<string, ItemTaxMeta> = {};
+      for (const rawItem of rows) {
+        const resolvedGst =
+          rawItem.effective_gst_bps != null && Number.isFinite(Number(rawItem.effective_gst_bps))
+            ? Math.max(0, Math.round(Number(rawItem.effective_gst_bps)))
+            : rawItem.gst_bps != null && Number.isFinite(Number(rawItem.gst_bps))
+              ? Math.max(0, Math.round(Number(rawItem.gst_bps)))
+              : null;
+        const resolvedCess =
+          rawItem.effective_cess_bps != null && Number.isFinite(Number(rawItem.effective_cess_bps))
+            ? Math.max(0, Math.round(Number(rawItem.effective_cess_bps)))
+            : rawItem.cess_bps != null && Number.isFinite(Number(rawItem.cess_bps))
+              ? Math.max(0, Math.round(Number(rawItem.cess_bps)))
+              : 0;
+        nextTaxMeta[rawItem.id] = {
+          gst_bps: resolvedGst,
+          cess_bps: resolvedCess,
+          hsn: rawItem.hsn_code ?? null,
+        };
+      }
+      setItemTaxMeta(nextTaxMeta);
+      try {
+        window.localStorage.setItem(POS_ITEM_TAX_META_KEY, JSON.stringify(nextTaxMeta));
+      } catch {
+        // Ignore quota errors
+      }
+
+      const mapped: Item[] = rows.map((item) => {
+        const onHandNum = Number(item.on_hand ?? 0);
+        const reservedNum = Number(item.reserved ?? 0);
+        const effectiveAvailable =
+          item.available != null
+            ? Number(item.available)
+            : Math.max(0, onHandNum - reservedNum);
+        const trackStock = item.track_stock !== false;
+        const isOos =
+          item.is_available === false ||
+          item.in_stock === false ||
+          (trackStock && effectiveAvailable <= 0.0001);
+        const activeBatches: ItemBatch[] = Array.isArray(item.batches)
+          ? item.batches
+              .filter((b) => (b.status ?? "active") === "active" && Number(b.qty_remaining ?? 0) > 0)
+              .map((b) => ({
+                id: b.id,
+                batch_number: b.batch_number,
+                manufacturing_date: b.manufacturing_date ?? null,
+                expiry_date: b.expiry_date ?? null,
+                qty_remaining: Number(b.qty_remaining ?? 0),
+                cost_paise: b.cost_paise,
+                markdown_price_paise: b.markdown_price_paise ?? null,
+                markdown_pct: b.markdown_pct ?? null,
+                status: b.status ?? "active",
+              }))
+          : [];
+        return {
+          id: item.id,
+          name: item.name,
+          sku: item.sku,
+          paise: item.selling_price_paise,
+          category: item.category,
+          categoryId: item.category_id,
+          brand: item.brand,
+          image: item.image,
+          onHand: onHandNum,
+          reserved: reservedNum,
+          available: effectiveAvailable,
+          trackStock,
+          isAvailable: !isOos,
+          isPopular: Boolean(item.is_popular || item.details?.is_popular || item.details?.featured),
+          batchNumber: activeBatches[0]?.batch_number ?? null,
+          expiresOn: activeBatches[0]?.expiry_date ?? null,
+          batches: activeBatches,
+          variant_group_id: item.variant_group_id ?? null,
+          variant_label: item.variant_label ?? null,
+          variant_parent_name: item.variant_parent_name ?? null,
+          soldBy: (item.details?.sold_by === "weight" ? "weight" : "unit") as "unit" | "weight",
+          plu: item.details?.plu || "",
+          barcode: item.details?.predefined_barcode || "",
+          minWeightKg: Number(item.details?.min_weight_kg ?? 0),
+          maxWeightKg: Number(item.details?.max_weight_kg ?? 0),
+          mrpPaise: item.mrp_paise ?? null,
+          costPaise: item.cost_paise ?? null,
+          wholesalePaise: item.details?.wholesale_paise ?? null,
+          minPricePaise: item.details?.min_price_paise ?? null,
+        };
+      });
+
+      const nextCategories = [
+        ...new Set(rows.map((item) => item.category).filter((name): name is string => Boolean(name))),
+      ];
+      const nextBrands = [
+        ...new Set(rows.map((item) => item.brand).filter((name): name is string => Boolean(name))),
+      ];
+
+      setCatalog(mapped);
+      void cacheCatalogLocally(mapped);
+      setCategories(nextCategories);
+      setBrands(nextBrands);
+      setCategory((prev) => (prev !== "all" && !nextCategories.includes(prev) ? "all" : prev));
+      setBrand((prev) => (prev !== "all" && !nextBrands.includes(prev) ? "all" : prev));
+    },
+    [],
+  );
+
+  const reloadPosCatalog = useCallback(
+    async (targetStoreId: string) => {
+      if (!targetStoreId) return;
+      try {
+        const res = await fetch(
+          `/api/v1/stores/${targetStoreId}/items?channel=pos&available_only=1`,
+          { credentials: "include", headers: { Accept: "application/json" } },
+        );
+        if (!res.ok) return;
+        const payload = (await res.json()) as { data?: Parameters<typeof applyPosItemsPayload>[0] };
+        if (Array.isArray(payload.data)) {
+          applyPosItemsPayload(payload.data);
+        }
+      } catch {
+        // Keep current POS catalog on transient network error
+      }
+    },
+    [applyPosItemsPayload],
+  );
+
+  useRealtimeTopic(
+    ["catalog.updated"],
+    () => {
+      if (storeId) {
+        void reloadPosCatalog(storeId);
+      }
+    },
+    { enabled: Boolean(storeId), debounceMs: 250 },
+  );
+
   useEffect(() => {
     const syncBrand = () => {
       try {
@@ -731,7 +918,7 @@ function PosScreen() {
       const [parked, current, items, keys, receiptRes, recRulesRes] = await Promise.all([
         fetch(`/api/v1/stores/${id}/holds`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/shifts/current`, { credentials: "include", headers: { Accept: "application/json" } }),
-        fetch(`/api/v1/stores/${id}/items`, { credentials: "include", headers: { Accept: "application/json" } }),
+        fetch(`/api/v1/stores/${id}/items?channel=pos&available_only=1`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/quick-keys`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/receipt`, { credentials: "include", headers: { Accept: "application/json" } }),
         fetch(`/api/v1/stores/${id}/recommendation-rules`, {
@@ -936,129 +1123,9 @@ function PosScreen() {
       }
       if (items.ok) {
         const payload = (await items.json()) as {
-          data: {
-            id: string;
-            name: string;
-            sku: string;
-            selling_price_paise: number;
-            mrp_paise?: number | null;
-            cost_paise?: number | null;
-            category?: string | null;
-            category_id?: string | null;
-            brand?: string | null;
-            on_hand?: string | number;
-            reserved?: string | number;
-            available?: string | number | null;
-            image?: string | null;
-            track_stock?: boolean;
-            is_available?: boolean;
-            in_stock?: boolean;
-            is_popular?: boolean;
-            variant_group_id?: string | null;
-            variant_label?: string | null;
-            variant_parent_name?: string | null;
-            gst_bps?: number | null;
-            effective_gst_bps?: number | null;
-            cess_bps?: number | null;
-            effective_cess_bps?: number | null;
-            hsn_code?: string | null;
-            batches?: ItemBatch[] | null;
-            details?: { sold_by?: string; plu?: string; predefined_barcode?: string; min_weight_kg?: number; max_weight_kg?: number; is_popular?: boolean; featured?: boolean; wholesale_paise?: number | null; min_price_paise?: number | null } | null;
-          }[];
+          data: Parameters<typeof applyPosItemsPayload>[0];
         };
-        if (payload.data.length === 0) {
-          setCatalog([]);
-        } else {
-          const nextTaxMeta: Record<string, ItemTaxMeta> = {};
-          for (const rawItem of payload.data) {
-            const resolvedGst =
-              rawItem.effective_gst_bps != null && Number.isFinite(Number(rawItem.effective_gst_bps))
-                ? Math.max(0, Math.round(Number(rawItem.effective_gst_bps)))
-                : rawItem.gst_bps != null && Number.isFinite(Number(rawItem.gst_bps))
-                  ? Math.max(0, Math.round(Number(rawItem.gst_bps)))
-                  : null;
-            const resolvedCess =
-              rawItem.effective_cess_bps != null && Number.isFinite(Number(rawItem.effective_cess_bps))
-                ? Math.max(0, Math.round(Number(rawItem.effective_cess_bps)))
-                : rawItem.cess_bps != null && Number.isFinite(Number(rawItem.cess_bps))
-                  ? Math.max(0, Math.round(Number(rawItem.cess_bps)))
-                  : 0;
-            nextTaxMeta[rawItem.id] = {
-              gst_bps: resolvedGst,
-              cess_bps: resolvedCess,
-              hsn: rawItem.hsn_code ?? null,
-            };
-          }
-          setItemTaxMeta(nextTaxMeta);
-          try {
-            window.localStorage.setItem(POS_ITEM_TAX_META_KEY, JSON.stringify(nextTaxMeta));
-          } catch {
-            // Ignore quota errors
-          }
-          const mapped = payload.data.map((item) => {
-            const onHandNum = Number(item.on_hand ?? 0);
-            const reservedNum = Number(item.reserved ?? 0);
-            const effectiveAvailable =
-              item.available != null
-                ? Number(item.available)
-                : Math.max(0, onHandNum - reservedNum);
-            const trackStock = item.track_stock !== false;
-            const isOos =
-              item.is_available === false ||
-              item.in_stock === false ||
-              (trackStock && effectiveAvailable <= 0.0001);
-            const activeBatches: ItemBatch[] = Array.isArray(item.batches)
-              ? item.batches
-                  .filter((b) => (b.status ?? "active") === "active" && Number(b.qty_remaining ?? 0) > 0)
-                  .map((b) => ({
-                    id: b.id,
-                    batch_number: b.batch_number,
-                    manufacturing_date: b.manufacturing_date ?? null,
-                    expiry_date: b.expiry_date ?? null,
-                    qty_remaining: Number(b.qty_remaining ?? 0),
-                    cost_paise: b.cost_paise,
-                    markdown_price_paise: b.markdown_price_paise ?? null,
-                    markdown_pct: b.markdown_pct ?? null,
-                    status: b.status ?? "active",
-                  }))
-              : [];
-            return {
-              id: item.id,
-              name: item.name,
-              sku: item.sku,
-              paise: item.selling_price_paise,
-              category: item.category,
-              categoryId: item.category_id,
-              brand: item.brand,
-              image: item.image,
-              onHand: onHandNum,
-              reserved: reservedNum,
-              available: effectiveAvailable,
-              trackStock,
-              isAvailable: !isOos,
-              isPopular: Boolean(item.is_popular || item.details?.is_popular || item.details?.featured),
-              batchNumber: activeBatches[0]?.batch_number ?? null,
-              expiresOn: activeBatches[0]?.expiry_date ?? null,
-              batches: activeBatches,
-              variant_group_id: item.variant_group_id ?? null,
-              variant_label: item.variant_label ?? null,
-              variant_parent_name: item.variant_parent_name ?? null,
-              soldBy: (item.details?.sold_by === "weight" ? "weight" : "unit") as "unit" | "weight",
-              plu: item.details?.plu || "",
-              barcode: item.details?.predefined_barcode || "",
-              minWeightKg: Number(item.details?.min_weight_kg ?? 0),
-              maxWeightKg: Number(item.details?.max_weight_kg ?? 0),
-              mrpPaise: item.mrp_paise ?? null,
-              costPaise: item.cost_paise ?? null,
-              wholesalePaise: item.details?.wholesale_paise ?? null,
-              minPricePaise: item.details?.min_price_paise ?? null,
-            };
-          });
-          setCatalog(mapped);
-          void cacheCatalogLocally(mapped);
-          setCategories([...new Set(payload.data.map((item) => item.category).filter((name): name is string => Boolean(name)))]);
-          setBrands([...new Set(payload.data.map((item) => item.brand).filter((name): name is string => Boolean(name)))]);
-        }
+        applyPosItemsPayload(Array.isArray(payload.data) ? payload.data : []);
       } else {
         const cached = await loadCachedCatalog();
         if (cached.length > 0) {
@@ -1548,7 +1615,7 @@ function PosScreen() {
       return;
     }
 
-    const response = await fetch(`/api/v1/stores/${storeId}/pos/lookup?code=${encodeURIComponent(parsedCode)}`, {
+    const response = await fetch(`/api/v1/stores/${storeId}/pos/lookup?code=${encodeURIComponent(parsedCode)}&channel=pos&available_only=1`, {
       credentials: "include",
       headers: { Accept: "application/json" },
     });

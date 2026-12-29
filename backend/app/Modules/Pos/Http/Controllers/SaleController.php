@@ -36,6 +36,7 @@ use App\Modules\Pos\Support\DriverTelemetryResolver;
 use App\Modules\Printing\Http\Controllers\InvoicePdfController;
 use App\Modules\Printing\Services\ReceiptDispatch;
 use App\Modules\Promotions\Services\PromotionEngineService;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Support\FranchiseAccess;
 use App\Modules\Warehouse\Services\WarehouseRoutingService;
@@ -1792,7 +1793,11 @@ class SaleController
             );
             $order['tracking_token'] = $orderTrackingToken;
 
-            if (in_array($method, GatewayController::PREPAID, true) && (($order['payment_status'] ?? 'unpaid') !== 'captured')) {
+            if (
+                in_array($method, GatewayController::PREPAID, true)
+                && (($order['payment_status'] ?? 'unpaid') !== 'captured')
+                && ((int) ($order['payable_total_paise'] ?? $order['total_paise'] ?? 0) > 0)
+            ) {
                 $returnUrl = $this->safeStorefrontReturnUrl($request, $store, $slug, (string) $order['id'], (string) $order['number']);
                 try {
                     $paymentInit = app(PaymentGatewayService::class)->initiate($store, $order, $method, array_merge($data, [
@@ -3557,6 +3562,26 @@ class SaleController
                 $request->user()?->id,
                 $data,
             );
+            if ($orderRow) {
+                try {
+                    $freshCancelled = DB::table('orders')->where('id', $order)->first();
+                    $cancelStoreId = (string) ($freshCancelled->allocated_store_id ?? $orderRow->allocated_store_id ?? $orderRow->store_id);
+                    $cancelPayload = [
+                        'order_id' => (string) $orderRow->id,
+                        'order_number' => (string) ($orderRow->number ?? ''),
+                        'status' => (string) ($freshCancelled->status ?? ($data['target_status'] ?? 'cancelled')),
+                        'delivery_status' => (string) ($freshCancelled->delivery_status ?? ''),
+                        'payment_status' => (string) ($freshCancelled->payment_status ?? ''),
+                        'store_id' => (string) $orderRow->store_id,
+                    ];
+                    RealtimeBroker::publish($effectiveTenantId, 'order.updated', $cancelPayload, storeId: $cancelStoreId, audience: 'staff');
+                    $trackingToken = app(StorefrontCustomerAuthService::class)
+                        ->makeOrderTrackingToken((string) $orderRow->id, $effectiveTenantId);
+                    RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $orderRow->id, $effectiveTenantId);
+                    RealtimeBroker::publishPublicOrder($trackingToken, 'order.updated', $cancelPayload);
+                } catch (\Throwable) {
+                }
+            }
         } catch (RuntimeException $e) {
             $status = match ($e->getMessage()) {
                 'resource.not_found' => 404,
@@ -4328,6 +4353,14 @@ class SaleController
                 })->values()
                 : [],
             'timeline' => $timelineFormatted,
+            'tracking_token' => $piiUnlocked
+                ? (static function () use ($customerAuth, $row): string {
+                    $tok = $customerAuth->makeOrderTrackingToken((string) $row->id, (string) $row->tenant_id);
+                    RealtimeBroker::registerPublicOrderToken($tok, (string) $row->id, (string) $row->tenant_id);
+
+                    return $tok;
+                })()
+                : null,
         ]);
     }
 
@@ -4805,14 +4838,38 @@ class SaleController
         });
 
         try {
+            $dispatchStoreId = (string) ($order->allocated_store_id ?: $order->store_id);
             app(TenantNotificationService::class)->notifyInPlatform(
                 (string) $tenantId,
                 (string) $profile->user_id,
                 'delivery.assigned',
                 "Assigned Order #{$order->number}",
                 "You have been assigned to deliver order #{$order->number} to {$order->customer_name}.",
-                '/driver-app'
+                '/driver-app',
+                $dispatchStoreId,
+                [
+                    'order_id' => (string) $order->id,
+                    'order_number' => (string) $order->number,
+                    'staff_id' => (string) $data['staff_id'],
+                    'staff_name' => $staffName,
+                ]
             );
+            $assignPayload = [
+                'order_id' => (string) $order->id,
+                'order_number' => (string) $order->number,
+                'status' => $nextStatus,
+                'delivery_status' => 'assigned',
+                'delivery_staff_id' => (string) $data['staff_id'],
+                'delivery_staff_name' => $staffName,
+                'store_id' => (string) $order->store_id,
+            ];
+            RealtimeBroker::publish((string) $tenantId, 'delivery.updated', $assignPayload, storeId: $dispatchStoreId, audience: 'staff');
+            RealtimeBroker::publish((string) $tenantId, 'order.updated', $assignPayload, storeId: $dispatchStoreId, audience: 'staff');
+            $trackingToken = app(StorefrontCustomerAuthService::class)
+                ->makeOrderTrackingToken((string) $order->id, (string) $tenantId);
+            RealtimeBroker::registerPublicOrderToken($trackingToken, (string) $order->id, (string) $tenantId);
+            RealtimeBroker::publishPublicOrder($trackingToken, 'delivery.updated', $assignPayload);
+
             if ($nextStatus === 'partner_assigned') {
                 app(StoreOrderNotifier::class)->onStatusChanged(
                     (string) $tenantId,

@@ -1347,13 +1347,25 @@ class PosAppController
                 ->values()
             : collect();
 
-        $categories = DB::table('tenant_categories')
-            ->where('tenant_id', $store->tenant_id)
+        $categories = DB::table('tenant_categories as tc')
+            ->leftJoin('tenant_categories as tc_parent', 'tc_parent.id', '=', 'tc.parent_id')
+            ->leftJoin('tenant_categories as tc_gp', 'tc_gp.id', '=', 'tc_parent.parent_id')
+            ->where('tc.tenant_id', $store->tenant_id)
             ->where(function ($q): void {
-                $q->whereNull('status')->orWhere('status', '!=', 'inactive');
+                $q->whereNull('tc.status')->orWhere('tc.status', '!=', 'inactive');
             })
-            ->orderBy('name')
-            ->get(['id', 'name', 'parent_id', 'image'])
+            ->where(function ($q): void {
+                $q->whereNull('tc_parent.id')
+                    ->orWhereNull('tc_parent.status')
+                    ->orWhere('tc_parent.status', '!=', 'inactive');
+            })
+            ->where(function ($q): void {
+                $q->whereNull('tc_gp.id')
+                    ->orWhereNull('tc_gp.status')
+                    ->orWhere('tc_gp.status', '!=', 'inactive');
+            })
+            ->orderBy('tc.name')
+            ->get(['tc.id', 'tc.name', 'tc.parent_id', 'tc.image'])
             ->map(fn ($c) => [
                 'id' => (string) $c->id,
                 'name' => (string) $c->name,
@@ -1759,6 +1771,20 @@ class PosAppController
             ->selectRaw('COUNT(*) as cnt, MAX(updated_at) as max_at')
             ->first();
 
+        $catStats = Schema::hasTable('tenant_categories')
+            ? DB::table('tenant_categories')
+                ->where('tenant_id', $store->tenant_id)
+                ->selectRaw("SUM(CASE WHEN status IS NULL OR status != 'inactive' THEN 1 ELSE 0 END) as active_cnt, MAX(updated_at) as max_at")
+                ->first()
+            : null;
+
+        $brandStats = Schema::hasTable('tenant_brands')
+            ? DB::table('tenant_brands')
+                ->where('tenant_id', $store->tenant_id)
+                ->selectRaw("SUM(CASE WHEN status IS NULL OR status != 'inactive' THEN 1 ELSE 0 END) as active_cnt, MAX(updated_at) as max_at")
+                ->first()
+            : null;
+
         $stockStats = DB::table('stock_balances')
             ->where('store_id', $store->id)
             ->selectRaw('COALESCE(SUM(on_hand), 0) as sum_oh, COALESCE(SUM(reserved), 0) as sum_res, MAX(updated_at) as max_at')
@@ -1785,7 +1811,14 @@ class PosAppController
             ->first(['id', 'updated_at']);
 
         return [
-            'catalog_ver' => (string) (($catalogStats->cnt ?? 0).':'.($catalogStats->max_at ?? '0')),
+            'catalog_ver' => implode(':', [
+                (string) ($catalogStats->cnt ?? 0),
+                (string) ($catalogStats->max_at ?? '0'),
+                'c'.(int) ($catStats->active_cnt ?? 0),
+                (string) ($catStats->max_at ?? '0'),
+                'b'.(int) ($brandStats->active_cnt ?? 0),
+                (string) ($brandStats->max_at ?? '0'),
+            ]),
             'stock_ver' => (string) (round((float) ($stockStats->sum_oh ?? 0), 3).':'.round((float) ($stockStats->sum_res ?? 0), 3).':'.($stockStats->max_at ?? '0')),
             'orders_ver' => (string) (($orderStats->cnt ?? 0).':'.($orderStats->active_cnt ?? 0).':'.($orderStats->max_at ?? '0')),
             'active_orders_count' => (int) ($orderStats->active_cnt ?? 0),

@@ -3,6 +3,7 @@
 import { formatInr } from "@selfx/types";
 import { Button, PageHeader, StatusBadge, notify } from "@selfx/ui";
 import {
+  Archive,
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
@@ -45,6 +46,8 @@ interface LocationOption {
   name: string;
   code?: string;
   location_role?: string;
+  warehouse_type?: "warehouse" | "dark_store" | "in_store_hub" | string | null;
+  linked_stores?: Array<{ id: string; name: string; code?: string }>;
 }
 
 interface UnitOption {
@@ -351,9 +354,36 @@ export function WarehouseInventoryWorkspace({ fixedWarehouseId }: { fixedWarehou
             : [];
 
         const map = new Map<string, LocationOption>();
-        for (const w of whRaw) map.set(w.id, { ...w, location_role: "warehouse" });
         for (const s of storesRaw) {
-          if (!map.has(s.id)) map.set(s.id, { ...s, location_role: s.location_role || "store" });
+          const rawRole = String(s.location_role || "store");
+          const normRole = rawRole === "dark_store" || rawRole === "in_store_hub" ? "warehouse" : rawRole;
+          const inferredType =
+            s.warehouse_type ||
+            (rawRole === "in_store_hub" ? "in_store_hub" : rawRole === "dark_store" ? "dark_store" : null);
+          map.set(s.id, {
+            ...s,
+            location_role: normRole,
+            warehouse_type: normRole === "warehouse" ? inferredType || "warehouse" : null,
+            linked_stores: Array.isArray(s.linked_stores) ? s.linked_stores : [],
+          });
+        }
+        for (const w of whRaw) {
+          const existing = map.get(w.id);
+          const linked =
+            Array.isArray(w.linked_stores) && w.linked_stores.length > 0
+              ? w.linked_stores
+              : (existing?.linked_stores ?? []);
+          const whType =
+            w.warehouse_type ||
+            existing?.warehouse_type ||
+            (linked.length > 0 ? "in_store_hub" : "warehouse");
+          map.set(w.id, {
+            ...existing,
+            ...w,
+            location_role: "warehouse",
+            warehouse_type: whType,
+            linked_stores: linked,
+          });
         }
         const merged = Array.from(map.values());
         setLocations(merged);
@@ -417,6 +447,38 @@ export function WarehouseInventoryWorkspace({ fixedWarehouseId }: { fixedWarehou
     () => locations.find((l) => l.id === selectedLocId) ?? null,
     [locations, selectedLocId],
   );
+
+  const groupedLocations = useMemo(() => {
+    const retailStores: LocationOption[] = [];
+    const warehouses: LocationOption[] = [];
+    const backrooms: LocationOption[] = [];
+    for (const loc of locations) {
+      if (loc.warehouse_type === "in_store_hub") {
+        backrooms.push(loc);
+      } else if (loc.location_role === "warehouse") {
+        warehouses.push(loc);
+      } else {
+        retailStores.push(loc);
+      }
+    }
+    return [
+      {
+        key: "stores" as const,
+        label: "Retail Stores (POS)",
+        items: retailStores,
+      },
+      {
+        key: "warehouses" as const,
+        label: "Dark Stores & Warehouses",
+        items: warehouses,
+      },
+      {
+        key: "backrooms" as const,
+        label: "In-Store Backrooms",
+        items: backrooms,
+      },
+    ].filter((g) => g.items.length > 0);
+  }, [locations]);
 
   const counts = useMemo(() => {
     let activeCount = 0;
@@ -739,54 +801,117 @@ export function WarehouseInventoryWorkspace({ fixedWarehouseId }: { fixedWarehou
         }
       />
 
-      {/* Location Switcher (Warehouses & Retail Stores side-by-side) */}
+      {/* Grouped Location Switcher (Retail Stores / Dark Stores & Warehouses / In-Store Backrooms) */}
       {locations.length > 1 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line bg-surface px-3.5 py-2.5 shadow-2xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-muted">
-              Location:
-            </span>
-            {locations.map((loc) => {
-              const active = loc.id === selectedLocId;
-              const isWh = loc.location_role === "warehouse";
-              return (
-                <button
-                  key={loc.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedLocId(loc.id);
-                    setPage(1);
-                  }}
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? "border-accent bg-accent-soft text-accent shadow-2xs"
-                      : "border-line bg-bg text-muted hover:border-accent/40 hover:text-ink"
+        <div className="rounded-2xl border border-line bg-surface p-3.5 shadow-2xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                Active Location
+              </span>
+              {activeLocation ? (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                    activeLocation.warehouse_type === "in_store_hub"
+                      ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                      : activeLocation.location_role === "warehouse"
+                        ? "border-purple-200 bg-purple-50 text-purple-800 dark:border-purple-800/60 dark:bg-purple-950/40 dark:text-purple-300"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-300"
                   }`}
                 >
-                  {isWh ? <Warehouse className="h-3.5 w-3.5" /> : <Store className="h-3.5 w-3.5" />}
-                  <span>{loc.name}</span>
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                      isWh
-                        ? "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                        : "bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
-                    }`}
-                  >
-                    {isWh ? "Warehouse" : "Store · POS"}
-                  </span>
-                </button>
+                  {activeLocation.warehouse_type === "in_store_hub" ? (
+                    <Archive className="h-3.5 w-3.5" />
+                  ) : activeLocation.location_role === "warehouse" ? (
+                    <Warehouse className="h-3.5 w-3.5" />
+                  ) : (
+                    <Store className="h-3.5 w-3.5" />
+                  )}
+                  <span className="truncate">{activeLocation.name}</span>
+                  {activeLocation.warehouse_type === "in_store_hub" &&
+                  activeLocation.linked_stores?.[0]?.name ? (
+                    <span className="text-[10.5px] font-medium opacity-80">
+                      · {activeLocation.linked_stores[0].name}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={() => selectedLocId && setReloadNonce((n) => n + 1)}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-bg text-muted hover:text-ink"
+              title="Refresh inventory items"
+              aria-label="Refresh inventory items"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2 xl:flex xl:flex-wrap xl:items-start xl:gap-5">
+            {groupedLocations.map((group) => {
+              const isStores = group.key === "stores";
+              const isWarehouses = group.key === "warehouses";
+              return (
+                <div key={group.key} className="min-w-0 space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    {isStores ? (
+                      <Store className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                    ) : isWarehouses ? (
+                      <Warehouse className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                    )}
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                      {group.label}
+                    </span>
+                    <span className="rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-muted">
+                      {group.items.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {group.items.map((loc) => {
+                      const active = loc.id === selectedLocId;
+                      const linkedName = loc.linked_stores?.[0]?.name;
+                      const activeClass = isStores
+                        ? "border-emerald-500/60 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-500/20 dark:border-emerald-500/50 dark:bg-emerald-950/50 dark:text-emerald-200"
+                        : isWarehouses
+                          ? "border-purple-500/60 bg-purple-50 text-purple-900 ring-1 ring-purple-500/20 dark:border-purple-500/50 dark:bg-purple-950/50 dark:text-purple-200"
+                          : "border-amber-500/60 bg-amber-50 text-amber-900 ring-1 ring-amber-500/20 dark:border-amber-500/50 dark:bg-amber-950/50 dark:text-amber-200";
+                      return (
+                        <button
+                          key={loc.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedLocId(loc.id);
+                            setPage(1);
+                          }}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                            active
+                              ? `${activeClass} shadow-2xs`
+                              : "border-line bg-bg text-muted hover:border-accent/40 hover:text-ink"
+                          }`}
+                        >
+                          {isStores ? (
+                            <Store className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          ) : isWarehouses ? (
+                            <Warehouse className="h-3.5 w-3.5 shrink-0 text-purple-600 dark:text-purple-400" />
+                          ) : (
+                            <Archive className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                          )}
+                          <span className="truncate max-w-[180px]">{loc.name}</span>
+                          {group.key === "backrooms" && linkedName ? (
+                            <span className="rounded-md bg-surface/80 px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                              ↳ {linkedName}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })}
           </div>
-          <button
-            type="button"
-            onClick={() => selectedLocId && setReloadNonce((n) => n + 1)}
-            className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-bg text-muted hover:text-ink"
-            title="Refresh inventory items"
-            aria-label="Refresh inventory items"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
         </div>
       ) : null}
 

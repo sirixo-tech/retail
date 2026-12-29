@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
 
 interface SupplierDashboardPayload {
   is_locked_supplier: boolean;
@@ -124,29 +125,37 @@ export default function SupplierDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [kycFilter, setKycFilter] = useState<"all" | "verified" | "incomplete">("all");
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/v1/supplier-workspace/dashboard", {
         credentials: "include",
         headers: { Accept: "application/json" },
       });
       if (!res.ok) {
-        notify.error("Could not load supplier dashboard.");
+        if (!silent) notify.error("Could not load supplier dashboard.");
         return;
       }
       const json = (await res.json()) as { data?: SupplierDashboardPayload };
       setData(json.data ?? null);
     } catch {
-      notify.error("Network error while loading supplier dashboard.");
+      if (!silent) notify.error("Network error while loading supplier dashboard.");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
   }, [load]);
+
+  useRealtimeTopic(
+    ["po.updated", "quotation.updated", "damage.updated"],
+    () => {
+      void load(true);
+    },
+    { debounceMs: 250 },
+  );
 
   const trendOption: EChartsCoreOption = useMemo(() => {
     const rows = data?.monthly_order_trend ?? [];

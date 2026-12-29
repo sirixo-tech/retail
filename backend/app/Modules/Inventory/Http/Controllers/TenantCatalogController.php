@@ -13,6 +13,7 @@ use App\Modules\Inventory\Actions\PostStock;
 use App\Modules\Inventory\Models\StoreItem;
 use App\Modules\Inventory\Services\OpeningStockService;
 use App\Modules\Plans\Support\Entitlement;
+use App\Modules\Realtime\Services\RealtimeBroker;
 use App\Modules\Tenancy\Models\Store;
 use App\Modules\Tenancy\Models\Tenant;
 use App\Services\BatchManagementService;
@@ -307,6 +308,13 @@ class TenantCatalogController
             );
         }
 
+        RealtimeBroker::publish($tenantId, 'catalog.updated', [
+            'entity' => 'category',
+            'category_id' => $category,
+            'status' => $nextStatus,
+            'is_available' => ($nextStatus !== 'inactive') && $nextOnlineVisible,
+        ]);
+
         return ApiResponse::ok([
             'id' => $category,
             'status' => $nextStatus,
@@ -542,6 +550,13 @@ class TenantCatalogController
                 request: $request,
             );
         }
+
+        RealtimeBroker::publish($tenantId, 'catalog.updated', [
+            'entity' => 'brand',
+            'brand_id' => $brand,
+            'status' => $nextStatus,
+            'is_available' => $isAvailable,
+        ]);
 
         return ApiResponse::ok([
             'id' => $brand,
