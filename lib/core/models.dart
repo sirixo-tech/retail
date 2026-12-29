@@ -1204,6 +1204,8 @@ class FleetTripStop {
     required this.sequence,
     required this.stopType,
     this.orderId,
+    this.stockTransferId,
+    this.transferNumber,
     this.storeId,
     required this.label,
     this.address = '',
@@ -1225,6 +1227,8 @@ class FleetTripStop {
   final int sequence;
   final String stopType;
   final String? orderId;
+  final String? stockTransferId;
+  final String? transferNumber;
   final String? storeId;
   final String label;
   final String address;
@@ -1275,6 +1279,8 @@ class FleetTripStop {
       sequence: sequence,
       stopType: stopType,
       orderId: orderId,
+      stockTransferId: stockTransferId,
+      transferNumber: transferNumber,
       storeId: storeId,
       label: label,
       address: address,
@@ -1293,24 +1299,37 @@ class FleetTripStop {
   }
 
   factory FleetTripStop.fromJson(Map<String, dynamic> json) {
-    final stopType = _asString(json['stop_type'], 'customer_order');
+    final stopType =
+        (_asNullableString(json['stop_type']) ?? 'customer_order').toLowerCase();
     final defaultOtp = stopType == 'customer_order';
     final otpReq = json.containsKey('otp_required')
         ? _asBool(json['otp_required'], defaultOtp)
         : defaultOtp;
+    final resolvedLabel = _asNullableString(json['label']) ??
+        _asNullableString(json['store_name']) ??
+        _asNullableString(json['customer_name']) ??
+        (stopType == 'hub_pickup'
+            ? 'Source Warehouse Pickup'
+            : stopType == 'branch_transfer'
+                ? 'Destination Branch Drop'
+                : 'Stop');
     return FleetTripStop(
       id: _asString(json['id']),
       tripId: _asString(json['trip_id']),
       sequence: _asInt(json['sequence'], 1),
       stopType: stopType,
       orderId: _asNullableString(json['order_id']),
+      stockTransferId: _asNullableString(json['stock_transfer_id']),
+      transferNumber: _asNullableString(json['transfer_number']),
       storeId: _asNullableString(json['store_id']),
-      label: _asString(json['label'], 'Stop'),
-      address: _asString(json['address']),
-      lat: _asDouble(json['lat']),
-      lng: _asDouble(json['lng']),
+      label: resolvedLabel,
+      address: _asNullableString(json['address']) ??
+          _asNullableString(json['store_address']) ??
+          '',
+      lat: _asDouble(json['lat']) ?? _asDouble(json['latitude']),
+      lng: _asDouble(json['lng']) ?? _asDouble(json['longitude']),
       loadKg: _asDouble(json['load_kg']) ?? 0,
-      status: _asString(json['status'], 'pending'),
+      status: (_asNullableString(json['status']) ?? 'pending').toLowerCase(),
       etaAt: _asNullableString(json['eta_at']),
       arrivedAt: _asNullableString(json['arrived_at']),
       completedAt: _asNullableString(json['completed_at']),
@@ -1331,6 +1350,8 @@ class FleetTrip {
     this.vehicleName,
     this.vehicleNumber,
     this.originStoreName,
+    this.stockTransferId,
+    this.transferNumber,
     this.totalLoadKg = 0,
     this.totalDistanceKm = 0,
     this.remainingDistanceKm = 0,
@@ -1354,6 +1375,8 @@ class FleetTrip {
   final String? vehicleName;
   final String? vehicleNumber;
   final String? originStoreName;
+  final String? stockTransferId;
+  final String? transferNumber;
   final double totalLoadKg;
   final double totalDistanceKm;
   final double remainingDistanceKm;
@@ -1377,6 +1400,18 @@ class FleetTrip {
 
   bool get isHardwareGpsPrimary =>
       hardwareDeviceActive && isHardwareGpsSource(gpsSource);
+
+  String get effectiveOriginName {
+    if (originStoreName != null && originStoreName!.trim().isNotEmpty) {
+      return originStoreName!.trim();
+    }
+    for (final stop in stops) {
+      if (stop.stopType == 'hub_pickup' && stop.label.trim().isNotEmpty) {
+        return stop.label.trim();
+      }
+    }
+    return 'Dispatch Hub';
+  }
 
   String? get effectiveDeliverByTime {
     if (deliverByTime != null && deliverByTime!.trim().isNotEmpty) {
@@ -1421,6 +1456,8 @@ class FleetTrip {
       vehicleName: vehicleName,
       vehicleNumber: vehicleNumber,
       originStoreName: originStoreName,
+      stockTransferId: stockTransferId,
+      transferNumber: transferNumber,
       totalLoadKg: totalLoadKg,
       totalDistanceKm: totalDistanceKm,
       remainingDistanceKm: remainingDistanceKm ?? this.remainingDistanceKm,
@@ -1446,14 +1483,26 @@ class FleetTrip {
         .map((e) => FleetTripStop.fromJson(_asMap(e)))
         .toList()
       ..sort((a, b) => a.sequence.compareTo(b.sequence));
+    String? stopTransferId;
+    String? stopTransferNumber;
+    for (final stop in stopsList) {
+      stopTransferId ??= stop.stockTransferId;
+      stopTransferNumber ??= stop.transferNumber;
+    }
     return FleetTrip(
       id: _asString(json['id']),
-      tripNumber: _asString(json['trip_number'], 'TRP'),
-      tripKind: _asString(json['trip_kind'], 'customer_delivery'),
-      status: _asString(json['status'], 'planned'),
+      tripNumber: _asNullableString(json['trip_number']) ?? 'TRP',
+      tripKind:
+          (_asNullableString(json['trip_kind']) ?? 'customer_delivery').toLowerCase(),
+      status: (_asNullableString(json['status']) ?? 'planned').toLowerCase(),
       vehicleName: _asNullableString(json['vehicle_name'] ?? vehicle['name'] ?? vehicle['label']),
       vehicleNumber: _asNullableString(json['vehicle_number'] ?? vehicle['plate_number'] ?? vehicle['registration_number']),
       originStoreName: _asNullableString(json['origin_store_name'] ?? originStore['name']),
+      stockTransferId:
+          _asNullableString(json['stock_transfer_id'] ?? json['transfer_id']) ??
+              stopTransferId,
+      transferNumber:
+          _asNullableString(json['transfer_number']) ?? stopTransferNumber,
       totalLoadKg: _asDouble(json['total_load_kg']) ?? 0,
       totalDistanceKm: _asDouble(json['total_distance_km']) ?? 0,
       remainingDistanceKm: _asDouble(json['remaining_distance_km']) ?? 0,

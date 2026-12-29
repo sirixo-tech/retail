@@ -359,7 +359,7 @@ class _OrdersQueueScreenState extends State<OrdersQueueScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${trip.originStoreName ?? 'Dispatch Hub'} · ${trip.vehicleNumber ?? trip.vehicleName ?? 'Fleet Vehicle'}',
+                  '${trip.effectiveOriginName} · ${trip.vehicleNumber ?? trip.vehicleName ?? 'Fleet Vehicle'}${trip.transferNumber != null ? ' · ${trip.transferNumber}' : ''}',
                   style: Theme.of(context).textTheme.bodyMedium,
                 ),
                 if (trip.effectiveDeliverByTime != null) ...[

@@ -167,7 +167,7 @@ class _FleetTripRunnerScreenState extends State<FleetTripRunnerScreen> {
                 mapsConfig: state.mapsConfig,
                 driverLat: state.lastLocationFix?.lat ?? state.driver?.driverLat,
                 driverLng: state.lastLocationFix?.lng ?? state.driver?.driverLng,
-                storeLabel: trip.originStoreName ?? 'Dispatch Hub',
+                storeLabel: trip.effectiveOriginName,
                 fleetStops: trip.stops,
                 directions: decodedPoints.isNotEmpty
                     ? DirectionsResult(
@@ -256,6 +256,45 @@ class _FleetTripRunnerScreenState extends State<FleetTripRunnerScreen> {
                         ),
                       ],
                     ),
+                    if (trip.transferNumber != null &&
+                        trip.transferNumber!.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        key: const Key('fleet_trip_transfer_badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.infoBg,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.swap_horiz_rounded,
+                              size: 14,
+                              color: p.infoInk,
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Stock Transfer ${trip.transferNumber}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: DriverType.fontFamily,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.infoInk,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (deliverByTime != null) ...[
                       const SizedBox(height: 10),
                       Wrap(
@@ -396,7 +435,7 @@ class _TripStatusChip extends StatelessWidget {
       'completed' => (p.mintBg, p.mintInk),
       'delayed' => (p.dangerBg, p.dangerInk),
       'in_transit' || 'arrived' => (p.brandSoft, DriverColors.brand),
-      'en_route' => (p.infoBg, p.infoInk),
+      'en_route' || 'assigned' => (p.infoBg, p.infoInk),
       'skipped' || 'on_hold' => (p.amberBg, p.amberInk),
       _ => (p.surfaceSoft, p.muted),
     };
