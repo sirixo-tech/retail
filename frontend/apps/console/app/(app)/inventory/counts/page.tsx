@@ -27,6 +27,7 @@ import {
   Warehouse,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 
 interface LocationOpt {
   id: string;
@@ -591,6 +592,7 @@ export default function StoreCycleCountsPage() {
         description="Run blind or guided shelf audits by category, low stock, or rapid barcode scan with live financial variance tracking."
         aside={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="counts" />
             <Button
               size="sm"
               variant="secondary"

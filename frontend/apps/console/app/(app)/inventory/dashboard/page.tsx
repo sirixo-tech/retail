@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 
 interface LocationOption {
   id: string;
@@ -554,6 +555,7 @@ export default function InventoryDashboardPage() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+          <InventoryFeatureGuideButton pageKey="dashboard" />
           <button
             type="button"
             onClick={() => void loadForLocation(selectedLocId)}

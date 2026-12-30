@@ -26,13 +26,13 @@ use Illuminate\Support\Facades\Schema;
 
 class LoginUser
 {
-    public function platform(string $email, string $password, string $ip): JsonResponse
+    public function platform(string $email, string $password, string $ip, bool $remember = false): JsonResponse
     {
         if (! PlatformConfig::authMethods()['email_password']) {
             return ApiResponse::error('auth.method_disabled', 'Email sign-in is turned off by the platform.', 403);
         }
 
-        return $this->attempt($email, $password, $ip, 'platform', null);
+        return $this->attempt($email, $password, $ip, 'platform', null, null, null, null, null, $remember);
     }
 
     public function staff(
@@ -43,13 +43,14 @@ class LoginUser
         ?string $storeId = null,
         ?string $branchId = null,
         ?string $terminalId = null,
-        ?string $terminalPin = null
+        ?string $terminalPin = null,
+        bool $remember = false
     ): JsonResponse {
         if (! PlatformConfig::authMethods()['email_password']) {
             return ApiResponse::error('auth.method_disabled', 'Email sign-in is turned off by the platform.', 403);
         }
 
-        return $this->attempt($email, $password, $ip, 'staff', $slug, $storeId, $branchId, $terminalId, $terminalPin);
+        return $this->attempt($email, $password, $ip, 'staff', $slug, $storeId, $branchId, $terminalId, $terminalPin, $remember);
     }
 
     public function loginVerified(
@@ -59,13 +60,14 @@ class LoginUser
         ?string $storeId = null,
         ?string $branchId = null,
         ?string $terminalId = null,
-        ?string $terminalPin = null
+        ?string $terminalPin = null,
+        bool $remember = false
     ): JsonResponse {
         if ($user->status !== 'active') {
             return ApiResponse::error('auth.disabled', 'This account is not active.', 403);
         }
 
-        return $this->establish($user, $ip, (string) $user->kind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
+        return $this->establish($user, $ip, (string) $user->kind, $slug, $storeId, $branchId, $terminalId, $terminalPin, $remember);
     }
 
     private function attempt(
@@ -77,7 +79,8 @@ class LoginUser
         ?string $storeId = null,
         ?string $branchId = null,
         ?string $terminalId = null,
-        ?string $terminalPin = null
+        ?string $terminalPin = null,
+        bool $remember = false
     ): JsonResponse {
         $security = PlatformConfig::all()['security'] ?? [];
         $maxAttempts = max(3, (int) ($security['max_login_attempts'] ?? 10));
@@ -103,7 +106,7 @@ class LoginUser
             $altKind = $kind === 'staff' ? 'platform' : 'staff';
             $altUser = $this->findUserByIdentifier($normalizedIdentifier, $altKind);
             if ($altUser && $altUser->password && Hash::check($password, $altUser->password)) {
-                return $this->attempt($normalizedIdentifier, $password, $ip, $altKind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
+                return $this->attempt($normalizedIdentifier, $password, $ip, $altKind, $slug, $storeId, $branchId, $terminalId, $terminalPin, $remember);
             }
         }
 
@@ -190,7 +193,7 @@ class LoginUser
             }
         }
 
-        return $this->establish($user, $ip, $kind, $slug, $storeId, $branchId, $terminalId, $terminalPin);
+        return $this->establish($user, $ip, $kind, $slug, $storeId, $branchId, $terminalId, $terminalPin, $remember);
     }
 
     private function establish(
@@ -201,7 +204,8 @@ class LoginUser
         ?string $storeId = null,
         ?string $branchId = null,
         ?string $terminalId = null,
-        ?string $terminalPin = null
+        ?string $terminalPin = null,
+        bool $remember = false
     ): JsonResponse {
         $email = (string) $user->email;
 
@@ -472,10 +476,13 @@ class LoginUser
             ]);
 
             if (! $explicitBranchChosen && $storesCount > 1 && ! $user->two_factor_confirmed_at) {
-                Auth::login($user);
+                Auth::login($user, $remember);
                 session()->regenerate();
-                // FLOW-04 / SEC-25: Complete auth.started_at, enforceSingleSession, and require_two_factor on multi-branch logins too
-                session(['auth.started_at' => now()->toIso8601String()]);
+                // FLOW-04 / SEC-25: Complete auth.started_at, auth.remembered, enforceSingleSession, and require_two_factor on multi-branch logins too
+                session([
+                    'auth.started_at' => now()->toIso8601String(),
+                    'auth.remembered' => $remember,
+                ]);
                 $this->enforceSingleSession($user);
                 DB::table('login_attempts')->insert([
                     'email' => $email,
@@ -517,14 +524,18 @@ class LoginUser
                 'two_factor.pending_ip' => $ip,
                 'two_factor.pending_expires_at' => now()->addMinutes(5)->timestamp,
                 'two_factor.pending_attempts' => 0,
+                'two_factor.pending_remember' => $remember,
             ]);
 
             return ApiResponse::ok(['two_factor' => true]);
         }
 
-        Auth::login($user);
+        Auth::login($user, $remember);
         session()->regenerate();
-        session(['auth.started_at' => now()->toIso8601String()]);
+        session([
+            'auth.started_at' => now()->toIso8601String(),
+            'auth.remembered' => $remember,
+        ]);
         $this->enforceSingleSession($user);
         DB::table('login_attempts')->insert([
             'email' => $email,
@@ -548,19 +559,20 @@ class LoginUser
         return ApiResponse::ok($profile);
     }
 
-    public function challenge(string $code): JsonResponse
+    public function challenge(string $code, ?bool $rememberOverride = null): JsonResponse
     {
         $userId = session('two_factor.pending_user_id');
         $expiresAt = (int) (session('two_factor.pending_expires_at') ?? 0);
         $attempts = (int) (session('two_factor.pending_attempts') ?? 0);
+        $pendingRemember = (bool) session('two_factor.pending_remember', false);
 
         if (! $userId || ($expiresAt > 0 && time() > $expiresAt)) {
-            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
             return ApiResponse::error('auth.expired', 'Two-factor challenge expired. Sign in again.', 401);
         }
         if ($attempts >= 5) {
-            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
             return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
         }
@@ -579,7 +591,7 @@ class LoginUser
             $nextAttempts = $attempts + 1;
             session(['two_factor.pending_attempts' => $nextAttempts]);
             if ($nextAttempts >= 5) {
-                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
                 return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
             }
@@ -587,28 +599,33 @@ class LoginUser
             return ApiResponse::error('auth.invalid_code', 'That code is not valid.', 401);
         }
 
-        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'auth.must_setup_2fa']);
-        Auth::login($user);
+        $remember = $rememberOverride ?? $pendingRemember;
+        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember', 'auth.must_setup_2fa']);
+        Auth::login($user, $remember);
         session()->regenerate();
-        session(['auth.started_at' => now()->toIso8601String()]);
+        session([
+            'auth.started_at' => now()->toIso8601String(),
+            'auth.remembered' => $remember,
+        ]);
         $this->enforceSingleSession($user);
 
         return ApiResponse::ok($this->profile($user));
     }
 
-    public function challengeRecovery(string $code): JsonResponse
+    public function challengeRecovery(string $code, ?bool $rememberOverride = null): JsonResponse
     {
         $userId = session('two_factor.pending_user_id');
         $expiresAt = (int) (session('two_factor.pending_expires_at') ?? 0);
         $attempts = (int) (session('two_factor.pending_attempts') ?? 0);
+        $pendingRemember = (bool) session('two_factor.pending_remember', false);
 
         if (! $userId || ($expiresAt > 0 && time() > $expiresAt)) {
-            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
             return ApiResponse::error('auth.expired', 'Two-factor challenge expired. Sign in again.', 401);
         }
         if ($attempts >= 5) {
-            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+            session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
             return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
         }
@@ -626,7 +643,7 @@ class LoginUser
             $nextAttempts = $attempts + 1;
             session(['two_factor.pending_attempts' => $nextAttempts]);
             if ($nextAttempts >= 5) {
-                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts']);
+                session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember']);
 
                 return ApiResponse::error('auth.locked', 'Too many failed two-factor attempts. Sign in again.', 429);
             }
@@ -634,10 +651,14 @@ class LoginUser
             return ApiResponse::error('auth.invalid_code', 'That recovery code is not valid.', 401);
         }
         DB::table('two_factor_recovery_codes')->where('id', $match->id)->update(['used_at' => now(), 'updated_at' => now()]);
-        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'auth.must_setup_2fa']);
-        Auth::login($user);
+        $remember = $rememberOverride ?? $pendingRemember;
+        session()->forget(['two_factor.pending_user_id', 'two_factor.pending_ip', 'two_factor.pending_expires_at', 'two_factor.pending_attempts', 'two_factor.pending_remember', 'auth.must_setup_2fa']);
+        Auth::login($user, $remember);
         session()->regenerate();
-        session(['auth.started_at' => now()->toIso8601String()]);
+        session([
+            'auth.started_at' => now()->toIso8601String(),
+            'auth.remembered' => $remember,
+        ]);
         $this->enforceSingleSession($user);
 
         return ApiResponse::ok($this->profile($user));
@@ -1054,6 +1075,7 @@ class LoginUser
             'theme' => $user->theme,
             'role' => $role,
             'is_super_admin' => $user->kind === 'platform',
+            'remembered' => (bool) session('auth.remembered', false),
             'store_id' => $tenant?->id,
             'branch_id' => $store?->id,
             'active_store_id' => $store?->id,

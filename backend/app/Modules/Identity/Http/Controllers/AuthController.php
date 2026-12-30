@@ -307,9 +307,11 @@ class AuthController
         $held = $signup['require_admin_approval'] || ($signup['require_email_verification'] && $ownerUser !== null);
 
         if (! $held && $ownerUser) {
-            Auth::login($ownerUser);
+            $remember = $this->wantsRemember($request);
+            Auth::login($ownerUser, $remember);
             $request->session()->regenerate();
             $request->session()->put('auth.started_at', now()->toIso8601String());
+            $request->session()->put('auth.remembered', $remember);
             $request->session()->put('tenant_id', $tenant->id);
             if ($primaryStore) {
                 $request->session()->put('store_id', $primaryStore->id);
@@ -456,9 +458,11 @@ class AuthController
         $data = $request->validate([
             'email' => ['required', 'email'],
             'password' => ['required', 'string'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
 
-        return $this->login->platform($data['email'], $data['password'], (string) $request->ip());
+        return $this->login->platform($data['email'], $data['password'], (string) $request->ip(), $this->wantsRemember($request));
     }
 
     public function staffLogin(Request $request): JsonResponse
@@ -472,6 +476,8 @@ class AuthController
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
             'terminal_pin' => ['nullable', 'digits:4'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
 
         $identifier = trim((string) ($data['identifier'] ?? $data['email'] ?? ''));
@@ -499,6 +505,7 @@ class AuthController
             $data['branch_id'] ?? null,
             $data['terminal_id'] ?? null,
             $data['terminal_pin'] ?? null,
+            $this->wantsRemember($request),
         );
     }
 
@@ -540,12 +547,17 @@ class AuthController
         $data = $request->validate([
             'code' => ['required_without:recovery_code', 'nullable', 'string', 'max:32'],
             'recovery_code' => ['required_without:code', 'nullable', 'string', 'max:32'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
+        $rememberOverride = ($request->has('remember_me') || $request->has('remember'))
+            ? $this->wantsRemember($request)
+            : null;
         if (! empty($data['recovery_code'])) {
-            return $this->login->challengeRecovery($data['recovery_code']);
+            return $this->login->challengeRecovery($data['recovery_code'], $rememberOverride);
         }
 
-        return $this->login->challenge((string) $data['code']);
+        return $this->login->challenge((string) $data['code'], $rememberOverride);
     }
 
     public function logout(Request $request): JsonResponse
@@ -554,7 +566,12 @@ class AuthController
         if ($accessToken instanceof PersonalAccessToken) {
             $accessToken->delete();
         }
+        $user = Auth::guard('web')->user();
         Auth::guard('web')->logout();
+        // Explicitly clear remember_token so any copied remember_web_* cookie can never be replayed.
+        if ($user instanceof User) {
+            $user->forceFill(['remember_token' => null])->saveQuietly();
+        }
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
@@ -869,6 +886,8 @@ class AuthController
         AuditLog::write($tenantId ?: null, (string) $user->id, 'auth.logout_everywhere', (string) $user->id);
 
         Auth::guard('web')->logout();
+        // Revoke all persistent "Keep me signed in" cookies across all browsers/devices.
+        $user->forceFill(['remember_token' => null])->saveQuietly();
         if ($request->hasSession()) {
             $request->session()->invalidate();
             $request->session()->regenerateToken();
@@ -994,12 +1013,19 @@ class AuthController
             ]);
         }
 
+        $wasRemembered = $request->hasSession() && (bool) $request->session()->get('auth.remembered', false);
         $user->update([
             'password' => $data['password'],
             'must_change_password' => false,
         ]);
+        // Rotate/clear remember_token so other remembered devices are signed out immediately.
+        $user->forceFill(['remember_token' => null])->saveQuietly();
+        if ($wasRemembered) {
+            Auth::guard('web')->login($user->fresh(), true);
+        }
         $request->session()->regenerate();
         $request->session()->put('auth.started_at', now()->toIso8601String());
+        $request->session()->put('auth.remembered', $wasRemembered);
         $this->revokeTokensAndOtherSessions($user, $request->hasSession() ? $request->session()->getId() : null);
 
         return ApiResponse::ok($this->login->profile($user->fresh()));
@@ -1081,6 +1107,8 @@ class AuthController
             'password' => $data['password'],
             'must_change_password' => false,
         ]);
+        // Invalidate all remembered devices upon password reset.
+        $user->forceFill(['remember_token' => null])->saveQuietly();
         DB::table('password_reset_tokens')->where('email', $email)->delete();
         // SEC-23: Revoke ALL active Sanctum tokens and ALL DB sessions on password reset
         $this->revokeTokensAndOtherSessions($user, null);
@@ -1112,13 +1140,19 @@ class AuthController
             ]);
         }
 
+        $wasRemembered = $request->hasSession() && (bool) $request->session()->get('auth.remembered', false);
         $user->update([
             'password' => $data['password'],
             'must_change_password' => false,
         ]);
+        $user->forceFill(['remember_token' => null])->saveQuietly();
         if ($request->hasSession()) {
+            if ($wasRemembered) {
+                Auth::guard('web')->login($user->fresh(), true);
+            }
             $request->session()->regenerate();
             $request->session()->put('auth.started_at', now()->toIso8601String());
+            $request->session()->put('auth.remembered', $wasRemembered);
         }
         // SEC-23 / FLOW-01: Revoke all Sanctum tokens and all other active sessions on password update
         $this->revokeTokensAndOtherSessions($user, $request->hasSession() ? $request->session()->getId() : null);
@@ -1297,6 +1331,8 @@ class AuthController
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
             'terminal_pin' => ['nullable', 'digits:4'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
         $phone = PhoneNumber::digits($data['phone']);
         $row = $this->latestOtp($phone, $data['purpose']);
@@ -1341,6 +1377,7 @@ class AuthController
             $data['branch_id'] ?? null,
             $data['terminal_id'] ?? null,
             $data['terminal_pin'] ?? null,
+            $this->wantsRemember($request),
         );
     }
 
@@ -1357,6 +1394,8 @@ class AuthController
             'branch_id' => ['nullable', 'string'],
             'terminal_id' => ['nullable', 'string'],
             'terminal_pin' => ['nullable', 'digits:4'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
         $firebase = app(SmsGateway::class)->publicFirebase();
         if (empty($firebase['active'])) {
@@ -1430,7 +1469,13 @@ class AuthController
             $data['branch_id'] ?? null,
             $data['terminal_id'] ?? null,
             $data['terminal_pin'] ?? null,
+            $this->wantsRemember($request),
         );
+    }
+
+    private function wantsRemember(Request $request): bool
+    {
+        return $request->boolean('remember_me') || $request->boolean('remember');
     }
 
     private function userByPhone(string $phone, string $purpose, bool $strictE164 = false): ?User

@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { UpdateStockModal } from "../inventory/update-stock-modal";
 
 interface LocationOption {
@@ -559,6 +560,7 @@ function StockPageInner() {
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="stock" />
             <Button variant="secondary" onClick={handleExportCsv} disabled={filtered.length === 0}>
               <Download className="h-4 w-4" />
               Export CSV

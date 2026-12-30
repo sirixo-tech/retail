@@ -28,6 +28,10 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { IconActionButton } from "@/components/procurement/icon-action-button";
+import {
+  InventoryFeatureGuideButton,
+  type InventoryGuidePageKey,
+} from "@/components/inventory-feature-guide";
 
 const PAGE_SIZE = 50;
 
@@ -160,7 +164,13 @@ function formatDateTime(iso: string | null | undefined): string {
   }
 }
 
-export function WarehouseInventoryWorkspace({ fixedWarehouseId }: { fixedWarehouseId?: string }) {
+export function WarehouseInventoryWorkspace({
+  fixedWarehouseId,
+  guidePageKey = "items",
+}: {
+  fixedWarehouseId?: string;
+  guidePageKey?: InventoryGuidePageKey;
+}) {
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [selectedLocId, setSelectedLocId] = useState<string>(fixedWarehouseId || "");
   const [items, setItems] = useState<WarehouseItemRow[]>([]);
@@ -730,6 +740,7 @@ export function WarehouseInventoryWorkspace({ fixedWarehouseId }: { fixedWarehou
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey={guidePageKey} />
             <div ref={moreMenuRef} className="relative">
               <button
                 type="button"

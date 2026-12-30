@@ -30,6 +30,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { SupplierPermissionsModal } from "../../suppliers/supplier-permissions-modal";
 
 interface SupplierRow {
@@ -484,6 +485,7 @@ export default function InventorySuppliersPage() {
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="suppliers" />
             <Button variant="secondary" onClick={() => void loadSuppliers()}>
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               Refresh

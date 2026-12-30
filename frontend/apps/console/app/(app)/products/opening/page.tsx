@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, PageHeader, notify } from "@selfx/ui";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import {
   AlertCircle,
   ArrowLeft,
@@ -323,6 +324,7 @@ export default function OpeningStockImportPage() {
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="opening-stock" />
             <Link
               href="/products"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink shadow-2xs hover:bg-surface-muted transition-colors"

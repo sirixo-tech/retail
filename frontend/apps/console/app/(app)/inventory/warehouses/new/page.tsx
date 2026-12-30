@@ -3,6 +3,7 @@
 import { Loader2 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { WarehouseFormStudio, type WarehouseType } from "../warehouse-form-studio";
 
 function NewWarehouseStudioInner() {
@@ -10,7 +11,14 @@ function NewWarehouseStudioInner() {
   const rawType = searchParams.get("type");
   const initialType: WarehouseType = rawType === "in_store_hub" ? "in_store_hub" : "warehouse";
 
-  return <WarehouseFormStudio mode="create" initialType={initialType} />;
+  return (
+    <div>
+      <div className="mx-auto mb-2 flex max-w-6xl items-center justify-end">
+        <InventoryFeatureGuideButton pageKey="warehouses" />
+      </div>
+      <WarehouseFormStudio mode="create" initialType={initialType} />
+    </div>
+  );
 }
 
 export default function NewWarehousePage() {

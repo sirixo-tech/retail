@@ -18,6 +18,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { BarcodeQrScannerModal } from "../../../components/barcode-qr-scanner-modal";
 
 type SupplierOption = {
@@ -737,42 +738,45 @@ export function PurchaseOrderEditor({
           </h1>
         </div>
 
-        {mode === "create" ? (
-          <div
-            role="tablist"
-            aria-label="Procurement creation mode"
-            className="inline-flex rounded-2xl border border-line bg-surface p-1 shadow-2xs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!isRfqMode}
-              onClick={() => setCreateMode("direct_po")}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition ${
-                !isRfqMode
-                  ? "bg-accent text-accent-ink shadow-2xs"
-                  : "text-ink-2 hover:bg-surface-muted hover:text-ink"
-              }`}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {mode === "create" ? (
+            <div
+              role="tablist"
+              aria-label="Procurement creation mode"
+              className="inline-flex rounded-2xl border border-line bg-surface p-1 shadow-2xs"
             >
-              <FileText className="h-3.5 w-3.5" />
-              Direct Purchase Order (1 Supplier)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={isRfqMode}
-              onClick={() => setCreateMode("rfq")}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition ${
-                isRfqMode
-                  ? "bg-accent text-accent-ink shadow-2xs"
-                  : "text-ink-2 hover:bg-surface-muted hover:text-ink"
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              Request Multi-Supplier Quotes (RFQ)
-            </button>
-          </div>
-        ) : null}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isRfqMode}
+                onClick={() => setCreateMode("direct_po")}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition ${
+                  !isRfqMode
+                    ? "bg-accent text-accent-ink shadow-2xs"
+                    : "text-ink-2 hover:bg-surface-muted hover:text-ink"
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Direct Purchase Order (1 Supplier)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isRfqMode}
+                onClick={() => setCreateMode("rfq")}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition ${
+                  isRfqMode
+                    ? "bg-accent text-accent-ink shadow-2xs"
+                    : "text-ink-2 hover:bg-surface-muted hover:text-ink"
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Request Multi-Supplier Quotes (RFQ)
+              </button>
+            </div>
+          ) : null}
+          <InventoryFeatureGuideButton pageKey="purchase-orders" />
+        </div>
       </div>
 
       {isRfqMode ? (

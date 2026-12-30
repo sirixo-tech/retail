@@ -136,7 +136,10 @@ class PlatformGoogleAuthController
             'scope' => ['nullable', 'in:staff,platform,customer'],
             'slug' => ['nullable', 'string', 'max:120'],
             'store_slug' => ['nullable', 'string', 'max:120'],
+            'remember_me' => ['nullable', 'boolean'],
+            'remember' => ['nullable', 'boolean'],
         ]);
+        $remember = $request->boolean('remember_me') || $request->boolean('remember');
         $scope = (string) ($data['scope'] ?? 'staff');
         $isStaffOrPlatform = in_array($scope, ['staff', 'platform'], true);
 
@@ -215,7 +218,7 @@ class PlatformGoogleAuthController
 
             // Delegate to LoginUser::loginVerified so 2FA, franchise-portal-only, suspended-store,
             // session regeneration, and branch selection policies are strictly enforced.
-            $loginResponse = $login->loginVerified($user, (string) $request->ip());
+            $loginResponse = $login->loginVerified($user, (string) $request->ip(), remember: $remember);
 
             if ($loginResponse->getStatusCode() < 400 && Schema::hasTable('audit_logs')) {
                 AuditLog::write(

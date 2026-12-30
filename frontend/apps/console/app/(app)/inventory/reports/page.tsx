@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 
 interface LocationOption {
   id: string;
@@ -555,6 +556,7 @@ function InventoryReportsContent() {
         ]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="reports" />
             <Link
               href="/reports/settings"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-semibold text-ink transition hover:bg-bg"

@@ -29,6 +29,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import {
   getPaymentStatusMeta,
   getRetailerStatusMeta,
@@ -456,6 +457,7 @@ export default function PurchaseDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <InventoryFeatureGuideButton pageKey="purchase-orders" />
           <Link
             href="/purchases"
             className="inline-flex h-10 items-center gap-1.5 rounded-[12px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink transition hover:bg-surface-muted"

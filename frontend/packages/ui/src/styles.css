@@ -783,6 +783,87 @@ html[data-nav="loading"] .selfx-nav-progress {
   animation: selfx-badge-bounce 2.2s ease-in-out infinite;
 }
 
+/* Rack Floor Canvas — Pure Border-Only Luminous Trace (Newly Added / Updated Rack Tile) */
+@keyframes selfx-rack-border-beam {
+  0% {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: -200;
+    opacity: 0;
+  }
+}
+
+@keyframes selfx-rack-border-bloom {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 0.38;
+  }
+  78% {
+    opacity: 0.58;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes selfx-rack-ghost-breathe {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 24%, transparent);
+    opacity: 0.85;
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 0%, transparent);
+    opacity: 1;
+  }
+}
+
+.selfx-rack-border-bloom {
+  stroke: var(--accent);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 52%, transparent));
+  animation: selfx-rack-border-bloom 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.selfx-rack-border-beam {
+  stroke: var(--accent);
+  filter:
+    drop-shadow(0 0 3px color-mix(in srgb, var(--accent) 85%, transparent))
+    drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 45%, transparent));
+  animation: selfx-rack-border-beam 3.2s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.selfx-rack-ghost-pulse {
+  animation: selfx-rack-ghost-breathe 1.6s ease-in-out infinite;
+}
+
+/* Architectural CAD millimeter-paper blueprint grid for /inventory/bins 2D Floor Plan */
+.selfx-blueprint-grid {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--line) 85%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--line) 85%, transparent) 1px, transparent 1px),
+    linear-gradient(to right, color-mix(in srgb, var(--line) 42%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--line) 42%, transparent) 1px, transparent 1px);
+  background-size:
+    100px 100px,
+    100px 100px,
+    20px 20px,
+    20px 20px;
+  background-position: -1px -1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .selfx-attention-ripple {
     animation: none !important;
@@ -790,7 +871,10 @@ html[data-nav="loading"] .selfx-nav-progress {
   }
 
   .selfx-bell-swing,
-  .selfx-badge-bounce {
+  .selfx-badge-bounce,
+  .selfx-rack-border-bloom,
+  .selfx-rack-border-beam,
+  .selfx-rack-ghost-pulse {
     animation: none !important;
   }
 }

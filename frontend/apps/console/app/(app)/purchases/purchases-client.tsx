@@ -33,6 +33,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { BarcodeQrScannerModal } from "../../../components/barcode-qr-scanner-modal";
 import { IconActionButton } from "../../../components/procurement/icon-action-button";
 import { PoActionsMenu, type PoActionGroup } from "../../../components/procurement/po-actions-menu";
@@ -713,6 +714,7 @@ function AllPurchasesContent() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <InventoryFeatureGuideButton pageKey="purchase-orders" />
           <button
             type="button"
             onClick={exportExcel}

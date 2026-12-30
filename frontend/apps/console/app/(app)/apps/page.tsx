@@ -255,21 +255,13 @@ export default function TenantAppsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [detectedPlatform, setDetectedPlatform] = useState<PlatformType | "other">("other");
-  const [showOtherPlatforms, setShowOtherPlatforms] = useState(false);
   const [selectedPlatform, setSelectedPlatform] = useState<"all" | PlatformType>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedShaKey, setCopiedShaKey] = useState<string | null>(null);
 
   useEffect(() => {
-    const detected = detectDevicePlatform();
-    setDetectedPlatform(detected);
-    if (detected !== "other") {
-      setSelectedPlatform(detected);
-      setShowOtherPlatforms(false);
-    } else {
-      setSelectedPlatform("all");
-      setShowOtherPlatforms(true);
-    }
+    // Detect current OS only for helpful highlighting / 1-click quick filter — NEVER hide other apps by default.
+    setDetectedPlatform(detectDevicePlatform());
   }, []);
 
   const loadApps = useCallback(async () => {
@@ -277,6 +269,7 @@ export default function TenantAppsPage() {
     setError(null);
     try {
       const res = await fetch("/api/v1/public/apps", {
+        cache: "no-cache",
         headers: { Accept: "application/json" },
       });
       if (!res.ok) {
@@ -394,83 +387,77 @@ export default function TenantAppsPage() {
         />
       )}
 
-      {/* Device-Aware Banner */}
-      {detectedPlatform !== "other" && !showOtherPlatforms && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/60 px-4 py-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/35">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
-              <ShieldCheck size={12} />
-              Recommended for your device
-            </span>
-            <span className="font-medium text-ink">
-              Showing {PLATFORM_META[detectedPlatform].label} downloads for this device.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setShowOtherPlatforms(true);
-              setSelectedPlatform("all");
-            }}
-            className="cursor-pointer font-semibold text-accent hover:underline"
-          >
-            Show other platforms →
-          </button>
-        </div>
-      )}
-
-      {/* Filter and Search Bar */}
+      {/* Filter and Search Bar — Always show all platform tabs & active apps immediately */}
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         {/* Segmented Platform Pills */}
-        {showOtherPlatforms ? (
-          <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setSelectedPlatform("all")}
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                selectedPlatform === "all"
-                  ? "bg-accent text-accent-ink shadow-xs"
-                  : "text-muted hover:bg-bg hover:text-ink"
-              }`}
-            >
-              All Platforms
-            </button>
-            {ALL_PLATFORM_TABS.map((p) => {
-              const meta = PLATFORM_META[p];
-              const Icon = meta.icon;
-              const count = apps.filter((a) => a.platforms.includes(p)).length;
-              const isSelected = selectedPlatform === p;
-              return (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setSelectedPlatform(p)}
-                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
-                    isSelected
-                      ? "bg-accent text-accent-ink shadow-xs"
-                      : "text-muted hover:bg-bg hover:text-ink"
-                  }`}
-                >
-                  <Icon className={`size-3.5 ${isSelected ? "text-accent-ink" : meta.color}`} />
-                  <span>{meta.label}</span>
-                  {count > 0 && (
-                    <span
-                      className={`num rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                        isSelected
-                          ? "bg-white/20 text-white"
-                          : "border border-line bg-bg text-muted"
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div />
-        )}
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setSelectedPlatform("all")}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+              selectedPlatform === "all"
+                ? "bg-accent text-accent-ink shadow-xs"
+                : "text-muted hover:bg-bg hover:text-ink"
+            }`}
+          >
+            <span>All Platforms</span>
+            {apps.length > 0 && (
+              <span
+                className={`num rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                  selectedPlatform === "all"
+                    ? "bg-white/20 text-white"
+                    : "border border-line bg-bg text-muted"
+                }`}
+              >
+                {apps.length}
+              </span>
+            )}
+          </button>
+          {ALL_PLATFORM_TABS.map((p) => {
+            const meta = PLATFORM_META[p];
+            const Icon = meta.icon;
+            const count = apps.filter((a) => a.platforms.includes(p)).length;
+            const isSelected = selectedPlatform === p;
+            const isThisDevice = detectedPlatform === p;
+            return (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setSelectedPlatform(p)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                  isSelected
+                    ? "bg-accent text-accent-ink shadow-xs"
+                    : "text-muted hover:bg-bg hover:text-ink"
+                }`}
+              >
+                <Icon className={`size-3.5 ${isSelected ? "text-accent-ink" : meta.color}`} />
+                <span>{meta.label}</span>
+                {isThisDevice && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                      isSelected
+                        ? "bg-white/20 text-white"
+                        : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    }`}
+                  >
+                    This device
+                  </span>
+                )}
+                {count > 0 && (
+                  <span
+                    className={`num rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isSelected
+                        ? "bg-white/20 text-white"
+                        : "border border-line bg-bg text-muted"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Search Input */}
         <div className="relative w-full sm:w-72">
@@ -508,11 +495,10 @@ export default function TenantAppsPage() {
               ? `No applications are currently published for ${PLATFORM_META[selectedPlatform].label}.`
               : "No applications match the selected filter."}
           </p>
-          {(selectedPlatform !== "all" || !showOtherPlatforms || searchQuery) && (
+          {(selectedPlatform !== "all" || searchQuery) && (
             <button
               type="button"
               onClick={() => {
-                setShowOtherPlatforms(true);
                 setSelectedPlatform("all");
                 setSearchQuery("");
               }}

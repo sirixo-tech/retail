@@ -115,3 +115,38 @@ export function renderCode128Svg(rawCode: string, _width = 160, height = 45) {
     </svg>
   );
 }
+
+/**
+ * Scanner-decodable ISO/IEC 15417 Code-128B standalone SVG markup string for print popups.
+ */
+export function buildCode128SvgMarkup(rawCode: string, height = 52): string {
+  const code = (rawCode || "000000").trim();
+  const codes: number[] = [104]; // Start Code B
+  let checksum = 104;
+
+  for (let i = 0; i < code.length; i++) {
+    const ascii = code.charCodeAt(i);
+    const val = ascii >= 32 && ascii <= 126 ? ascii - 32 : 16;
+    codes.push(val);
+    checksum += val * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(106); // Stop pattern
+
+  const rects: string[] = [];
+  let curX = 10; // Left quiet zone (10 modules)
+
+  for (const sym of codes) {
+    const pattern = CODE128_PATTERNS[sym] ?? CODE128_PATTERNS[0]!;
+    for (let i = 0; i < pattern.length; i++) {
+      const w = Number(pattern[i]);
+      if (i % 2 === 0) {
+        rects.push(`<rect x="${curX}" y="0" width="${w}" height="${height}" fill="#000000" />`);
+      }
+      curX += w;
+    }
+  }
+  curX += 10; // Right quiet zone (10 modules)
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${curX} ${height}" width="100%" height="${height}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges" role="img" aria-label="Barcode ${code.replace(/"/g, "")}">${rects.join("")}</svg>`;
+}

@@ -7,5 +7,5 @@ export default function WarehouseInventoryDetailPage() {
   const params = useParams<{ id: string }>();
   const warehouseId = typeof params?.id === "string" ? params.id : "";
 
-  return <WarehouseInventoryWorkspace fixedWarehouseId={warehouseId} />;
+  return <WarehouseInventoryWorkspace fixedWarehouseId={warehouseId} guidePageKey="warehouses" />;
 }

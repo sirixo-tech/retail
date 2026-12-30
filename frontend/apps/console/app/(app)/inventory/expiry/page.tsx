@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 
 interface WarehouseOption {
   id: string;
@@ -744,6 +745,7 @@ export default function BatchExpiryControlPage() {
         description="Track batch Mfg & Expiry dates, enforce FEFO pick order, apply 1-click near-expiry clearance markdowns, and audit quarantined recalls."
         aside={
           <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="expiry" />
             <div className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5">
               <Warehouse size={14} className="text-ink-2" />
               <select

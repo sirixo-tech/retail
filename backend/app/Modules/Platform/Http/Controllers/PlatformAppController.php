@@ -231,12 +231,12 @@ class PlatformAppController
         $etag = '"'.sha1(json_encode($payload) ?: '').'"';
         if ($this->etagMatches($request, $etag)) {
             return response('', 304)
-                ->header('Cache-Control', 'public, max-age=120')
+                ->header('Cache-Control', 'no-cache, must-revalidate')
                 ->header('ETag', $etag);
         }
 
         return ApiResponse::ok($payload)
-            ->header('Cache-Control', 'public, max-age=120')
+            ->header('Cache-Control', 'no-cache, must-revalidate')
             ->header('ETag', $etag);
     }
 
@@ -1004,9 +1004,8 @@ class PlatformAppController
                 if (! empty($entry['store_url']) && is_string($entry['store_url'])) {
                     $updatedEntry['store_url'] = trim($entry['store_url']);
                 }
-                if (array_key_exists('enabled', $entry)) {
-                    $updatedEntry['enabled'] = (bool) $entry['enabled'];
-                }
+                // Uploading a fresh installer binary activates this platform link immediately.
+                $updatedEntry['enabled'] = true;
 
                 $downloadLinks[$index] = $updatedEntry;
                 $replaced = true;
@@ -1023,6 +1022,7 @@ class PlatformAppController
                 'file_size_bytes' => $sizeBytes,
                 'size' => $sizeFormatted,
                 'sha256' => $sha256,
+                'enabled' => true,
             ];
         }
         $downloadLinks = array_values($downloadLinks);

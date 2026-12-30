@@ -221,6 +221,39 @@ class EnforceTenantContext
             if ($this->tenantContext->storeId() === null) {
                 $fallbackStoreId = $request->attributes->get('token_store_id')
                     ?: ($hasSession ? ($request->session()->get('active_store_id') ?: $request->session()->get('store_id')) : null);
+
+                // Re-hydrate the default accessible branch when a persistent ("Keep me signed in")
+                // remember cookie restores a user into a fresh session without active_store_id.
+                if ((! is_string($fallbackStoreId) || $fallbackStoreId === '') && $hasSession) {
+                    $assignedIds = app(PermissionResolver::class)->assignedStoreIds(
+                        (string) $user->id,
+                        $effectiveTenantId,
+                        (bool) $request->session()->get('impersonator_id'),
+                    );
+                    $franchiseStoreIds = DB::table('franchises')
+                        ->where('tenant_id', $effectiveTenantId)
+                        ->whereNotNull('store_id')
+                        ->pluck('store_id')
+                        ->map(fn ($id) => (string) $id)
+                        ->all();
+
+                    $defaultStore = DB::table('stores')
+                        ->where('tenant_id', $effectiveTenantId)
+                        ->whereNull('deleted_at')
+                        ->where('status', 'active')
+                        ->when(! empty($franchiseStoreIds), fn ($q) => $q->whereNotIn('id', $franchiseStoreIds))
+                        ->when($assignedIds !== null, fn ($q) => $q->whereIn('id', $assignedIds))
+                        ->orderByDesc('is_default')
+                        ->orderBy('name')
+                        ->value('id');
+
+                    if (is_string($defaultStore) && $defaultStore !== '') {
+                        $fallbackStoreId = $defaultStore;
+                        $request->session()->put('active_store_id', $fallbackStoreId);
+                        $request->session()->put('store_id', $fallbackStoreId);
+                    }
+                }
+
                 if (is_string($fallbackStoreId) && $fallbackStoreId !== '') {
                     $this->tenantContext->setStoreId($fallbackStoreId);
                 }

@@ -33,6 +33,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { IconActionButton } from "@/components/procurement/icon-action-button";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { useRealtimeTopic } from "../../../lib/use-realtime-sse";
 import { OrgCentralSupplyCard } from "./org-central-supply-card";
 
@@ -728,7 +729,8 @@ export default function InterBranchTransfersPage() {
         title="Stock Transfer"
         description="Move stock between warehouses and retail stores with approval controls, live fleet tracking, partial receipt verification, and printable challans."
         aside={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="transfers" />
             <button
               type="button"
               onClick={() => void loadAll(page)}

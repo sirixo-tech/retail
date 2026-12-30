@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 
 interface LocationOption {
   id: string;
@@ -301,7 +302,8 @@ function StockMovementsInner() {
         }
         chips={[{ label: `${data?.total ?? 0} entries`, tone: "neutral" }]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <InventoryFeatureGuideButton pageKey="movements" />
             <Button variant="secondary" onClick={handleExportCsv} disabled={rows.length === 0}>
               <Download className="h-4 w-4" />
               Export CSV

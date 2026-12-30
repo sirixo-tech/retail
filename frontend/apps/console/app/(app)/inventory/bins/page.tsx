@@ -1,27 +1,44 @@
 "use client";
 
-import { Button, HeaderKpiChips, Modal, PageHeader, StatusBadge, confirmAction, notify } from "@selfx/ui";
+import { buildCode128SvgMarkup } from "@/app/lib/barcode-utils";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
+import {
+  RackFloorCanvas,
+  formatQty,
+  getRackStatus,
+  type BinBalanceItem,
+  type BinRow,
+  type BinsViewMode,
+  type GhostRackPreview,
+  type RackStatusKey,
+} from "@/components/warehouse-rack-wall";
+import { Button, Modal, confirmAction, notify } from "@selfx/ui";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   Archive,
   ArrowDownToLine,
-  ArrowRight,
   ArrowRightLeft,
-  Boxes,
+  Check,
+  CheckCircle2,
   History,
   Inbox,
   Layers,
+  LayoutGrid,
+  List,
   Loader2,
   MapPin,
+  Maximize2,
+  Minimize2,
+  Package,
   Pencil,
   Plus,
-  Printer,
   RefreshCw,
   Search,
   Store,
-  Trash2,
   Warehouse,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 interface LocationOpt {
   id: string;
@@ -32,28 +49,6 @@ interface LocationOpt {
   linked_stores?: Array<{ id: string; name: string }>;
 }
 
-interface BinBalanceItem {
-  store_item_id: string;
-  sku: string;
-  name_override?: string | null;
-  item_name?: string | null;
-  qty: number;
-}
-
-interface BinRow {
-  id: string;
-  zone: string;
-  aisle?: string | null;
-  rack?: string | null;
-  shelf?: string | null;
-  bin_code: string;
-  status: string;
-  total_qty: number;
-  total_units?: number;
-  max_capacity_units?: number | null;
-  items?: BinBalanceItem[];
-}
-
 interface UnbinnedItemRow {
   store_item_id: string;
   sku: string;
@@ -62,6 +57,7 @@ interface UnbinnedItemRow {
   on_hand: number;
   binned_qty: number;
   unbinned_qty: number;
+  image_url?: string | null;
 }
 
 interface PutawayRow {
@@ -85,6 +81,8 @@ interface StoreItemOpt {
   name: string;
   unit_short?: string | null;
   on_hand: string | number;
+  image_url?: string | null;
+  thumbnail_url?: string | null;
 }
 
 function readXsrf(): string {
@@ -125,26 +123,34 @@ function formatLocOption(loc: LocationOpt): string {
   return loc.code ? `${loc.name} [${loc.code}]` : loc.name;
 }
 
-function normalizeUnbinned(rawList: any[]): UnbinnedItemRow[] {
+function normalizeUnbinned(rawList: unknown[]): UnbinnedItemRow[] {
   return rawList
-    .map((u) => {
-      const onHand = Number(u?.on_hand ?? 0);
-      const binned = Number(u?.binned_qty ?? 0);
+    .map((entry) => {
+      const u = (entry ?? {}) as Record<string, unknown>;
+      const onHand = Number(u.on_hand ?? 0);
+      const binned = Number(u.binned_qty ?? 0);
       const unbinned =
-        u?.unbinned_qty !== undefined && u?.unbinned_qty !== null
+        u.unbinned_qty !== undefined && u.unbinned_qty !== null
           ? Number(u.unbinned_qty)
           : Math.max(0, Number((onHand - binned).toFixed(3)));
       return {
-        store_item_id: String(u?.store_item_id ?? u?.id ?? ""),
-        sku: String(u?.sku ?? ""),
-        name: String(u?.name ?? u?.item_name ?? u?.name_override ?? u?.sku ?? "Item"),
-        unit_short: u?.unit_short ? String(u.unit_short) : "pcs",
+        store_item_id: String(u.store_item_id ?? u.id ?? ""),
+        sku: String(u.sku ?? ""),
+        name: String(u.name ?? u.item_name ?? u.name_override ?? u.sku ?? "Item"),
+        unit_short: u.unit_short ? String(u.unit_short) : "pcs",
         on_hand: onHand,
         binned_qty: binned,
         unbinned_qty: unbinned,
+        image_url: typeof u.image_url === "string" ? u.image_url : null,
       };
     })
     .filter((u) => u.store_item_id && u.unbinned_qty > 0.0001);
+}
+
+function suggestNextRackCode(existingCodes: Set<string>, prefix = "R"): string {
+  let num = 1;
+  while (existingCodes.has(`${prefix}${num}`)) num += 1;
+  return `${prefix}${num}`;
 }
 
 export default function WarehouseBinsAndPutawayPage() {
@@ -155,23 +161,41 @@ export default function WarehouseBinsAndPutawayPage() {
   const [putaways, setPutaways] = useState<PutawayRow[]>([]);
   const [items, setItems] = useState<StoreItemOpt[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"bins" | "unbinned" | "putaways">("bins");
-  const [search, setSearch] = useState("");
-  const [zoneFilter, setZoneFilter] = useState("");
-  const [unbinnedSearch, setUnbinnedSearch] = useState("");
-  const [ledgerSearch, setLedgerSearch] = useState("");
-  const [ledgerZoneFilter, setLedgerZoneFilter] = useState("");
 
-  // Create / Edit Bin Modal
-  const [binModalOpen, setBinModalOpen] = useState(false);
+  // Architectural Blueprint Toolbar States
+  const [zoneFilter, setZoneFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | RackStatusKey>("all");
+  const [viewMode, setViewMode] = useState<BinsViewMode>("floor");
+  const [editLayout, setEditLayout] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [showAisles, setShowAisles] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const [showLabels, setShowLabels] = useState(true);
+  const [showGrid, setShowGrid] = useState(true);
+
+  // Glowing Newly-Added / Updated Rack IDs (pure border-only trace auto-expires after 3.3s)
+  const [glowingBinIds, setGlowingBinIds] = useState<Set<string>>(new Set());
+  const glowTimersRef = useRef<Map<string, number>>(new Map());
+
+  // On-Demand Slide-Over Drawers
+  const [selectedBinId, setSelectedBinId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [unbinnedDrawerOpen, setUnbinnedDrawerOpen] = useState(false);
+  const [unbinnedSearch, setUnbinnedSearch] = useState("");
+
+  // Live Slide-Over Add / Edit Rack Panel (non-blocking so user sees Ghost Preview on Canvas!)
+  const [rackPanelOpen, setRackPanelOpen] = useState(false);
   const [editingBin, setEditingBin] = useState<BinRow | null>(null);
   const [zone, setZone] = useState("ZONE-A");
-  const [aisle, setAisle] = useState("A1");
-  const [rack, setRack] = useState("R1");
-  const [shelf, setShelf] = useState("S1");
   const [binCode, setBinCode] = useState("");
+  const [aisle, setAisle] = useState("");
+  const [rack, setRack] = useState("");
+  const [shelf, setShelf] = useState("");
   const [binStatus, setBinStatus] = useState<"active" | "inactive">("active");
   const [maxCapacity, setMaxCapacity] = useState("");
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchPrefix, setBatchPrefix] = useState("A");
+  const [batchCount, setBatchCount] = useState(4);
   const [savingBin, setSavingBin] = useState(false);
 
   // Putaway Modal
@@ -183,7 +207,7 @@ export default function WarehouseBinsAndPutawayPage() {
   const [pwNotes, setPwNotes] = useState("");
   const [savingPutaway, setSavingPutaway] = useState(false);
 
-  // Move / Re-Slot Modal (POST /api/v1/stores/{store}/bins/transfer)
+  // Move / Re-Slot Modal
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveFromBinId, setMoveFromBinId] = useState("");
   const [moveToBinId, setMoveToBinId] = useState("");
@@ -193,8 +217,42 @@ export default function WarehouseBinsAndPutawayPage() {
   const [movingStock, setMovingStock] = useState(false);
   const [deletingBinId, setDeletingBinId] = useState<string | null>(null);
 
-  const loadAll = useCallback(async (sid: string) => {
-    if (!sid) return;
+  // Full Activity Ledger Modal
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [ledgerSearch, setLedgerSearch] = useState("");
+
+  const triggerGlow = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setGlowingBinIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    for (const id of ids) {
+      const prevTimer = glowTimersRef.current.get(id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      const timer = window.setTimeout(() => {
+        setGlowingBinIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        glowTimersRef.current.delete(id);
+      }, 3300);
+      glowTimersRef.current.set(id, timer);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timers = glowTimersRef.current;
+    return () => {
+      for (const t of timers.values()) window.clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
+
+  const loadAll = useCallback(async (sid: string): Promise<BinRow[]> => {
+    if (!sid) return [];
     setLoading(true);
     try {
       const [binsRes, pwRes, itemsRes] = await Promise.all([
@@ -212,8 +270,14 @@ export default function WarehouseBinsAndPutawayPage() {
         }),
       ]);
 
+      let normalizedBins: BinRow[] = [];
       if (binsRes.ok) {
-        const j = (await binsRes.json().catch(() => ({}))) as any;
+        const j = (await binsRes.json().catch(() => ({}))) as {
+          data?: BinRow[] | { bins?: BinRow[]; unbinned_items?: unknown[] };
+          bins?: BinRow[];
+          meta?: { unbinned_items?: unknown[] };
+          unbinned_items?: unknown[];
+        };
         const binRows: BinRow[] = Array.isArray(j?.data)
           ? j.data
           : Array.isArray(j?.data?.bins)
@@ -221,24 +285,22 @@ export default function WarehouseBinsAndPutawayPage() {
             : Array.isArray(j?.bins)
               ? j.bins
               : [];
-        setBins(
-          binRows.map((b) => ({
-            ...b,
-            total_qty: Number(b.total_units ?? b.total_qty ?? 0),
-            total_units: Number(b.total_units ?? b.total_qty ?? 0),
-            max_capacity_units:
-              b.max_capacity_units !== undefined && b.max_capacity_units !== null
-                ? Number(b.max_capacity_units)
-                : null,
-          })),
-        );
+        normalizedBins = binRows.map((b) => ({
+          ...b,
+          total_qty: Number(b.total_units ?? b.total_qty ?? 0),
+          total_units: Number(b.total_units ?? b.total_qty ?? 0),
+          max_capacity_units:
+            b.max_capacity_units !== undefined && b.max_capacity_units !== null
+              ? Number(b.max_capacity_units)
+              : null,
+        }));
+        setBins(normalizedBins);
 
-        const rawUnbinned = j?.data?.unbinned_items ?? j?.meta?.unbinned_items ?? j?.unbinned_items;
-        if (Array.isArray(rawUnbinned)) {
-          setServerUnbinned(normalizeUnbinned(rawUnbinned));
-        } else {
-          setServerUnbinned(null);
-        }
+        const rawUnbinned =
+          (!Array.isArray(j?.data) ? j?.data?.unbinned_items : undefined) ??
+          j?.meta?.unbinned_items ??
+          j?.unbinned_items;
+        setServerUnbinned(Array.isArray(rawUnbinned) ? normalizeUnbinned(rawUnbinned) : null);
       } else {
         setBins([]);
         setServerUnbinned(null);
@@ -266,6 +328,8 @@ export default function WarehouseBinsAndPutawayPage() {
       } else {
         setItems([]);
       }
+
+      return normalizedBins;
     } finally {
       setLoading(false);
     }
@@ -340,20 +404,86 @@ export default function WarehouseBinsAndPutawayPage() {
     [locations, storeId],
   );
 
-  // Unbinned Stock Queue: uses backend unbinned_items when provided, with accurate fallback
-  const unbinnedItems = useMemo<UnbinnedItemRow[]>(() => {
-    if (serverUnbinned !== null) return serverUnbinned;
-    const binnedByItem = new Map<string, number>();
+  const existingCodeSet = useMemo(
+    () => new Set(bins.map((b) => b.bin_code.trim().toUpperCase())),
+    [bins],
+  );
+
+  const pickOrderMap = useMemo(() => {
+    const sorted = [...bins].sort((a, b) =>
+      `${a.zone}-${a.aisle || ""}-${a.rack || ""}-${a.shelf || ""}-${a.bin_code}`.localeCompare(
+        `${b.zone}-${b.aisle || ""}-${b.rack || ""}-${b.shelf || ""}-${b.bin_code}`,
+        undefined,
+        { numeric: true },
+      ),
+    );
+    const map = new Map<string, number>();
+    sorted.forEach((b, idx) => map.set(b.id, idx + 1));
+    return map;
+  }, [bins]);
+
+  // Zone counts (Row 1 pills, matching Floor live's `test 4 | Outside Ground 3`)
+  const zoneCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const b of bins) {
+      const z = b.zone?.trim() || "ZONE-A";
+      map.set(z, (map.get(z) ?? 0) + 1);
+    }
+    return Array.from(map.entries()).sort(([a], [b]) => {
+      const aTail = a.replace(/^ZONE[-_\s]*/i, "");
+      const bTail = b.replace(/^ZONE[-_\s]*/i, "");
+      const aAlpha = /^[A-Z]/i.test(aTail);
+      const bAlpha = /^[A-Z]/i.test(bTail);
+      if (aAlpha !== bAlpha) return aAlpha ? -1 : 1;
+      return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+    });
+  }, [bins]);
+
+  // Zone-scoped bins
+  const zoneScopedBins = useMemo(() => {
+    const list = zoneFilter ? bins.filter((b) => b.zone === zoneFilter) : bins;
+    return [...list].sort((a, b) => (pickOrderMap.get(a.id) ?? 9999) - (pickOrderMap.get(b.id) ?? 9999));
+  }, [bins, zoneFilter, pickOrderMap]);
+
+  // Status counts for Row 2 pills (`All | Empty | Stocked | Near Full | Full | Inactive`)
+  const statusCounts = useMemo(() => {
+    const counts: Record<"all" | RackStatusKey, number> = {
+      all: zoneScopedBins.length,
+      empty: 0,
+      stocked: 0,
+      near_full: 0,
+      full: 0,
+      inactive: 0,
+    };
+    for (const b of zoneScopedBins) {
+      counts[getRackStatus(b).key] += 1;
+    }
+    return counts;
+  }, [zoneScopedBins]);
+
+  const visibleBins = useMemo(() => {
+    if (statusFilter === "all") return zoneScopedBins;
+    return zoneScopedBins.filter((b) => getRackStatus(b).key === statusFilter);
+  }, [zoneScopedBins, statusFilter]);
+
+  // Unbinned Stock Queue
+  const binnedByItemMap = useMemo(() => {
+    const map = new Map<string, number>();
     for (const b of bins) {
       for (const it of b.items ?? []) {
-        binnedByItem.set(it.store_item_id, (binnedByItem.get(it.store_item_id) ?? 0) + Number(it.qty || 0));
+        map.set(it.store_item_id, Number(((map.get(it.store_item_id) ?? 0) + Number(it.qty || 0)).toFixed(3)));
       }
     }
+    return map;
+  }, [bins]);
+
+  const unbinnedItems = useMemo<UnbinnedItemRow[]>(() => {
+    if (serverUnbinned !== null) return serverUnbinned;
     const list: UnbinnedItemRow[] = [];
     for (const it of items) {
       const onHand = Number(it.on_hand || 0);
       if (onHand <= 0) continue;
-      const binned = Number((binnedByItem.get(it.id) ?? 0).toFixed(3));
+      const binned = binnedByItemMap.get(it.id) ?? 0;
       const diff = Number((onHand - binned).toFixed(3));
       if (diff > 0.0001) {
         list.push({
@@ -364,148 +494,86 @@ export default function WarehouseBinsAndPutawayPage() {
           on_hand: onHand,
           binned_qty: binned,
           unbinned_qty: diff,
+          image_url: it.image_url ?? it.thumbnail_url ?? null,
         });
       }
     }
     return list.sort((a, b) => b.unbinned_qty - a.unbinned_qty);
-  }, [serverUnbinned, bins, items]);
+  }, [serverUnbinned, items, binnedByItemMap]);
 
   const filteredUnbinned = useMemo(() => {
     const q = unbinnedSearch.trim().toLowerCase();
     if (!q) return unbinnedItems;
-    return unbinnedItems.filter(
-      (u) => u.name.toLowerCase().includes(q) || u.sku.toLowerCase().includes(q),
-    );
+    return unbinnedItems.filter((u) => u.name.toLowerCase().includes(q) || u.sku.toLowerCase().includes(q));
   }, [unbinnedItems, unbinnedSearch]);
-
-  const zones = useMemo(
-    () => Array.from(new Set(bins.map((b) => b.zone).filter(Boolean))).sort(),
-    [bins],
-  );
-
-  const ledgerZones = useMemo(
-    () => Array.from(new Set(putaways.map((p) => p.zone).filter(Boolean))).sort(),
-    [putaways],
-  );
-
-  // Pick-path sorted bins (Zone → Aisle → Rack → Shelf → Bin Code) with global pick rank
-  const pickOrderMap = useMemo(() => {
-    const sorted = [...bins].sort((a, b) =>
-      `${a.zone}-${a.aisle || ""}-${a.rack || ""}-${a.shelf || ""}-${a.bin_code}`.localeCompare(
-        `${b.zone}-${b.aisle || ""}-${b.rack || ""}-${b.shelf || ""}-${b.bin_code}`,
-      ),
-    );
-    const map = new Map<string, number>();
-    sorted.forEach((b, idx) => map.set(b.id, idx + 1));
-    return map;
-  }, [bins]);
-
-  const filteredBins = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return [...bins]
-      .filter((b) => {
-        if (zoneFilter && b.zone !== zoneFilter) return false;
-        if (!q) return true;
-        return (
-          b.bin_code.toLowerCase().includes(q) ||
-          b.zone.toLowerCase().includes(q) ||
-          (b.aisle || "").toLowerCase().includes(q) ||
-          (b.rack || "").toLowerCase().includes(q) ||
-          (b.shelf || "").toLowerCase().includes(q) ||
-          (b.items ?? []).some(
-            (i) =>
-              i.sku.toLowerCase().includes(q) ||
-              (i.name_override || i.item_name || "").toLowerCase().includes(q),
-          )
-        );
-      })
-      .sort((a, b) => (pickOrderMap.get(a.id) ?? 9999) - (pickOrderMap.get(b.id) ?? 9999));
-  }, [bins, search, zoneFilter, pickOrderMap]);
-
-  // Group bins by Zone / Aisle for visual rack map
-  const groupedRackSections = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        key: string;
-        zone: string;
-        aisle: string;
-        bins: BinRow[];
-        totalUnits: number;
-      }
-    >();
-    for (const b of filteredBins) {
-      const aisleLabel = b.aisle?.trim() ? `Aisle ${b.aisle.trim()}` : "General";
-      const key = `${b.zone}::${aisleLabel}`;
-      const existing = map.get(key);
-      const units = Number(b.total_units ?? b.total_qty ?? 0);
-      if (existing) {
-        existing.bins.push(b);
-        existing.totalUnits = Number((existing.totalUnits + units).toFixed(3));
-      } else {
-        map.set(key, {
-          key,
-          zone: b.zone,
-          aisle: aisleLabel,
-          bins: [b],
-          totalUnits: units,
-        });
-      }
-    }
-    return Array.from(map.values());
-  }, [filteredBins]);
 
   const filteredPutaways = useMemo(() => {
     const q = ledgerSearch.trim().toLowerCase();
-    return putaways.filter((pw) => {
-      if (ledgerZoneFilter && pw.zone !== ledgerZoneFilter) return false;
-      if (!q) return true;
-      return (
+    if (!q) return putaways;
+    return putaways.filter(
+      (pw) =>
         pw.bin_code.toLowerCase().includes(q) ||
         pw.zone.toLowerCase().includes(q) ||
         pw.sku.toLowerCase().includes(q) ||
         (pw.item_name || "").toLowerCase().includes(q) ||
-        (pw.scanned_barcode || "").toLowerCase().includes(q) ||
-        (pw.notes || "").toLowerCase().includes(q)
-      );
-    });
-  }, [putaways, ledgerSearch, ledgerZoneFilter]);
+        (pw.notes || "").toLowerCase().includes(q),
+    );
+  }, [putaways, ledgerSearch]);
 
-  const totalUnitsStored = useMemo(
-    () => Number(bins.reduce((sum, b) => sum + Number(b.total_units ?? b.total_qty ?? 0), 0).toFixed(3)),
-    [bins],
-  );
+  // Live Ghost Preview Tile displayed on canvas while user is adding a new rack
+  const ghostPreview = useMemo<GhostRackPreview | null>(() => {
+    if (!rackPanelOpen || editingBin) return null;
+    if (batchMode) {
+      const pfx = batchPrefix.trim().toUpperCase() || "A";
+      const safeCount = Math.min(12, Math.max(1, batchCount));
+      return {
+        code: `${pfx}1–${pfx}${safeCount}`,
+        zone: zone.trim().toUpperCase() || "ZONE-A",
+        subtitle: zone.trim().toUpperCase() || "ZONE-A",
+        batchCount: safeCount,
+      };
+    }
+    return {
+      code: binCode.trim().toUpperCase() || "NEW",
+      zone: zone.trim().toUpperCase() || "ZONE-A",
+      subtitle: maxCapacity.trim() ? `0 / ${maxCapacity}` : "Empty",
+    };
+  }, [rackPanelOpen, editingBin, batchMode, batchPrefix, batchCount, binCode, zone, maxCapacity]);
 
-  function openCreateBinModal() {
+  function openAddRackPanel(defaultZone?: string) {
+    setInspectorOpen(false);
+    setUnbinnedDrawerOpen(false);
     setEditingBin(null);
-    setZone(zones[0] || "ZONE-A");
-    setAisle("A1");
-    setRack("R1");
-    setShelf("S1");
-    setBinCode("");
+    const z = defaultZone || zoneFilter || zoneCounts[0]?.[0] || "ZONE-A";
+    setZone(z);
+    setBinCode(suggestNextRackCode(existingCodeSet, "A"));
+    setAisle("");
+    setRack("");
+    setShelf("");
     setBinStatus("active");
     setMaxCapacity("");
-    setBinModalOpen(true);
+    setBatchMode(false);
+    setBatchPrefix("A");
+    setBatchCount(4);
+    setRackPanelOpen(true);
   }
 
-  function openEditBinModal(b: BinRow) {
+  function openEditRackPanel(b: BinRow) {
+    setInspectorOpen(false);
     setEditingBin(b);
     setZone(b.zone || "ZONE-A");
+    setBinCode(b.bin_code || "");
     setAisle(b.aisle || "");
     setRack(b.rack || "");
     setShelf(b.shelf || "");
-    setBinCode(b.bin_code || "");
     setBinStatus(b.status === "inactive" ? "inactive" : "active");
-    setMaxCapacity(
-      b.max_capacity_units !== undefined && b.max_capacity_units !== null
-        ? String(b.max_capacity_units)
-        : "",
-    );
-    setBinModalOpen(true);
+    setMaxCapacity(b.max_capacity_units ? String(b.max_capacity_units) : "");
+    setBatchMode(false);
+    setRackPanelOpen(true);
   }
 
   function openPutawayModal(opts?: { binId?: string; itemId?: string; qty?: string }) {
-    setPwBinId(opts?.binId ?? bins[0]?.id ?? "");
+    setPwBinId(opts?.binId ?? selectedBinId ?? bins[0]?.id ?? "");
     setPwItemId(opts?.itemId ?? "");
     setPwQty(opts?.qty ?? "");
     setPwBarcode("");
@@ -524,93 +592,76 @@ export default function WarehouseBinsAndPutawayPage() {
     setMoveOpen(true);
   }
 
-  function handlePrintBinLabel(b: BinRow) {
-    const pickNo = pickOrderMap.get(b.id) ?? 1;
-    const locName = activeLocation?.name || "Warehouse";
-    const coords = [
-      b.zone,
-      b.aisle ? `Aisle ${b.aisle}` : null,
-      b.rack ? `Rack ${b.rack}` : null,
-      b.shelf ? `Shelf ${b.shelf}` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
-    const win = window.open("", "_blank", "width=460,height=340");
-    if (!win) {
-      notify.error("Allow pop-ups to print the bin rack label.");
-      return;
-    }
-
-    // Generate deterministic SVG visual barcode strips from bin code characters
-    const codeStr = b.bin_code.toUpperCase();
-    const bars: string[] = [];
-    let x = 10;
-    for (let i = 0; i < codeStr.length; i++) {
-      const ch = codeStr.charCodeAt(i);
-      const w1 = ((ch % 3) + 1) * 2;
-      const w2 = (((ch >> 2) % 2) + 1) * 2;
-      bars.push(`<rect x="${x}" y="0" width="${w1}" height="46" fill="black" />`);
-      x += w1 + 2;
-      bars.push(`<rect x="${x}" y="0" width="${w2}" height="46" fill="black" />`);
-      x += w2 + 3;
-    }
-    const svgWidth = Math.max(220, x + 10);
-
-    win.document.open();
-    win.document.write(`<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Bin Label — ${escapeHtml(codeStr)}</title>
-  <style>
-    @page { size: 100mm 60mm; margin: 4mm; }
-    body { margin: 0; padding: 14px; font-family: ui-sans-serif, system-ui, sans-serif; color: black; background: white; }
-    .card { border: 2px solid black; border-radius: 10px; padding: 14px 16px; max-width: 360px; margin: 0 auto; }
-    .top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; border-bottom: 1.5px solid black; padding-bottom: 6px; margin-bottom: 10px; }
-    .pick { border: 1.5px solid black; border-radius: 4px; padding: 2px 6px; font-family: ui-monospace, monospace; }
-    .code { font-family: ui-monospace, monospace; font-size: 30px; font-weight: 900; letter-spacing: 0.04em; text-align: center; margin: 4px 0 6px; }
-    .coords { text-align: center; font-size: 12px; font-weight: 600; margin-bottom: 10px; }
-    .barcode { display: flex; justify-content: center; margin-top: 6px; }
-    .cap { text-align: center; font-size: 10px; margin-top: 8px; opacity: 0.75; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="top">
-      <span>${escapeHtml(locName)}</span>
-      <span class="pick">PICK #${pickNo}</span>
-    </div>
-    <div class="code">${escapeHtml(codeStr)}</div>
-    <div class="coords">${escapeHtml(coords)}</div>
-    <div class="barcode">
-      <svg width="${svgWidth}" height="48" viewBox="0 0 ${svgWidth} 48" xmlns="http://www.w3.org/2000/svg">
-        ${bars.join("")}
-      </svg>
-    </div>
-    ${b.max_capacity_units ? `<div class="cap">Max Capacity: ${b.max_capacity_units} units</div>` : ""}
-  </div>
-  <script>window.onload = function () { window.print(); };</script>
-</body>
-</html>`);
-    win.document.close();
-  }
-
-  async function handleSaveBin(e: FormEvent) {
+  async function handleSaveRack(e: FormEvent) {
     e.preventDefault();
-    if (!storeId || !zone.trim() || !binCode.trim() || savingBin) return;
+    if (!storeId || !zone.trim() || savingBin) return;
     setSavingBin(true);
     try {
       await fetch("/sanctum/csrf-cookie", { credentials: "include" }).catch(() => null);
+      const token = readXsrf();
       const capVal = maxCapacity.trim() ? Number(maxCapacity) : null;
+      const safeCap = capVal !== null && Number.isFinite(capVal) && capVal > 0 ? capVal : null;
+      const zClean = zone.trim().toUpperCase();
+
+      if (!editingBin && batchMode) {
+        const pfx = batchPrefix.trim().toUpperCase() || "A";
+        const count = Math.min(12, Math.max(1, batchCount));
+        const used = new Set(existingCodeSet);
+        const createdIds: string[] = [];
+        let num = 1;
+        for (let i = 0; i < count; i++) {
+          while (used.has(`${pfx}${num}`)) num += 1;
+          const code = `${pfx}${num}`;
+          used.add(code);
+          const res = await fetch(`/api/v1/stores/${encodeURIComponent(storeId)}/bins`, {
+            method: "POST",
+            credentials: "include",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json",
+              "X-XSRF-TOKEN": token,
+            },
+            body: JSON.stringify({
+              zone: zClean,
+              aisle: aisle.trim() || null,
+              rack: rack.trim() || null,
+              shelf: shelf.trim() || null,
+              bin_code: code,
+              status: "active",
+              max_capacity_units: safeCap,
+            }),
+          });
+          if (res.ok) {
+            const j = (await res.json().catch(() => ({}))) as { data?: { id?: string } };
+            if (j?.data?.id) createdIds.push(j.data.id);
+          }
+        }
+        if (createdIds.length > 0) {
+          setRackPanelOpen(false);
+          if (zoneFilter && zoneFilter !== zClean) setZoneFilter(zClean);
+          if (statusFilter !== "all" && statusFilter !== "empty") setStatusFilter("all");
+          const fresh = await loadAll(storeId);
+          const idsToGlow =
+            createdIds.length > 0
+              ? createdIds
+              : fresh.filter((b) => b.zone === zClean).slice(-count).map((b) => b.id);
+          triggerGlow(idsToGlow);
+          notify.success(`Added ${createdIds.length} racks in ${zClean}.`);
+        } else {
+          notify.error("Could not create batch racks.");
+        }
+        return;
+      }
+
+      if (!binCode.trim()) return;
       const payload = {
-        zone: zone.trim(),
+        zone: zClean,
         aisle: aisle.trim() || null,
         rack: rack.trim() || null,
         shelf: shelf.trim() || null,
         bin_code: binCode.trim().toUpperCase(),
         status: binStatus,
-        max_capacity_units: capVal !== null && Number.isFinite(capVal) && capVal > 0 ? capVal : null,
+        max_capacity_units: safeCap,
       };
 
       const url = editingBin
@@ -623,25 +674,34 @@ export default function WarehouseBinsAndPutawayPage() {
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
-          "X-XSRF-TOKEN": readXsrf(),
+          "X-XSRF-TOKEN": token,
         },
         body: JSON.stringify(payload),
       });
-      const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        data?: { id?: string };
+        error?: { message?: string };
+        message?: string;
+      };
       if (!res.ok) {
-        notify.error(body.error?.message || body.message || "Could not save storage bin.");
+        notify.error(body.error?.message || body.message || "Could not save rack.");
         return;
       }
-      notify.success(
-        editingBin
-          ? `Updated bin ${payload.bin_code}.`
-          : `Created bin ${payload.bin_code}.`,
-      );
-      setBinModalOpen(false);
+
+      const wasEdit = Boolean(editingBin);
+      const createdId = body?.data?.id;
+      setRackPanelOpen(false);
       setEditingBin(null);
-      setBinCode("");
-      setMaxCapacity("");
-      await loadAll(storeId);
+      if (!wasEdit) {
+        if (zoneFilter && zoneFilter !== zClean) setZoneFilter(zClean);
+        if (statusFilter !== "all" && statusFilter !== "empty") setStatusFilter("all");
+      }
+      const fresh = await loadAll(storeId);
+      const targetId =
+        createdId ||
+        fresh.find((b) => b.bin_code.toUpperCase() === payload.bin_code && b.zone === zClean)?.id;
+      if (targetId) triggerGlow([targetId]);
+      notify.success(wasEdit ? `Updated rack ${payload.bin_code}.` : `Added rack ${payload.bin_code}.`);
     } finally {
       setSavingBin(false);
     }
@@ -650,12 +710,12 @@ export default function WarehouseBinsAndPutawayPage() {
   async function handleDeleteBin(b: BinRow) {
     if (!storeId || deletingBinId) return;
     const confirmed = await confirmAction({
-      title: `Delete bin ${b.bin_code}?`,
+      title: `Delete rack ${b.bin_code}?`,
       message:
         Number(b.total_units ?? b.total_qty ?? 0) > 0
-          ? `Bin ${b.bin_code} still holds ${b.total_units ?? b.total_qty} unit(s). Move stock out first or confirm deletion if allowed.`
-          : `Permanently delete storage bin ${b.bin_code} (${b.zone})?`,
-      confirmLabel: "Delete Bin",
+          ? `Rack ${b.bin_code} holds ${b.total_units ?? b.total_qty} unit(s). Move stock out first before deleting.`
+          : `Permanently delete rack ${b.bin_code} (${b.zone})?`,
+      confirmLabel: "Delete Rack",
       tone: "danger",
     });
     if (!confirmed) return;
@@ -668,18 +728,17 @@ export default function WarehouseBinsAndPutawayPage() {
         {
           method: "DELETE",
           credentials: "include",
-          headers: {
-            Accept: "application/json",
-            "X-XSRF-TOKEN": readXsrf(),
-          },
+          headers: { Accept: "application/json", "X-XSRF-TOKEN": readXsrf() },
         },
       );
       const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
       if (!res.ok) {
-        notify.error(body.error?.message || body.message || "Could not delete storage bin.");
+        notify.error(body.error?.message || body.message || "Could not delete rack.");
         return;
       }
-      notify.success(`Deleted bin ${b.bin_code}.`);
+      setInspectorOpen(false);
+      setSelectedBinId(null);
+      notify.success(`Deleted rack ${b.bin_code}.`);
       await loadAll(storeId);
     } finally {
       setDeletingBinId(null);
@@ -691,7 +750,7 @@ export default function WarehouseBinsAndPutawayPage() {
     if (!storeId || !pwBinId || !pwItemId || !pwQty || savingPutaway) return;
     const qtyNum = Number(pwQty);
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
-      notify.error("Enter a positive putaway quantity.");
+      notify.error("Enter a positive quantity.");
       return;
     }
     setSavingPutaway(true);
@@ -720,15 +779,18 @@ export default function WarehouseBinsAndPutawayPage() {
       });
       const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
       if (!res.ok) {
-        notify.error(body.error?.message || body.message || "Could not record putaway.");
+        notify.error(body.error?.message || body.message || "Could not assign stock.");
         return;
       }
-      notify.success("Stock putaway posted to rack bin.");
+      const targetId = pwBinId;
       setPutawayOpen(false);
+      setUnbinnedDrawerOpen(false);
       setPwQty("");
       setPwBarcode("");
       setPwNotes("");
       await loadAll(storeId);
+      triggerGlow([targetId]);
+      notify.success("Stock assigned to rack.");
     } finally {
       setSavingPutaway(false);
     }
@@ -738,7 +800,7 @@ export default function WarehouseBinsAndPutawayPage() {
     e.preventDefault();
     if (!storeId || !moveFromBinId || !moveToBinId || !moveItemId || !moveQty || movingStock) return;
     if (moveFromBinId === moveToBinId) {
-      notify.error("Choose a different destination bin.");
+      notify.error("Choose a different destination rack.");
       return;
     }
     const qtyNum = Number(moveQty);
@@ -767,15 +829,68 @@ export default function WarehouseBinsAndPutawayPage() {
       });
       const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
       if (!res.ok) {
-        notify.error(body.error?.message || body.message || "Could not move stock between bins.");
+        notify.error(body.error?.message || body.message || "Could not move stock.");
         return;
       }
-      notify.success("Stock re-slotted to target bin.");
+      const destId = moveToBinId;
       setMoveOpen(false);
       await loadAll(storeId);
+      triggerGlow([destId]);
+      notify.success("Stock moved to destination rack.");
     } finally {
       setMovingStock(false);
     }
+  }
+
+  function handlePrintBinLabel(b: BinRow) {
+    const pickNo = pickOrderMap.get(b.id) ?? 1;
+    const locName = activeLocation?.name || "Warehouse";
+    const coords = [b.zone, b.aisle, b.rack, b.shelf].filter(Boolean).join(" · ");
+    const win = window.open("", "_blank", "width=460,height=340");
+    if (!win) {
+      notify.error("Allow pop-ups to print the rack barcode label.");
+      return;
+    }
+    const codeStr = b.bin_code.toUpperCase().trim();
+    const barcodeSvg = buildCode128SvgMarkup(codeStr, 54);
+
+    win.document.open();
+    win.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Rack Barcode — ${escapeHtml(codeStr)}</title>
+  <style>
+    @page { size: 100mm 60mm; margin: 4mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 14px; font-family: ui-sans-serif, system-ui, sans-serif; color: #000000; background: #ffffff; }
+    .card { border: 2px solid #000000; border-radius: 10px; padding: 14px 18px 16px; max-width: 360px; margin: 0 auto; text-align: center; }
+    .top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; border-bottom: 1.5px solid #000000; padding-bottom: 6px; margin-bottom: 10px; }
+    .pick { border: 1.5px solid #000000; border-radius: 4px; padding: 2px 6px; font-family: ui-monospace, monospace; }
+    .code { font-family: ui-monospace, monospace; font-size: 28px; font-weight: 900; letter-spacing: 0.04em; margin: 4px 0 4px; }
+    .coords { font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+    .barcode { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; }
+    .barcode svg { display: block; width: 100%; max-width: 280px; height: 54px; margin: 0 auto; }
+    .barcode-caption { margin-top: 4px; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.16em; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top">
+      <span>${escapeHtml(locName)}</span>
+      <span class="pick">PICK #${pickNo}</span>
+    </div>
+    <div class="code">${escapeHtml(codeStr)}</div>
+    <div class="coords">${escapeHtml(coords)}</div>
+    <div class="barcode">
+      ${barcodeSvg}
+      <div class="barcode-caption">${escapeHtml(codeStr)}</div>
+    </div>
+  </div>
+  <script>window.onload = function () { window.print(); };</script>
+</body>
+</html>`);
+    win.document.close();
   }
 
   const moveSourceBin = useMemo(
@@ -784,644 +899,738 @@ export default function WarehouseBinsAndPutawayPage() {
   );
   const moveSourceItems = moveSourceBin?.items ?? [];
 
+  const statusPillDefs: Array<{
+    key: "all" | RackStatusKey;
+    label: string;
+    idleClass: string;
+    hideIfZero?: boolean;
+  }> = [
+    { key: "all", label: "All", idleClass: "border-line bg-bg/60 text-ink-2 hover:bg-bg hover:text-ink" },
+    {
+      key: "empty",
+      label: "Empty",
+      idleClass:
+        "border-emerald-200/80 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-800/60 dark:bg-emerald-950/35 dark:text-emerald-300",
+    },
+    {
+      key: "stocked",
+      label: "Stocked",
+      idleClass: "border-accent/25 bg-accent-soft/60 text-accent hover:bg-accent-soft",
+    },
+    {
+      key: "near_full",
+      label: "Near Full",
+      idleClass:
+        "border-amber-200/80 bg-amber-50/70 text-amber-700 hover:bg-amber-100/70 dark:border-amber-800/60 dark:bg-amber-950/35 dark:text-amber-300",
+    },
+    {
+      key: "full",
+      label: "Full",
+      idleClass:
+        "border-rose-200/80 bg-rose-50/70 text-rose-700 hover:bg-rose-100/70 dark:border-rose-800/60 dark:bg-rose-950/35 dark:text-rose-300",
+    },
+    {
+      key: "inactive",
+      label: "Inactive",
+      idleClass: "border-line bg-bg/60 text-ink-3 hover:text-ink",
+      hideIfZero: true,
+    },
+  ];
+
+  const blueprintToggles: Array<{
+    key: string;
+    label: string;
+    checked: boolean;
+    onChange: (next: boolean) => void;
+  }> = [
+    { key: "aisles", label: "Show Aisles", checked: showAisles, onChange: setShowAisles },
+    { key: "heatmap", label: "Occupancy Heatmap", checked: showHeatmap, onChange: setShowHeatmap },
+    { key: "labels", label: "Labels", checked: showLabels, onChange: setShowLabels },
+    { key: "grid", label: "Grid", checked: showGrid, onChange: setShowGrid },
+  ];
+
   return (
-    <div className="space-y-5 pb-12">
-      <PageHeader
-        icon={<MapPin className="h-5 w-5" />}
-        title="Racks & Storage Bins"
-        description="Map warehouse aisles, racks & shelves for fast put-away and guided order picking"
-        aside={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-1.5">
-              {activeLocation?.warehouse_type === "in_store_hub" ? (
-                <Archive size={14} className="text-amber-600 dark:text-amber-400" />
-              ) : activeLocation?.location_role === "warehouse" ? (
-                <Warehouse size={14} className="text-purple-600 dark:text-purple-400" />
-              ) : (
-                <Store size={14} className="text-emerald-600 dark:text-emerald-400" />
-              )}
-              <select
-                value={storeId}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setStoreId(next);
-                  setZoneFilter("");
-                  setLedgerZoneFilter("");
-                  void loadAll(next);
-                }}
-                aria-label="Storage location"
-                className="bg-transparent text-xs font-semibold text-ink focus:outline-none cursor-pointer"
-              >
-                {groupedLocs.warehouses.length > 0 ? (
-                  <optgroup label="Dark Stores & Warehouses">
-                    {groupedLocs.warehouses.map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {formatLocOption(loc)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                {groupedLocs.backrooms.length > 0 ? (
-                  <optgroup label="In-Store Backrooms">
-                    {groupedLocs.backrooms.map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {formatLocOption(loc)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-                {groupedLocs.stores.length > 0 ? (
-                  <optgroup label="Retail Stores (POS)">
-                    {groupedLocs.stores.map((loc) => (
-                      <option key={loc.id} value={loc.id}>
-                        {formatLocOption(loc)}
-                      </option>
-                    ))}
-                  </optgroup>
-                ) : null}
-              </select>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => openPutawayModal()}
-              disabled={bins.length === 0}
-            >
-              <ArrowDownToLine size={14} />
-              Record Putaway
-            </Button>
-            <Button size="sm" onClick={openCreateBinModal}>
-              <Plus size={14} />
-              Add Bin / Rack
-            </Button>
-            <button
-              type="button"
-              onClick={() => void loadAll(storeId)}
-              aria-label="Refresh racks and bins"
-              className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-muted"
-            >
-              <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            </button>
-          </div>
-        }
-      />
-
-      <HeaderKpiChips
-        chips={[
-          { label: "storage bins", value: bins.length, icon: <MapPin size={13} /> },
-          { label: "zones", value: zones.length, icon: <Layers size={13} /> },
-          { label: "units binned", value: totalUnitsStored, tone: "ok", icon: <Boxes size={13} /> },
-          {
-            label: "unbinned SKUs",
-            value: unbinnedItems.length,
-            tone: unbinnedItems.length > 0 ? "warn" : "neutral",
-            icon: <Inbox size={13} />,
-          },
-          { label: "putaway logs", value: putaways.length, icon: <History size={13} /> },
-        ]}
-      />
-
-      {/* 3 Clean Studio Tabs + Contextual Filters */}
+    <div className={fullscreen ? "fixed inset-0 z-40 flex flex-col bg-bg p-4" : "space-y-4 pb-10"}>
+      {/* CLEAN ARCHITECTURAL HEADER (Left: Title + Location | Center: View Switcher | Right: + Add Rack + Guide) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-xl border border-line bg-surface p-1 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setTab("bins")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              tab === "bins" ? "bg-accent text-accent-ink" : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            <MapPin size={14} />
-            Visual Rack &amp; Bin Map ({bins.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("unbinned")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              tab === "unbinned" ? "bg-accent text-accent-ink" : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            <Inbox size={14} />
-            Unbinned Stock Queue ({unbinnedItems.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("putaways")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-              tab === "putaways" ? "bg-accent text-accent-ink" : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            <History size={14} />
-            Putaway Ledger ({putaways.length})
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-lg font-semibold tracking-tight text-ink sm:text-xl">Racks &amp; Bins</h1>
+          <div className="inline-flex h-8.5 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 shadow-2xs">
+            {activeLocation?.warehouse_type === "in_store_hub" ? (
+              <Archive size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : activeLocation?.location_role === "warehouse" ? (
+              <Warehouse size={13} className="shrink-0 text-accent" />
+            ) : (
+              <Store size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+            )}
+            <select
+              value={storeId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setStoreId(next);
+                setZoneFilter("");
+                setStatusFilter("all");
+                setInspectorOpen(false);
+                setSelectedBinId(null);
+                setEditLayout(false);
+                void loadAll(next);
+              }}
+              aria-label="Storage location"
+              className="max-w-[200px] cursor-pointer truncate bg-transparent text-xs font-semibold text-ink focus:outline-none"
+            >
+              {groupedLocs.warehouses.length > 0 ? (
+                <optgroup label="Dark Stores & Warehouses">
+                  {groupedLocs.warehouses.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {formatLocOption(loc)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+              {groupedLocs.backrooms.length > 0 ? (
+                <optgroup label="In-Store Backrooms">
+                  {groupedLocs.backrooms.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {formatLocOption(loc)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+              {groupedLocs.stores.length > 0 ? (
+                <optgroup label="Retail Stores (POS)">
+                  {groupedLocs.stores.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {formatLocOption(loc)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+            </select>
+          </div>
         </div>
 
-        {tab === "bins" ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {zones.length > 0 ? (
-              <select
-                value={zoneFilter}
-                onChange={(e) => setZoneFilter(e.target.value)}
-                className="h-9 rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
+        {/* Center Segmented View Switcher: 2D Floor Plan | Rack View | List View */}
+        <div
+          role="tablist"
+          aria-label="Floor view mode"
+          className="inline-flex items-center gap-1 rounded-xl border border-line bg-surface p-1 shadow-2xs"
+        >
+          {(
+            [
+              { key: "floor", label: "2D Floor Plan", icon: LayoutGrid },
+              { key: "rack", label: "Rack View", icon: Layers },
+              { key: "list", label: "List View", icon: List },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = viewMode === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setViewMode(tab.key);
+                  if (tab.key !== "floor") setEditLayout(false);
+                }}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? "bg-accent text-accent-ink shadow-2xs"
+                    : "text-ink-2 hover:bg-bg hover:text-ink"
+                }`}
               >
-                <option value="">All Zones</option>
-                {zones.map((z) => (
-                  <option key={z} value={z}>
-                    {z}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <div className="relative">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search bin code, zone, SKU..."
-                className="h-9 w-56 rounded-xl border border-line bg-surface pl-8 pr-3 text-xs text-ink outline-none focus:border-accent"
-              />
-            </div>
-          </div>
-        ) : tab === "unbinned" ? (
-          <div className="relative">
-            <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
-            <input
-              value={unbinnedSearch}
-              onChange={(e) => setUnbinnedSearch(e.target.value)}
-              placeholder="Search unbinned SKU or product..."
-              className="h-9 w-60 rounded-xl border border-line bg-surface pl-8 pr-3 text-xs text-ink outline-none focus:border-accent"
-            />
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            {ledgerZones.length > 0 ? (
-              <select
-                value={ledgerZoneFilter}
-                onChange={(e) => setLedgerZoneFilter(e.target.value)}
-                className="h-9 rounded-xl border border-line bg-surface px-3 text-xs font-medium text-ink outline-none focus:border-accent"
-              >
-                <option value="">All Zones</option>
-                {ledgerZones.map((z) => (
-                  <option key={z} value={z}>
-                    {z}
-                  </option>
-                ))}
-              </select>
-            ) : null}
-            <div className="relative">
-              <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
-              <input
-                value={ledgerSearch}
-                onChange={(e) => setLedgerSearch(e.target.value)}
-                placeholder="Search bin, SKU, barcode, notes..."
-                className="h-9 w-60 rounded-xl border border-line bg-surface pl-8 pr-3 text-xs text-ink outline-none focus:border-accent"
-              />
-            </div>
-          </div>
-        )}
+                <Icon size={13} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button size="sm" onClick={() => openAddRackPanel()}>
+            <Plus size={14} />
+            Add Rack
+          </Button>
+          <InventoryFeatureGuideButton pageKey="bins" compact />
+        </div>
       </div>
 
-      {/* Main Content */}
-      {loading ? (
-        <div className="rounded-2xl border border-line bg-surface p-10 text-center text-xs text-ink-2">
-          Loading racks, storage bins, and putaway ledger...
-        </div>
-      ) : tab === "bins" ? (
-        groupedRackSections.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-line bg-surface p-12 text-center">
-            <MapPin className="mx-auto h-9 w-9 text-ink-3" />
-            <h3 className="mt-3 text-sm font-semibold text-ink">No storage bins configured yet</h3>
-            <p className="mt-1 text-xs text-ink-2">
-              Create your first Zone / Aisle / Rack bin to enable guided putaway and FEFO pick paths.
-            </p>
-            <Button size="sm" className="mt-4" onClick={openCreateBinModal}>
-              <Plus size={14} /> Add First Bin / Rack
-            </Button>
+      {/* SINGLE CLEAN WHITE MASTER CARD */}
+      <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xs">
+        {/* ROW 1 & ROW 2: ZONE TABS + STATUS FILTER PILLS */}
+        <div className="space-y-2.5 border-b border-line px-4 py-3">
+          {/* Row 1: Zone Pills (left) + Minimal Icon Controls (right) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setZoneFilter("")}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  zoneFilter === ""
+                    ? "bg-accent text-accent-ink shadow-2xs"
+                    : "border border-line bg-surface text-ink-2 hover:text-ink"
+                }`}
+              >
+                <span>All Zones</span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                    zoneFilter === "" ? "bg-white/20 text-accent-ink" : "bg-bg text-ink-3"
+                  }`}
+                >
+                  {bins.length}
+                </span>
+              </button>
+
+              {zoneCounts.map(([zName, count]) => {
+                const active = zoneFilter === zName;
+                return (
+                  <button
+                    key={zName}
+                    type="button"
+                    onClick={() => setZoneFilter(active ? "" : zName)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-accent text-accent-ink shadow-2xs"
+                        : "border border-line bg-surface text-ink-2 hover:text-ink"
+                    }`}
+                  >
+                    <span>{zName}</span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                        active ? "bg-white/20 text-accent-ink" : "bg-bg text-ink-3"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() =>
+                  openAddRackPanel(`ZONE-${String.fromCharCode(65 + Math.min(25, zoneCounts.length))}`)
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-dashed border-line px-2.5 py-1.5 text-xs font-medium text-ink-3 transition hover:border-accent/60 hover:text-accent"
+              >
+                <Plus size={12} />
+                Zone
+              </button>
+            </div>
+
+            {/* Right Minimal Utility Icon Tools */}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode("floor");
+                  setEditLayout((prev) => !prev);
+                }}
+                title={editLayout ? "Exit custom drag layout" : "Edit Layout — drag racks freely"}
+                aria-label="Toggle edit layout drag mode"
+                className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border transition ${
+                  editLayout
+                    ? "border-accent bg-accent text-accent-ink"
+                    : "border-transparent text-ink-2 hover:border-line hover:bg-bg hover:text-ink"
+                }`}
+              >
+                <Pencil size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLedgerOpen(true)}
+                title="Storage Activity & Putaway History"
+                aria-label="Open putaway history"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-transparent text-ink-2 transition hover:border-line hover:bg-bg hover:text-ink"
+              >
+                <History size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void loadAll(storeId)}
+                title="Refresh floor plan"
+                aria-label="Refresh floor plan"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-transparent text-ink-2 transition hover:border-line hover:bg-bg hover:text-ink"
+              >
+                <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFullscreen((f) => !f)}
+                title={fullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+                aria-label="Toggle fullscreen"
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-transparent text-ink-2 transition hover:border-line hover:bg-bg hover:text-ink"
+              >
+                {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
+            </div>
           </div>
-        ) : (
-          <div className="space-y-6">
-            {groupedRackSections.map((section) => (
-              <section key={section.key} className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-accent-soft px-2.5 py-1 text-xs font-bold text-accent">
-                      <Layers size={12} />
-                      {section.zone}
+
+          {/* Row 2: Semantic Status Filter Pills (left) + Clickable Unbinned Pill (right) */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {statusPillDefs.map((pill) => {
+                const count = statusCounts[pill.key];
+                if (pill.hideIfZero && count === 0 && statusFilter !== pill.key) return null;
+                const active = statusFilter === pill.key;
+                return (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    onClick={() => setStatusFilter(pill.key)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
+                      active
+                        ? "border-accent bg-accent text-accent-ink shadow-2xs"
+                        : pill.idleClass
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span
+                      className={`font-mono text-[10.5px] tabular-nums ${
+                        active ? "text-accent-ink/90" : "opacity-80"
+                      }`}
+                    >
+                      {count}
                     </span>
-                    <span className="text-xs font-semibold text-ink">{section.aisle}</span>
-                    <span className="rounded-md bg-surface-muted px-2 py-0.5 text-[10.5px] font-semibold text-muted">
-                      {section.bins.length} {section.bins.length === 1 ? "slot" : "slots"}
-                    </span>
-                  </div>
-                  <span className="text-xs font-medium text-muted tabular-nums">
-                    {section.totalUnits} units stored
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRackPanelOpen(false);
+                setInspectorOpen(false);
+                setUnbinnedDrawerOpen(true);
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1 text-xs font-semibold transition ${
+                unbinnedItems.length > 0
+                  ? "border-amber-300/80 bg-amber-50/75 text-amber-800 hover:bg-amber-100/75 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+                  : "border-line bg-bg/60 text-ink-2 hover:text-ink"
+              }`}
+            >
+              {unbinnedItems.length > 0 ? (
+                <Inbox size={12} />
+              ) : (
+                <CheckCircle2 size={12} className="text-emerald-500" />
+              )}
+              <span>Unbinned</span>
+              <span className="font-mono text-[11px] tabular-nums">{unbinnedItems.length}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* ROW 3: CAD BLUEPRINT LAYER TOGGLES (Shown on 2D Floor Plan & Rack View) */}
+        {viewMode !== "list" ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/80 bg-surface px-4 py-2">
+            <div className="flex flex-wrap items-center gap-4">
+              {blueprintToggles.map((t) => (
+                <label
+                  key={t.key}
+                  className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11.5px] font-medium text-ink-2 transition hover:text-ink"
+                >
+                  <input
+                    type="checkbox"
+                    checked={t.checked}
+                    onChange={(e) => t.onChange(e.target.checked)}
+                    className="sr-only"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex h-4 w-4 items-center justify-center rounded-[4px] border transition ${
+                      t.checked
+                        ? "border-accent bg-accent text-accent-ink"
+                        : "border-line bg-bg text-transparent"
+                    }`}
+                  >
+                    <Check size={10} strokeWidth={3} />
                   </span>
+                  <span>{t.label}</span>
+                </label>
+              ))}
+            </div>
+            <span className="hidden font-mono text-[10.5px] text-ink-3 sm:inline">
+              {zoneCounts.length} {zoneCounts.length === 1 ? "zone" : "zones"} · {visibleBins.length}{" "}
+              {visibleBins.length === 1 ? "rack" : "racks"} shown
+            </span>
+          </div>
+        ) : null}
+
+        {/* ARCHITECTURAL 2D FLOOR PLAN / RACK VIEW / LIST VIEW + DOCKED RACK INSPECTOR */}
+        <RackFloorCanvas
+          storeId={storeId}
+          activeZone={zoneFilter}
+          bins={visibleBins}
+          allBins={bins}
+          allBinsCount={bins.length}
+          statusCounts={statusCounts}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          viewMode={viewMode}
+          editLayout={editLayout}
+          onExitEditLayout={() => setEditLayout(false)}
+          fullscreen={fullscreen}
+          onToggleFullscreen={() => setFullscreen((f) => !f)}
+          showAisles={showAisles}
+          showHeatmap={showHeatmap}
+          showLabels={showLabels}
+          showGrid={showGrid}
+          selectedBinId={selectedBinId}
+          inspectorOpen={inspectorOpen}
+          onCloseInspector={() => setInspectorOpen(false)}
+          glowingBinIds={glowingBinIds}
+          ghostPreview={ghostPreview}
+          pickOrderMap={pickOrderMap}
+          onSelectBin={(b) => {
+            setRackPanelOpen(false);
+            setUnbinnedDrawerOpen(false);
+            setSelectedBinId(b.id);
+            setInspectorOpen(true);
+          }}
+          onQuickPutaway={(b) => openPutawayModal({ binId: b.id })}
+          onEditBin={openEditRackPanel}
+          onMoveBin={(b, item) => openMoveModal(b, item)}
+          onPrintLabel={handlePrintBinLabel}
+          onDeleteBin={(b) => void handleDeleteBin(b)}
+          deletingBinId={deletingBinId}
+          onOpenAddRack={(presetZone) => openAddRackPanel(presetZone)}
+          onClearFilters={() => {
+            setZoneFilter("");
+            setStatusFilter("all");
+          }}
+          loading={loading}
+        />
+      </div>
+
+      {/* NON-BLOCKING SLIDE-OVER ADD / EDIT RACK PANEL (So Ghost Preview Glows Live on Canvas!) */}
+      <AnimatePresence>
+        {rackPanelOpen ? (
+          <motion.aside
+            initial={{ x: 420, opacity: 0.6 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: 420, opacity: 0 }}
+            transition={{ type: "spring", stiffness: 360, damping: 32 }}
+            className="fixed bottom-4 right-4 top-20 z-50 flex w-full max-w-[380px] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-line px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                  <MapPin size={15} />
+                </span>
+                <div>
+                  <h2 className="text-sm font-semibold text-ink">
+                    {editingBin ? `Edit Rack ${editingBin.bin_code}` : "Add Rack / Bin"}
+                  </h2>
+                  <p className="text-[11px] text-ink-3">
+                    {editingBin ? "Update rack label or capacity." : "Preview appears live on the canvas."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingBin && setRackPanelOpen(false)}
+                aria-label="Close panel"
+                className="cursor-pointer rounded-lg p-1.5 text-ink-3 transition hover:bg-bg hover:text-ink"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveRack(e)} className="flex flex-1 flex-col justify-between overflow-y-auto p-5">
+              <div className="space-y-4">
+                {!editingBin ? (
+                  <div className="inline-flex w-full rounded-xl border border-line bg-bg p-1">
+                    <button
+                      type="button"
+                      onClick={() => setBatchMode(false)}
+                      className={`flex-1 cursor-pointer rounded-lg py-1.5 text-xs font-semibold transition ${
+                        !batchMode ? "bg-surface text-ink shadow-2xs" : "text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      Single Rack
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchMode(true)}
+                      className={`flex-1 cursor-pointer rounded-lg py-1.5 text-xs font-semibold transition ${
+                        batchMode ? "bg-surface text-ink shadow-2xs" : "text-ink-2 hover:text-ink"
+                      }`}
+                    >
+                      Multiple Racks
+                    </button>
+                  </div>
+                ) : null}
+
+                {/* Zone (with quick suggestion chips) */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-ink">
+                    Zone *
+                    <input
+                      required
+                      value={zone}
+                      onChange={(e) => setZone(e.target.value.toUpperCase())}
+                      placeholder="e.g. ZONE-A, COLD-ROOM"
+                      className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                  {zoneCounts.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {zoneCounts.map(([zName]) => (
+                        <button
+                          key={zName}
+                          type="button"
+                          onClick={() => setZone(zName)}
+                          className={`cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] font-medium transition ${
+                            zone === zName
+                              ? "bg-accent-soft text-accent"
+                              : "bg-bg text-ink-3 hover:text-ink"
+                          }`}
+                        >
+                          {zName}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
 
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                  {section.bins.map((b) => {
-                    const pickNum = pickOrderMap.get(b.id) ?? 1;
-                    const totalUnits = Number(b.total_units ?? b.total_qty ?? 0);
-                    const cap = b.max_capacity_units && b.max_capacity_units > 0 ? b.max_capacity_units : null;
-                    const pct = cap ? Math.min(100, Math.round((totalUnits / cap) * 100)) : null;
-                    const barColor =
-                      pct === null
-                        ? "bg-accent"
-                        : pct >= 95
-                          ? "bg-rose-500"
-                          : pct >= 75
-                            ? "bg-amber-500"
-                            : "bg-emerald-500";
-                    const hasItems = Array.isArray(b.items) && b.items.length > 0;
+                {!editingBin && batchMode ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block text-xs font-semibold text-ink">
+                      Code Prefix *
+                      <input
+                        required
+                        value={batchPrefix}
+                        onChange={(e) => setBatchPrefix(e.target.value.toUpperCase().slice(0, 6))}
+                        placeholder="e.g. A, R, B"
+                        className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block text-xs font-semibold text-ink">
+                      How Many? (1–12) *
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        required
+                        value={batchCount}
+                        onChange={(e) => setBatchCount(Math.min(12, Math.max(1, Number(e.target.value) || 1)))}
+                        className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                      />
+                    </label>
+                  </div>
+                ) : (
+                  <label className="block text-xs font-semibold text-ink">
+                    Rack / Bin Code *
+                    <input
+                      required
+                      value={binCode}
+                      onChange={(e) => setBinCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. A1, G1, R1-S1"
+                      className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                )}
 
-                    return (
-                      <div
-                        key={b.id}
-                        className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 shadow-2xs space-y-3 transition hover:border-accent/35"
+                {/* Optional Compact Details */}
+                <div className="grid grid-cols-3 gap-2.5">
+                  <label className="block text-xs font-medium text-ink-2">
+                    Aisle
+                    <input
+                      value={aisle}
+                      onChange={(e) => setAisle(e.target.value.toUpperCase())}
+                      placeholder="Opt."
+                      className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-ink-2">
+                    Rack
+                    <input
+                      value={rack}
+                      onChange={(e) => setRack(e.target.value.toUpperCase())}
+                      placeholder="Opt."
+                      className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                  <label className="block text-xs font-medium text-ink-2">
+                    Shelf
+                    <input
+                      value={shelf}
+                      onChange={(e) => setShelf(e.target.value.toUpperCase())}
+                      placeholder="Opt."
+                      className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 font-mono text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block text-xs font-medium text-ink-2">
+                    Max Capacity (Units)
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={maxCapacity}
+                      onChange={(e) => setMaxCapacity(e.target.value)}
+                      placeholder="Optional"
+                      className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
+                    />
+                  </label>
+                  {editingBin ? (
+                    <label className="block text-xs font-medium text-ink-2">
+                      Status
+                      <select
+                        value={binStatus}
+                        onChange={(e) => setBinStatus(e.target.value === "inactive" ? "inactive" : "active")}
+                        className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
                       >
-                        <div className="space-y-3">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-bold text-accent">
-                                  PICK #{pickNum}
-                                </span>
-                                <h3 className="font-mono text-sm font-bold text-ink">{b.bin_code}</h3>
-                              </div>
-                              <p className="mt-1 text-[11.5px] text-ink-2">
-                                {[
-                                  b.zone,
-                                  b.aisle && `Aisle ${b.aisle}`,
-                                  b.rack && `Rack ${b.rack}`,
-                                  b.shelf && `Shelf ${b.shelf}`,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </p>
-                            </div>
-                            <StatusBadge status={b.status || "active"} />
-                          </div>
+                        <option value="active">Active</option>
+                        <option value="inactive">Inactive</option>
+                      </select>
+                    </label>
+                  ) : null}
+                </div>
+              </div>
 
-                          {/* Visual Capacity Progress Bar */}
-                          {cap !== null && pct !== null ? (
-                            <div className="space-y-1 rounded-xl border border-line bg-bg/60 p-2.5">
-                              <div className="flex items-center justify-between text-[11px]">
-                                <span className="font-semibold text-ink-2">Capacity</span>
-                                <span className="font-mono font-bold tabular-nums text-ink">
-                                  {totalUnits} / {cap}{" "}
-                                  <span className="font-normal text-muted">({pct}%)</span>
-                                </span>
-                              </div>
-                              <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted">
-                                <div
-                                  className={`h-full rounded-full transition-all ${barColor}`}
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            </div>
-                          ) : null}
+              <div className="mt-6 flex justify-end gap-2 border-t border-line pt-4">
+                <Button type="button" variant="secondary" onClick={() => setRackPanelOpen(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={savingBin}>
+                  {savingBin ? <Loader2 size={14} className="animate-spin" /> : null}
+                  {editingBin
+                    ? "Save Rack"
+                    : batchMode
+                      ? `Add ${batchCount} Racks`
+                      : "Create Rack"}
+                </Button>
+              </div>
+            </form>
+          </motion.aside>
+        ) : null}
+      </AnimatePresence>
 
-                          {/* SKU Chips inside slot */}
-                          <div className="space-y-1.5 border-t border-line pt-2.5">
-                            {!hasItems ? (
-                              <p className="text-[11.5px] italic text-ink-3">
-                                Empty rack slot — ready for putaway
-                              </p>
-                            ) : (
-                              b.items!.map((it) => (
-                                <div
-                                  key={it.store_item_id}
-                                  className="flex items-center justify-between gap-2 rounded-lg border border-line/70 bg-bg/70 px-2.5 py-1.5 text-xs"
-                                >
-                                  <div className="min-w-0">
-                                    <p className="truncate font-semibold text-ink">
-                                      {it.name_override || it.item_name || it.sku}
-                                    </p>
-                                    <p className="font-mono text-[10.5px] text-ink-3">{it.sku}</p>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-1.5">
-                                    <span className="rounded-md bg-surface px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-ink">
-                                      {it.qty}
-                                    </span>
-                                    {bins.length > 1 ? (
-                                      <button
-                                        type="button"
-                                        title={`Move ${it.sku} to another bin`}
-                                        onClick={() => openMoveModal(b, it)}
-                                        className="cursor-pointer rounded-md p-1 text-muted hover:bg-surface-muted hover:text-accent"
-                                      >
-                                        <ArrowRightLeft size={12} />
-                                      </button>
-                                    ) : null}
-                                  </div>
-                                </div>
-                              ))
-                            )}
-                          </div>
+      {/* ON-DEMAND UNBINNED STOCK SLIDE-OVER DRAWER */}
+      <AnimatePresence>
+        {unbinnedDrawerOpen ? (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setUnbinnedDrawerOpen(false)}
+              className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+            />
+            <motion.aside
+              initial={{ x: 420 }}
+              animate={{ x: 0 }}
+              exit={{ x: 420 }}
+              transition={{ type: "spring", stiffness: 360, damping: 32 }}
+              className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[420px] flex-col border-l border-line bg-surface shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-line px-5 py-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-ink">Unbinned Stock ({unbinnedItems.length})</h2>
+                  <p className="text-[11px] text-ink-3">In-stock items waiting to be assigned to a rack.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnbinnedDrawerOpen(false)}
+                  aria-label="Close unbinned drawer"
+                  className="cursor-pointer rounded-lg p-1.5 text-ink-3 transition hover:bg-bg hover:text-ink"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="border-b border-line px-5 py-3">
+                <div className="relative">
+                  <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
+                  <input
+                    value={unbinnedSearch}
+                    onChange={(e) => setUnbinnedSearch(e.target.value)}
+                    placeholder="Search item name or SKU..."
+                    className="h-9 w-full rounded-xl border border-line bg-bg pl-8.5 pr-3 text-xs text-ink outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+
+              <div className="flex-1 space-y-2.5 overflow-y-auto p-5">
+                {filteredUnbinned.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line bg-bg/50 px-4 py-10 text-center">
+                    <CheckCircle2 className="mx-auto h-7 w-7 text-emerald-500" />
+                    <p className="mt-2 text-xs font-semibold text-ink">All stock is assigned to racks</p>
+                  </div>
+                ) : (
+                  filteredUnbinned.map((item) => (
+                    <div
+                      key={item.store_item_id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line bg-bg/50 p-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-line bg-surface">
+                          {item.image_url ? (
+                            <img src={item.image_url} alt={item.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <Package size={15} className="text-ink-3" />
+                          )}
                         </div>
-
-                        {/* Per-Slot Actions Footer */}
-                        <div className="space-y-2 border-t border-line pt-2.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium text-ink-2">
-                              Total: <strong className="num text-ink">{totalUnits}</strong> units
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => openPutawayModal({ binId: b.id })}
-                              className="inline-flex cursor-pointer items-center gap-1 font-semibold text-accent hover:underline"
-                            >
-                              <Plus size={12} /> Putaway
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line/70 pt-2">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {hasItems && bins.length > 1 ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openMoveModal(b)}
-                                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-bg px-2 py-1 text-[11px] font-medium text-ink hover:border-accent/40 hover:text-accent"
-                                >
-                                  <ArrowRightLeft size={11} /> Move / Re-Slot
-                                </button>
-                              ) : null}
-                              <button
-                                type="button"
-                                onClick={() => openEditBinModal(b)}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-bg px-2 py-1 text-[11px] font-medium text-ink hover:border-accent/40 hover:text-accent"
-                              >
-                                <Pencil size={11} /> Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handlePrintBinLabel(b)}
-                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-bg px-2 py-1 text-[11px] font-medium text-ink hover:border-accent/40 hover:text-accent"
-                              >
-                                <Printer size={11} /> Print Label
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={deletingBinId === b.id}
-                              onClick={() => void handleDeleteBin(b)}
-                              title="Delete bin"
-                              aria-label={`Delete bin ${b.bin_code}`}
-                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-300"
-                            >
-                              <Trash2 size={11} /> Delete
-                            </button>
-                          </div>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-ink">{item.name}</p>
+                          <p className="truncate font-mono text-[10.5px] text-ink-3">{item.sku}</p>
+                          <p className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                            {formatQty(item.unbinned_qty)} {item.unit_short || "pcs"} unbinned
+                          </p>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
-          </div>
-        )
-      ) : tab === "unbinned" ? (
-        filteredUnbinned.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-line bg-surface p-12 text-center">
-            <Inbox className="mx-auto h-9 w-9 text-emerald-500/70" />
-            <h3 className="mt-3 text-sm font-semibold text-ink">All on-hand stock is slotted into racks</h3>
-            <p className="mt-1 text-xs text-ink-2">
-              Fresh GRN arrivals and unslotted stock balances appear here automatically for 1-click rack assignment.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-2xs">
-            <table className="w-full min-w-[680px] text-left text-xs">
-              <thead className="border-b border-line bg-surface-muted/60 text-[10.5px] font-semibold uppercase tracking-wider text-ink-2">
-                <tr>
-                  <th className="px-4 py-3">Product &amp; SKU</th>
-                  <th className="px-4 py-3 text-right">On Hand</th>
-                  <th className="px-4 py-3 text-right">Already Binned</th>
-                  <th className="px-4 py-3 text-right">Unbinned Qty</th>
-                  <th className="px-4 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {filteredUnbinned.map((u) => (
-                  <tr key={u.store_item_id} className="hover:bg-bg/40">
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-ink">{u.name}</div>
-                      <div className="font-mono text-[11px] text-ink-3">{u.sku}</div>
-                    </td>
-                    <td className="num px-4 py-3 text-right font-medium text-ink-2">
-                      {u.on_hand} {u.unit_short || "pcs"}
-                    </td>
-                    <td className="num px-4 py-3 text-right text-ink-2">
-                      {u.binned_qty} {u.unit_short || "pcs"}
-                    </td>
-                    <td className="num px-4 py-3 text-right">
-                      <span className="inline-flex rounded-lg bg-amber-50 px-2.5 py-0.5 font-mono font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                        {u.unbinned_qty} {u.unit_short || "pcs"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
+                        variant="secondary"
                         disabled={bins.length === 0}
                         onClick={() =>
                           openPutawayModal({
-                            binId: bins[0]?.id || "",
-                            itemId: u.store_item_id,
-                            qty: String(u.unbinned_qty),
+                            binId: selectedBinId ?? bins[0]?.id ?? "",
+                            itemId: item.store_item_id,
+                            qty: String(item.unbinned_qty),
                           })
                         }
-                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-ink hover:opacity-95 disabled:opacity-45"
                       >
-                        Assign to Rack
-                        <ArrowRight size={12} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )
-      ) : (
-        <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-2xs">
-          <table className="w-full min-w-[680px] text-left text-xs">
-            <thead className="border-b border-line bg-surface-muted/60 text-[10.5px] font-semibold uppercase tracking-wider text-ink-2">
-              <tr>
-                <th className="px-4 py-3">Date / Time</th>
-                <th className="px-4 py-3">Bin / Zone</th>
-                <th className="px-4 py-3">Item &amp; SKU</th>
-                <th className="px-4 py-3 text-right">Qty</th>
-                <th className="px-4 py-3">Barcode / Notes</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {filteredPutaways.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-ink-3">
-                    No putaway movements match your filters.
-                  </td>
-                </tr>
-              ) : (
-                filteredPutaways.map((pw) => (
-                  <tr key={pw.id} className="hover:bg-bg/40">
-                    <td className="px-4 py-2.5 text-ink-2">
-                      {new Date(pw.created_at).toLocaleString("en-IN")}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <span className="rounded bg-accent-soft px-2 py-0.5 font-mono font-semibold text-accent">
-                        {pw.bin_code}
-                      </span>
-                      <span className="ml-1.5 text-[11px] text-ink-3">{pw.zone}</span>
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="font-semibold text-ink">{pw.item_name || pw.sku}</div>
-                      <div className="font-mono text-[11px] text-ink-3">{pw.sku}</div>
-                    </td>
-                    <td className="num px-4 py-2.5 text-right font-bold text-ink">{pw.qty}</td>
-                    <td className="px-4 py-2.5 text-ink-2">
-                      {pw.scanned_barcode ? (
-                        <span className="mr-2 font-mono text-[11px] text-ink">{pw.scanned_barcode}</span>
-                      ) : null}
-                      {pw.notes || "—"}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
+                        Assign
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.aside>
+          </>
+        ) : null}
+      </AnimatePresence>
 
-      {/* Add / Edit Bin Modal */}
-      <Modal
-        open={binModalOpen}
-        onClose={() => {
-          if (!savingBin) setBinModalOpen(false);
-        }}
-        title={editingBin ? `Edit Bin ${editingBin.bin_code}` : "Add Storage Bin / Rack"}
-        eyebrow="WAREHOUSE TOPOLOGY"
-        description={
-          editingBin
-            ? "Update zone, aisle/rack/shelf coordinates, active status, or max capacity."
-            : "Define a pick-path storage bin inside your warehouse or backroom."
-        }
-        icon={<MapPin size={16} />}
-        tone="brand"
-        size="sm"
-      >
-        <form onSubmit={(e) => void handleSaveBin(e)} className="space-y-3.5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-semibold text-ink">
-              Zone *
-              <input
-                required
-                value={zone}
-                onChange={(e) => setZone(e.target.value)}
-                placeholder="e.g. COLD-1, DRY-A"
-                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-            <label className="block text-xs font-semibold text-ink">
-              Bin Code *
-              <input
-                required
-                value={binCode}
-                onChange={(e) => setBinCode(e.target.value.toUpperCase())}
-                placeholder="e.g. A1-R1-S1"
-                className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            <label className="block text-xs font-semibold text-ink">
-              Aisle
-              <input
-                value={aisle}
-                onChange={(e) => setAisle(e.target.value)}
-                className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-            <label className="block text-xs font-semibold text-ink">
-              Rack
-              <input
-                value={rack}
-                onChange={(e) => setRack(e.target.value)}
-                className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-            <label className="block text-xs font-semibold text-ink">
-              Shelf
-              <input
-                value={shelf}
-                onChange={(e) => setShelf(e.target.value)}
-                className="mt-1 h-9 w-full rounded-xl border border-line bg-bg px-2.5 text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="block text-xs font-semibold text-ink">
-              Max Capacity (Units)
-              <input
-                type="number"
-                min="1"
-                step="any"
-                value={maxCapacity}
-                onChange={(e) => setMaxCapacity(e.target.value)}
-                placeholder="Optional (e.g. 500)"
-                className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-              />
-            </label>
-            <label className="block text-xs font-semibold text-ink">
-              Status
-              <select
-                value={binStatus}
-                onChange={(e) => setBinStatus(e.target.value === "inactive" ? "inactive" : "active")}
-                className="mt-1 h-9.5 w-full cursor-pointer rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
-              >
-                <option value="active">Active</option>
-                <option value="inactive">Inactive</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-line pt-3">
-            <Button type="button" variant="secondary" onClick={() => setBinModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={savingBin}>
-              {savingBin ? <Loader2 size={14} className="animate-spin" /> : null}
-              {editingBin ? "Save Changes" : "Create Bin"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Putaway Modal */}
+      {/* Record Putaway Modal */}
       <Modal
         open={putawayOpen}
-        onClose={() => {
-          if (!savingPutaway) setPutawayOpen(false);
-        }}
-        title="Record Bin Putaway"
+        onClose={() => !savingPutaway && setPutawayOpen(false)}
+        title="Assign Stock to Rack"
         eyebrow="STOCK PUTAWAY"
-        description="Assign received on-hand stock into a warehouse rack/bin location."
+        description="Assign on-hand inventory into a rack or storage bin."
         icon={<ArrowDownToLine size={16} />}
         tone="success"
         size="md"
       >
         <form onSubmit={(e) => void handlePostPutaway(e)} className="space-y-3.5">
           <label className="block text-xs font-semibold text-ink">
-            Target Bin *
+            Target Rack *
             <select
               required
               value={pwBinId}
               onChange={(e) => setPwBinId(e.target.value)}
               className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
             >
-              <option value="">Choose target bin...</option>
+              <option value="">Choose target rack...</option>
               {bins.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.bin_code} ({b.zone}
@@ -1439,10 +1648,10 @@ export default function WarehouseBinsAndPutawayPage() {
               onChange={(e) => setPwItemId(e.target.value)}
               className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
             >
-              <option value="">Select item to put away...</option>
+              <option value="">Select item to assign...</option>
               {items.map((it) => (
                 <option key={it.id} value={it.id}>
-                  {it.sku} — {it.name} (On Hand: {it.on_hand})
+                  {it.name} — {it.sku} (On Hand: {it.on_hand})
                 </option>
               ))}
             </select>
@@ -1450,7 +1659,7 @@ export default function WarehouseBinsAndPutawayPage() {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs font-semibold text-ink">
-              Putaway Quantity *
+              Quantity *
               <input
                 required
                 type="number"
@@ -1458,16 +1667,16 @@ export default function WarehouseBinsAndPutawayPage() {
                 min="0.001"
                 value={pwQty}
                 onChange={(e) => setPwQty(e.target.value)}
-                placeholder="e.g. 24"
+                placeholder="e.g. 20"
                 className="num mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
               />
             </label>
             <label className="block text-xs font-semibold text-ink">
-              Scanned Barcode (Optional)
+              Barcode (Optional)
               <input
                 value={pwBarcode}
                 onChange={(e) => setPwBarcode(e.target.value)}
-                placeholder="Scan item / case barcode"
+                placeholder="Scan barcode"
                 className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 font-mono text-xs text-ink outline-none focus:border-accent"
               />
             </label>
@@ -1478,7 +1687,7 @@ export default function WarehouseBinsAndPutawayPage() {
             <input
               value={pwNotes}
               onChange={(e) => setPwNotes(e.target.value)}
-              placeholder="GRN reference or pallet note"
+              placeholder="Optional note or GRN reference"
               className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
             />
           </label>
@@ -1489,21 +1698,19 @@ export default function WarehouseBinsAndPutawayPage() {
             </Button>
             <Button type="submit" disabled={savingPutaway}>
               {savingPutaway ? <Loader2 size={14} className="animate-spin" /> : null}
-              Post Putaway
+              Assign Stock
             </Button>
           </div>
         </form>
       </Modal>
 
-      {/* Move / Re-Slot Stock Modal */}
+      {/* Move Stock Modal */}
       <Modal
         open={moveOpen}
-        onClose={() => {
-          if (!movingStock) setMoveOpen(false);
-        }}
-        title={moveSourceBin ? `Move / Re-Slot from ${moveSourceBin.bin_code}` : "Move Stock Between Bins"}
-        eyebrow="BIN RE-SLOTTING"
-        description="Relocate binned units to another rack or shelf inside the same warehouse."
+        onClose={() => !movingStock && setMoveOpen(false)}
+        title={moveSourceBin ? `Move Stock from ${moveSourceBin.bin_code}` : "Move Stock"}
+        eyebrow="RE-SLOTTING"
+        description="Relocate units from one rack to another inside this location."
         icon={<ArrowRightLeft size={16} />}
         tone="info"
         size="md"
@@ -1511,7 +1718,7 @@ export default function WarehouseBinsAndPutawayPage() {
         <form onSubmit={(e) => void handleMoveStock(e)} className="space-y-3.5">
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs font-semibold text-ink">
-              Source Bin
+              From Rack
               <input
                 disabled
                 value={moveSourceBin ? `${moveSourceBin.bin_code} (${moveSourceBin.zone})` : ""}
@@ -1519,14 +1726,14 @@ export default function WarehouseBinsAndPutawayPage() {
               />
             </label>
             <label className="block text-xs font-semibold text-ink">
-              Destination Bin *
+              To Rack *
               <select
                 required
                 value={moveToBinId}
                 onChange={(e) => setMoveToBinId(e.target.value)}
                 className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
               >
-                <option value="">Choose destination bin...</option>
+                <option value="">Choose destination rack...</option>
                 {bins
                   .filter((b) => b.id !== moveFromBinId && b.status !== "inactive")
                   .map((b) => (
@@ -1539,7 +1746,7 @@ export default function WarehouseBinsAndPutawayPage() {
           </div>
 
           <label className="block text-xs font-semibold text-ink">
-            Item in Source Bin *
+            Item *
             <select
               required
               value={moveItemId}
@@ -1550,10 +1757,10 @@ export default function WarehouseBinsAndPutawayPage() {
               }}
               className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
             >
-              <option value="">Select SKU to move...</option>
+              <option value="">Select item...</option>
               {moveSourceItems.map((it) => (
                 <option key={it.store_item_id} value={it.store_item_id}>
-                  {it.sku} — {it.name_override || it.item_name || it.sku} (In Bin: {it.qty})
+                  {it.name_override || it.item_name || it.sku} — {it.sku} ({it.qty})
                 </option>
               ))}
             </select>
@@ -1561,7 +1768,7 @@ export default function WarehouseBinsAndPutawayPage() {
 
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block text-xs font-semibold text-ink">
-              Quantity to Move *
+              Quantity *
               <input
                 required
                 type="number"
@@ -1574,11 +1781,11 @@ export default function WarehouseBinsAndPutawayPage() {
               />
             </label>
             <label className="block text-xs font-semibold text-ink">
-              Reason / Notes
+              Notes
               <input
                 value={moveNotes}
                 onChange={(e) => setMoveNotes(e.target.value)}
-                placeholder="e.g. Forward pick consolidation"
+                placeholder="Optional reason"
                 className="mt-1 h-9.5 w-full rounded-xl border border-line bg-bg px-3 text-xs text-ink outline-none focus:border-accent"
               />
             </label>
@@ -1594,6 +1801,80 @@ export default function WarehouseBinsAndPutawayPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Putaway Activity Ledger Modal */}
+      <Modal
+        open={ledgerOpen}
+        onClose={() => setLedgerOpen(false)}
+        title="Storage Activity & Putaway Ledger"
+        eyebrow="AUDIT TRAIL"
+        description={`Complete putaway history for ${activeLocation?.name || "this location"} (${putaways.length} records).`}
+        icon={<History size={16} />}
+        tone="brand"
+        size="xl"
+      >
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="relative">
+              <Search size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-3" />
+              <input
+                value={ledgerSearch}
+                onChange={(e) => setLedgerSearch(e.target.value)}
+                placeholder="Search rack, SKU, notes..."
+                className="h-9 w-64 rounded-xl border border-line bg-bg pl-8 pr-3 text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+            <span className="font-mono text-xs text-ink-3 tabular-nums">
+              {filteredPutaways.length} entries
+            </span>
+          </div>
+
+          <div className="max-h-[420px] overflow-auto rounded-xl border border-line">
+            <table className="w-full min-w-[600px] text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b border-line bg-bg text-[10.5px] font-semibold uppercase tracking-wider text-ink-2">
+                <tr>
+                  <th className="px-3.5 py-2.5">Date / Time (IST)</th>
+                  <th className="px-3.5 py-2.5">Rack / Zone</th>
+                  <th className="px-3.5 py-2.5">Item &amp; SKU</th>
+                  <th className="px-3.5 py-2.5 text-right">Qty</th>
+                  <th className="px-3.5 py-2.5">Notes</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line bg-surface">
+                {filteredPutaways.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-ink-3">
+                      No putaway records found.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredPutaways.map((pw) => (
+                    <tr key={pw.id} className="hover:bg-bg/50">
+                      <td className="px-3.5 py-2.5 font-mono text-[11px] text-ink-2">
+                        {new Date(pw.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <span className="rounded bg-accent-soft px-2 py-0.5 font-mono font-semibold text-accent">
+                          {pw.bin_code}
+                        </span>
+                        <span className="ml-1.5 text-[11px] text-ink-3">{pw.zone}</span>
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        <div className="font-semibold text-ink">{pw.item_name || pw.sku}</div>
+                        <div className="font-mono text-[11px] text-ink-3">{pw.sku}</div>
+                      </td>
+                      <td className="num px-3.5 py-2.5 text-right font-mono font-semibold text-ink">
+                        {formatQty(pw.qty)}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-ink-2">{pw.notes || "—"}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </Modal>
     </div>
   );

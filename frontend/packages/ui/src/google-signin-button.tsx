@@ -15,6 +15,7 @@ export interface GoogleSignInButtonProps {
   scope: "staff" | "platform" | "customer";
   storeSlug?: string;
   enableOneTap?: boolean;
+  rememberMe?: boolean;
   onSuccess?: (payload: any) => void;
   className?: string;
 }
@@ -55,6 +56,7 @@ export function GoogleSignInButton({
   scope,
   storeSlug,
   enableOneTap = false,
+  rememberMe = false,
   onSuccess,
   className = "",
 }: GoogleSignInButtonProps) {
@@ -64,6 +66,8 @@ export function GoogleSignInButton({
   const btnRef = useRef<HTMLDivElement>(null);
   const onSuccessRef = useRef(onSuccess);
   onSuccessRef.current = onSuccess;
+  const rememberMeRef = useRef(rememberMe);
+  rememberMeRef.current = rememberMe;
 
   useEffect(() => {
     let active = true;
@@ -126,6 +130,7 @@ export function GoogleSignInButton({
                 id_token: response.credential,
                 scope,
                 ...(storeSlug ? { slug: storeSlug } : {}),
+                ...(rememberMeRef.current ? { remember_me: true } : {}),
               }),
             });
             const json = await res.json().catch(() => ({}));

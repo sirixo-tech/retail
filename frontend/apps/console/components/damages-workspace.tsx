@@ -22,6 +22,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRealtimeTopic } from "@/app/lib/use-realtime-sse";
+import { InventoryFeatureGuideButton } from "./inventory-feature-guide";
 import { IconActionButton } from "./procurement/icon-action-button";
 
 type StoreOption = { id: string; name: string; type?: string };
@@ -826,7 +827,8 @@ export function DamagesWorkspace({
             {tab === "create" ? "Create Damage Claim" : "Damages & Returns"}
           </h1>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <InventoryFeatureGuideButton pageKey="damages" />
           <div className="inline-flex rounded-xl border border-line bg-surface p-1">
             <button
               type="button"

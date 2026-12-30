@@ -23,6 +23,7 @@ import {
   User,
   Phone,
   ShoppingBag,
+  Check,
   CheckCircle2,
   Monitor,
   Tablet,
@@ -124,6 +125,7 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [emailValue, setEmailValue] = useState("");
   const [passwordValue, setPasswordValue] = useState("");
+  const [keepSignedIn, setKeepSignedIn] = useState(false);
   const [showDirectSlug, setShowDirectSlug] = useState(false);
   const [slugValue, setSlugValue] = useState("");
   const [branchIdValue, setBranchIdValue] = useState("");
@@ -605,6 +607,7 @@ export default function LoginPage() {
           store_id: slugValue ? slugValue.trim() : undefined,
           branch_id: branchIdValue ? branchIdValue.trim() : undefined,
           slug: slugValue ? slugValue.trim() : undefined,
+          remember_me: keepSignedIn,
         }),
       });
 
@@ -855,6 +858,7 @@ export default function LoginPage() {
             store_id: slugValue ? slugValue.trim() : undefined,
             branch_id: branchIdValue ? branchIdValue.trim() : undefined,
             slug: slugValue ? slugValue.trim() : undefined,
+            remember_me: keepSignedIn,
           }),
         });
         body = await response.json();
@@ -874,6 +878,7 @@ export default function LoginPage() {
             store_id: slugValue ? slugValue.trim() : undefined,
             branch_id: branchIdValue ? branchIdValue.trim() : undefined,
             slug: slugValue ? slugValue.trim() : undefined,
+            remember_me: keepSignedIn,
           }),
         });
         body = await response.json();
@@ -920,7 +925,11 @@ export default function LoginPage() {
         method: "POST",
         credentials: "include",
         headers: { Accept: "application/json", "Content-Type": "application/json", "X-XSRF-TOKEN": token },
-        body: JSON.stringify(useRecovery ? { recovery_code: authCode } : { code: authCode }),
+        body: JSON.stringify(
+          useRecovery
+            ? { recovery_code: authCode, remember_me: keepSignedIn }
+            : { code: authCode, remember_me: keepSignedIn },
+        ),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) {
@@ -1894,6 +1903,20 @@ export default function LoginPage() {
                         </p>
                       ) : null}
 
+                      <label className={styles.rememberRow} htmlFor="keep-signed-in-phone">
+                        <input
+                          id="keep-signed-in-phone"
+                          type="checkbox"
+                          checked={keepSignedIn}
+                          onChange={(e) => setKeepSignedIn(e.target.checked)}
+                          className={styles.rememberInput}
+                        />
+                        <span className={styles.rememberBox} aria-hidden="true">
+                          {keepSignedIn ? <Check size={12} strokeWidth={3} /> : null}
+                        </span>
+                        <span className={styles.rememberLabel}>Keep me signed in on this device</span>
+                      </label>
+
                       <button
                         type="submit"
                         disabled={loading || (loginOtpSent ? loginOtp.trim().length < 6 : loginPhone.replace(/\D/g, "").length < 10)}
@@ -2041,6 +2064,20 @@ export default function LoginPage() {
                         )}
                       </div>
 
+                      <label className={styles.rememberRow} htmlFor="keep-signed-in-email">
+                        <input
+                          id="keep-signed-in-email"
+                          type="checkbox"
+                          checked={keepSignedIn}
+                          onChange={(e) => setKeepSignedIn(e.target.checked)}
+                          className={styles.rememberInput}
+                        />
+                        <span className={styles.rememberBox} aria-hidden="true">
+                          {keepSignedIn ? <Check size={12} strokeWidth={3} /> : null}
+                        </span>
+                        <span className={styles.rememberLabel}>Keep me signed in on this device</span>
+                      </label>
+
                       <div className="pt-1">
                         <button
                           type="submit"
@@ -2072,6 +2109,7 @@ export default function LoginPage() {
 
                   <GoogleSignInButton
                     scope="staff"
+                    rememberMe={keepSignedIn}
                     className="mt-3"
                     onSuccess={(payload) => {
                       if (payload?.two_factor) {

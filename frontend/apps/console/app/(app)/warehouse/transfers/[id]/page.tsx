@@ -25,6 +25,7 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { InventoryFeatureGuideButton } from "@/components/inventory-feature-guide";
 import { useRealtimeTopic } from "../../../../lib/use-realtime-sse";
 
 interface FleetVehicleOption {
@@ -585,6 +586,7 @@ export default function TransferQuotationDocumentPage() {
           Back to Stock Transfers
         </Link>
         <div className="flex flex-wrap items-center gap-2">
+          <InventoryFeatureGuideButton pageKey="transfers" />
           <button
             type="button"
             onClick={() => void load()}
