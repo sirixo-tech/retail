@@ -49,67 +49,6 @@ const DRAWER_TABS: Array<{ id: DrawerTabId; label: string; shortLabel: string }>
   { id: "flows", label: "Connected Flows", shortLabel: "Flows" },
 ];
 
-/**
- * Custom-crafted Incognito-style Hat & Glasses vector emblem.
- * Uses currentColor exclusively so it adapts cleanly across light, dark, and accent themes.
- */
-function IncognitoGuideIcon({
-  size = 18,
-  className = "",
-}: {
-  size?: number;
-  className?: string;
-}): React.ReactElement {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-      className={className}
-    >
-      {/* Fedora crown with subtle center pinch */}
-      <path
-        d="M6.4 10.6L8.05 5.45C8.32 4.62 9.12 4.1 9.98 4.22L11.55 4.44C11.85 4.48 12.15 4.48 12.45 4.44L14.02 4.22C14.88 4.1 15.68 4.62 15.95 5.45L17.6 10.6H6.4Z"
-        fill="currentColor"
-      />
-      {/* Sweeping hat brim */}
-      <path
-        d="M2.6 11.45C2.6 10.92 3.03 10.5 3.55 10.5H20.45C20.97 10.5 21.4 10.92 21.4 11.45C21.4 11.97 20.97 12.4 20.45 12.4H3.55C3.03 12.4 2.6 11.97 2.6 11.45Z"
-        fill="currentColor"
-      />
-      {/* Left spectacle rim */}
-      <circle
-        cx="7.75"
-        cy="16.75"
-        r="3.1"
-        stroke="currentColor"
-        strokeWidth="1.95"
-      />
-      {/* Right spectacle rim */}
-      <circle
-        cx="16.25"
-        cy="16.75"
-        r="3.1"
-        stroke="currentColor"
-        strokeWidth="1.95"
-      />
-      {/* Nose bridge */}
-      <path
-        d="M10.85 16.45C11.2 15.95 12.8 15.95 13.15 16.45"
-        stroke="currentColor"
-        strokeWidth="1.95"
-        strokeLinecap="round"
-      />
-      {/* Subtle lens shine dots */}
-      <circle cx="6.85" cy="15.9" r="0.7" fill="currentColor" opacity="0.65" />
-      <circle cx="15.35" cy="15.9" r="0.7" fill="currentColor" opacity="0.65" />
-    </svg>
-  );
-}
-
 function getGroupIcon(iconKey: GuideOptionGroup["iconKey"]): React.ReactElement {
   switch (iconKey) {
     case "controls":
@@ -186,7 +125,7 @@ function getFlowDirectionMeta(direction: GuideConnectedFlow["direction"]): {
 
 export function InventoryFeatureGuideButton({
   pageKey,
-  compact = false,
+  compact: _compact = false,
   className = "",
 }: {
   pageKey: InventoryGuidePageKey;
@@ -306,7 +245,7 @@ export function InventoryFeatureGuideButton({
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex min-w-0 items-start gap-3.5">
                         <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-accent text-accent-ink shadow-sm ring-4 ring-accent-soft">
-                          <IncognitoGuideIcon size={22} />
+                          <Info className="h-5 w-5" strokeWidth={2.2} />
                         </div>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -811,24 +750,13 @@ export function InventoryFeatureGuideButton({
       <button
         type="button"
         onClick={handleOpen}
-        title="Feature Guide & Playbook"
-        aria-label={`Open Feature Guide & Playbook for ${guide.title}`}
+        title="Page Info"
+        aria-label={`View page information for ${guide.title}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={`group relative inline-flex cursor-pointer items-center justify-center border border-line bg-surface text-ink shadow-2xs transition-all duration-150 hover:border-accent/55 hover:bg-accent-soft/65 hover:text-accent-strong hover:shadow-sm active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-          compact
-            ? "size-9 rounded-full"
-            : "h-9 gap-1.5 rounded-full px-3 text-[12.5px] font-semibold"
-        } ${className}`}
+        className={`group inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-muted shadow-2xs transition-all duration-150 hover:border-accent/55 hover:bg-accent-soft/70 hover:text-accent-strong hover:shadow-sm active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${className}`}
       >
-        <span className="relative grid place-items-center text-ink transition-colors group-hover:text-accent">
-          <IncognitoGuideIcon size={compact ? 18 : 17} />
-        </span>
-        {!compact ? <span className="leading-none">Guide</span> : null}
-        <span
-          aria-hidden="true"
-          className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-accent ring-2 ring-surface transition-transform group-hover:scale-110"
-        />
+        <Info className="h-[18px] w-[18px] transition-colors" strokeWidth={2.1} aria-hidden="true" />
       </button>
       {drawerPortal}
     </>

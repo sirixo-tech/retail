@@ -1927,33 +1927,33 @@ export const INVENTORY_FEATURE_GUIDES: Record<InventoryGuidePageKey, InventoryFe
   "purchase-orders": {
     key: "purchase-orders",
     category: "End-to-End Procurement & Vendor Lifecycle",
-    title: "Purchase Orders, RFQs & GRN",
-    subtitle: "Issue Direct POs or Multi-Supplier RFQs, compare vendor quotes side-by-side, track the 7-stage Admin ↔ Supplier lifecycle live, receive stock via QR/Manual GRN, and settle payments with UTR validation.",
+    title: "Purchase Orders & GRN",
+    subtitle: "Create single-supplier Purchase Orders, track the 7-stage Admin ↔ Supplier lifecycle live, receive stock via QR/Manual GRN, verify 3-Way Invoice Match, and settle payments with UTR validation.",
     whyItExists:
-      "Procurement in retail breaks down when quotes live in WhatsApp chats, suppliers deliver wrong quantities without verification, and finance pays bills twice. This workspace unifies the entire purchase-to-pay flow—from competitive Multi-Supplier RFQs and Lowest Landed Cost awarding, through QR-verified Goods Receipt Notes (GRN) and 3-Way Invoice Matching, all the way to UTR-validated vendor payout clearance.",
+      "Procurement in retail breaks down when orders live in WhatsApp chats, suppliers deliver wrong quantities without verification, and finance pays bills twice. This workspace unifies the entire purchase-to-pay flow—from Purchase Order creation and supplier quotation locking, through QR-verified Goods Receipt Notes (GRN) and 3-Way Invoice Matching, all the way to UTR-validated vendor payout clearance.",
     keyDistinction: {
-      heading: "Direct Purchase Order (1 Supplier) vs Multi-Supplier RFQ",
-      body: "Use Direct PO when you already know your vendor and negotiated price (e.g., regular dairy/FMCG distributor)—it sends straight to that 1 supplier. Use Multi-Supplier RFQ when buying bulk commodities, seasonal goods, or new lines and you want 2–5 suppliers to submit competitive quotations through their Supplier Portal so you can compare Lowest Landed Cost side-by-side and convert the winner into an official PO in 1 click.",
+      heading: "Single-Supplier Purchase Order Lifecycle",
+      body: "Each Purchase Order targets one supplier and one delivery location (a Warehouse by default, or a Retail Store when Direct Store Purchasing is enabled). Suppliers submit and confirm pricing inside their Supplier Portal, generate a Delivery QR upon dispatch, and settle cleanly once GRN and payment are verified.",
     },
     whenToUse: [
       "Ordering replenishment stock for a Central Warehouse or directly to a Retail Store (when Direct Store Purchasing is enabled)",
-      "Requesting competitive quotes from multiple vendors via Multi-Supplier RFQ and comparing landed prices",
+      "Requesting and accepting a supplier quotation on a Purchase Order before dispatch",
       "Receiving arriving trucks at the warehouse dock by scanning the Supplier's Delivery QR or posting a Manual GRN",
       "Checking 3-Way Invoice Match (PO vs GRN vs Supplier Invoice) and recording NEFT/RTGS/UPI payments with UTR validation",
     ],
     realWorldExample: {
-      scenarioTitle: "Multi-Supplier RFQ for 500 Bags of Basmati Rice → QR GRN → UTR Settlement",
+      scenarioTitle: "Purchase Order for 500 Bags of Basmati Rice → QR GRN → UTR Settlement",
       contextBadge: "Procurement · Full 7-Stage Lifecycle",
       story:
-        "The buyer creates a Multi-Supplier RFQ for 500 bags of Sona Masoori Rice and invites 3 rice mills. All 3 submit quotes in their Supplier Portal. Opening the 'Compare Quotations' drawer highlights Sri Balaji Agro as 'Lowest Landed Cost' (₹1,185/bag landed); 1 click converts it to PO #PO-2026-089. The supplier confirms the order, sets delivery date, and arrives with the Delivery QR code. The warehouse gatekeeper clicks 'Scan Delivery QR', inspects 498 good bags + 2 torn bags via GRN, verifies 3-Way Invoice Match, and finance records the NEFT payment with the 16-digit UTR.",
+        "The buyer creates PO #PO-2026-089 for 500 bags of Sona Masoori Rice with Sri Balaji Agro. The supplier sends their quotation through the Supplier Portal, the buyer accepts to lock the rate, and the supplier confirms the delivery date and arrives with the Delivery QR code. The warehouse gatekeeper clicks 'Scan Delivery QR', inspects 498 good bags + 2 torn bags via GRN, verifies 3-Way Invoice Match, and finance records the NEFT payment with the 16-digit UTR.",
       outcome:
-        "₹22,500 saved via transparent quote comparison, 498 bags immediately enter live stock & Unbinned Queue with Batch/Expiry recorded, and the PO cleanly closes in Payment Clearance.",
+        "498 verified bags immediately enter live stock & Unbinned Queue with Batch/Expiry recorded, 2 damaged bags are tracked accurately, and the PO cleanly closes in Payment Clearance.",
     },
     steps: [
       {
         step: 1,
-        title: "Create a Direct PO (1 Supplier) or Multi-Supplier RFQ",
-        summary: "Click 'New Purchase Order' (or switch to RFQ tab → 'New Multi-Supplier RFQ'). Select destination Warehouse (or Retail Store if Direct Store Purchasing is enabled), pick supplier(s), and add/scan SKUs with negotiated cost, discount, and GST.",
+        title: "Create a Purchase Order",
+        summary: "Click 'New Purchase Order'. Select the PO date, Supplier, and destination Warehouse (or Retail Store if Direct Store Purchasing is enabled), then add or barcode-scan SKUs with unit cost, discount, and GST.",
       },
       {
         step: 2,
@@ -1962,34 +1962,24 @@ export const INVENTORY_FEATURE_GUIDES: Record<InventoryGuidePageKey, InventoryFe
       },
       {
         step: 3,
-        title: "Compare Quotations & Convert Winner to PO",
-        summary: "When multiple quotes arrive, open 'Compare Quotations' to inspect subtotal, tax, lead time, and the automatic 'Lowest Landed Cost' badge—then award/convert with 1 click.",
-      },
-      {
-        step: 4,
         title: "Receive Stock via 'Scan Delivery QR' or Manual GRN",
         summary: "When the supplier delivers, scan their Delivery QR code (or click 'Review GRN & Receive') to verify received qty, damaged qty, Batch #, Mfg Date, and Expiry Date, plus check 3-Way Invoice Match.",
       },
       {
-        step: 5,
+        step: 4,
         title: "Record Payment with Mandatory UTR Validation & Export PDFs",
         summary: "Click 'Record Payment' to settle full or partial due via UPI/NEFT/RTGS/IMPS (with strict UTR reference validation), Cash, or Cheque, and download official PO, Quote, or GRN PDFs anytime.",
       },
     ],
     optionGroups: [
       {
-        groupTitle: "Purchase Orders List & RFQ Switcher",
+        groupTitle: "Purchase Orders List & Controls",
         iconKey: "controls",
         items: [
           {
-            name: "Purchase Orders | RFQs Tab Switcher",
-            kind: "Tab",
-            description: "Toggles between active Purchase Orders and Multi-Supplier Request for Quotation (RFQ) tenders.",
-          },
-          {
-            name: "New Purchase Order / New Multi-Supplier RFQ",
+            name: "New Purchase Order",
             kind: "Button",
-            description: "Opens the Purchase Order Editor in Direct PO or Multi-Supplier RFQ creation mode.",
+            description: "Opens the Purchase Order Editor to create a new Purchase Order for a supplier and delivery location.",
             permission: "Owner / Procurement Manager",
           },
           {
@@ -2000,7 +1990,7 @@ export const INVENTORY_FEATURE_GUIDES: Record<InventoryGuidePageKey, InventoryFe
           {
             name: "Export CSV, Date Range Picker & Live SSE Sync",
             kind: "Filter",
-            description: "Filter POs by lifecycle stage tabs, supplier, location, date range, or search—updates automatically via real-time SSE as suppliers respond.",
+            description: "Filter POs by lifecycle stage, supplier, location, date range, or search—updates automatically via real-time SSE as suppliers respond.",
           },
           {
             name: "Row Quick Actions (View / Quick Receive / Activity Drawer / Email / WhatsApp / PDF / Cancel)",
@@ -2010,18 +2000,13 @@ export const INVENTORY_FEATURE_GUIDES: Record<InventoryGuidePageKey, InventoryFe
         ],
       },
       {
-        groupTitle: "PO / RFQ Creation Editor",
+        groupTitle: "Purchase Order Creation Editor",
         iconKey: "modal",
         items: [
           {
-            name: "Creation Mode Toggle (Direct PO 1 Supplier vs Multi-Supplier RFQ)",
-            kind: "Tab",
-            description: "Switch between sending a direct PO to one vendor or inviting multiple competing suppliers to bid on the same line items.",
-          },
-          {
-            name: "Destination Location & Direct Store Purchasing Support",
+            name: "Date, Supplier & Delivery Location",
             kind: "Field",
-            description: "Defaults to your Warehouses; also allows ordering directly to Retail Stores when Direct Store Purchasing is enabled in settings.",
+            description: "Choose the PO date, supplier (with quick '+ New Supplier' link), and destination Warehouse (or Retail Store when Direct Store Purchasing is enabled).",
           },
           {
             name: "Barcode Scanner & Product Search with Live Stock & Cost",
@@ -2029,9 +2014,9 @@ export const INVENTORY_FEATURE_GUIDES: Record<InventoryGuidePageKey, InventoryFe
             description: "Add lines by name, SKU, or barcode scan while editing Qty, Negotiated Unit Cost, Discount (₹ or %), and Tax (Exclusive/Inclusive GST).",
           },
           {
-            name: "RFQ Title, Required-By Date & Quote Deadline",
+            name: "Order Tax, Discount, Shipping, Status & Reference",
             kind: "Field",
-            description: "Sets bidding deadlines and delivery expectations visible to invited vendors in the Supplier Portal.",
+            description: "Set order-level adjustments, initial PO status, optional reference number, and supplier notes with real-time Grand Total calculation.",
           },
         ],
       },

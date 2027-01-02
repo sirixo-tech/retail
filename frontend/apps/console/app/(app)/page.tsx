@@ -772,6 +772,14 @@ export default function DashboardPage() {
           badgeBg="#e0f2fe"
           iconColor="#0284c7"
         />
+        <KpiCard
+          icon={Banknote}
+          value={formatInr((dash?.bills ?? 0) > 0 ? Math.round((dash?.sales_paise ?? 0) / (dash?.bills ?? 1)) : 0)}
+          label="Avg. order value"
+          action="Selected period"
+          badgeBg="#ccfbf1"
+          iconColor="#0d9488"
+        />
       </section>
 
       {/* Image 2 Section: 2x2 Analytics Grid */}

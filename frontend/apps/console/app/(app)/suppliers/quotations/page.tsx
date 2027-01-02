@@ -514,11 +514,11 @@ export default function AllSupplierQuotationsPage() {
             </Link>
           ) : (
             <Link
-              href="/purchases/create?mode=rfq"
+              href="/purchases/create"
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-xs transition hover:opacity-95"
             >
               <Plus size={15} />
-              New Multi-Supplier RFQ
+              New Purchase Order
             </Link>
           )}
         </div>
@@ -594,11 +594,11 @@ export default function AllSupplierQuotationsPage() {
                 Invite 2 or more suppliers to quote the same basket of items and convert the best quote to a PO in one click.
               </p>
               <Link
-                href="/purchases/create?mode=rfq"
+                href="/purchases/create"
                 className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-xl bg-accent px-4 text-[13px] font-semibold text-accent-ink hover:opacity-95"
               >
                 <Plus className="h-4 w-4" />
-                Create Multi-Supplier RFQ
+                New Purchase Order
               </Link>
             </div>
           ) : (
